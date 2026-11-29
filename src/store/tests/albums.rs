@@ -57,7 +57,7 @@ fn albums_are_directory_scoped_compilations_with_ordered_whole_queue_actions() {
         ["A", "Z", "N"]
     );
     assert!(albums.rows.iter().all(|album| !album.key.title.is_empty()));
-    assert_eq!(all_tracks(&store).len(), MAX_QUERY_ROWS + 9);
+    assert_eq!(store.track_count().unwrap(), MAX_QUERY_ROWS + 9);
     let large = AlbumKey {
         directory: "/music/large".into(),
         title: "Large".into(),
@@ -243,7 +243,7 @@ fn album_eligibility_matches_unicode_trim_without_normalizing_identity_or_droppi
         store.playlist_entries_page(playlist, None, 0, 100).unwrap(),
         entries
     );
-    assert_eq!(all_tracks(&store).len(), total);
+    assert_eq!(store.track_count().unwrap(), total);
 }
 
 #[test]
@@ -274,7 +274,7 @@ fn album_eligibility_transitions_follow_tag_changes_commit_and_rollback() {
                 );
             }
         }
-        assert_eq!(all_tracks(&store).len(), 1);
+        assert_eq!(store.track_count().unwrap(), 1);
     };
     check(None, "");
     conn.execute("UPDATE tracks SET album=' Tagged ' WHERE id=1", [])

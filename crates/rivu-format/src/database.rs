@@ -40,9 +40,8 @@ pub fn inspect(conn: &Connection) -> Result<DatabaseState> {
     Ok(DatabaseState::Versioned { schema_version })
 }
 
-/// Validate the current format without writes.
-pub fn validate_current(conn: &Connection) -> Result<()> {
-    match inspect(conn)? {
+fn require_current(state: DatabaseState) -> Result<()> {
+    match state {
         DatabaseState::Versioned {
             schema_version: SCHEMA_VERSION,
         } => Ok(()),
@@ -58,7 +57,12 @@ pub fn validate_current(conn: &Connection) -> Result<()> {
 /// Read-only structural preflight for offline operations. This checks the fields
 /// used by current readers and writers and the required indexes, not SQL spelling.
 pub fn validate_structure(conn: &Connection) -> Result<()> {
-    validate_current(conn)?;
+    validate_inspected(conn, inspect(conn)?)
+}
+
+/// Validate the structure using the state already inspected on this connection.
+pub fn validate_inspected(conn: &Connection, state: DatabaseState) -> Result<()> {
+    require_current(state)?;
     validate_common_structure(conn)?;
     conn.prepare("SELECT position FROM playlists LIMIT 0")
         .context("Unsupported library database: missing catalog order")?;
@@ -307,10 +311,11 @@ pub fn validate_common_structure(conn: &Connection) -> Result<()> {
 
 /// Create an empty database, or validate the exact current format.
 pub fn ensure_current(conn: &Connection) -> Result<()> {
-    if inspect(conn)? == DatabaseState::Empty {
+    let state = inspect(conn)?;
+    if state == DatabaseState::Empty {
         create_current(conn)
     } else {
-        validate_structure(conn)
+        validate_inspected(conn, state)
     }
 }
 pub const SCHEMA_VERSION: i64 = 7;

@@ -148,6 +148,8 @@ struct RequestReader {
     pending: BytesMut,
     body_length: Option<usize>, // Validated when the four-byte prefix completes.
     deadline: Option<Instant>,
+    #[cfg(test)]
+    frame_timeout: Option<Duration>,
 }
 
 impl RequestReader {
@@ -227,7 +229,12 @@ impl RequestReader {
             return Ok(Some(consume_request_frame(&mut self.pending, length)));
         }
         // The reader, not the waiting future, owns the first byte's deadline.
-        self.deadline.get_or_insert_with(|| now + FRAME_TIMEOUT);
+        self.deadline.get_or_insert_with(|| {
+            let timeout = FRAME_TIMEOUT;
+            #[cfg(test)]
+            let timeout = self.frame_timeout.unwrap_or(timeout);
+            now + timeout
+        });
         Ok(None)
     }
 }
@@ -685,6 +692,15 @@ mod tests {
         task::{Context as TaskContext, Waker},
     };
 
+    const SHORT_FRAME_TIMEOUT: Duration = Duration::from_millis(100);
+
+    fn short_deadline_reader() -> RequestReader {
+        RequestReader {
+            frame_timeout: Some(SHORT_FRAME_TIMEOUT),
+            ..RequestReader::default()
+        }
+    }
+
     fn socket_pair() -> (UnixStream, UnixStream) {
         let (write, read) = std::os::unix::net::UnixStream::pair().unwrap();
         (Async::new(write).unwrap(), Async::new(read).unwrap())
@@ -694,10 +710,10 @@ mod tests {
     fn idle_request_wait_accepts_a_frame_after_the_completion_interval() {
         async_io::block_on(async {
             let (mut writer, mut stream) = socket_pair();
-            let mut reader = RequestReader::default();
+            let mut reader = short_deadline_reader();
             let receive = reader.read(&mut stream);
             let send = async {
-                async_io::Timer::after(FRAME_TIMEOUT * 2).await;
+                async_io::Timer::after(SHORT_FRAME_TIMEOUT * 2).await;
                 let mut encoded = Vec::new();
                 encode_request_frame_into(&WireRequest::Hello(StateSections::ALL), &mut encoded)
                     .unwrap();
@@ -791,7 +807,7 @@ mod tests {
     fn completed_request_resets_the_deadline_for_the_next_frame() {
         async_io::block_on(async {
             let (mut writer, mut stream) = socket_pair();
-            let mut reader = RequestReader::default();
+            let mut reader = short_deadline_reader();
             let mut encoded = Vec::new();
             encode_request_frame_into(&WireRequest::Hello(StateSections::ALL), &mut encoded)
                 .unwrap();
@@ -800,7 +816,7 @@ mod tests {
                 reader.read(&mut stream).await.unwrap().unwrap(),
                 WireRequest::Hello(sections) if sections == StateSections::ALL
             ));
-            async_io::Timer::after(FRAME_TIMEOUT * 2).await;
+            async_io::Timer::after(SHORT_FRAME_TIMEOUT * 2).await;
             encode_request_frame_into(
                 &WireRequest::ReadState(StateSections::ALL.into()),
                 &mut encoded,
@@ -1172,7 +1188,7 @@ mod tests {
         async_io::block_on(async {
             let (handle, queries) = CoreHandle::test_query_port();
             let (mut peer, mut stream) = socket_pair();
-            let mut reader = RequestReader::default();
+            let mut reader = short_deadline_reader();
             let (_stop, shutdown) = async_channel::bounded(1);
             let waiting = wait_for_query(
                 &mut stream,
@@ -1190,7 +1206,7 @@ mod tests {
                 peer.write_all(&[1]).await.unwrap();
                 reply
             };
-            let (result, reply) = timeout(FRAME_TIMEOUT * 2, async {
+            let (result, reply) = timeout(Duration::from_secs(2), async {
                 futures::join!(waiting, send_partial)
             })
             .await

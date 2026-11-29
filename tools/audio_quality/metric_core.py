@@ -57,15 +57,31 @@ class PreparedProjection:
 def projection_metrics(reference, estimate):
     return PreparedProjection(reference).score(estimate)
 
+def _residual_blocks(mixture, target, complement):
+    for start in range(0, len(mixture), 65536):
+        block = slice(start, start + 65536)
+        residual = mixture[block].astype("float64")
+        residual -= target[block]
+        residual -= complement[block]
+        yield residual
+
+
+def _residual_peak(residual):
+    import numpy as np
+    return float(np.abs(residual, out=residual).max())
+
+
+def reconstruction_peak(mixture, target, complement):
+    return max((_residual_peak(block) for block in _residual_blocks(mixture, target, complement)), default=0.0)
+
+
 def reconstruction_metrics(mixture, target, complement):
     """Accumulate exact mixture-minus-stems residuals with bounded scratch."""
     import numpy as np
     energy = peak = 0.0
-    for start in range(0, len(mixture), 65536):
-        residual = (mixture[start:start+65536].astype("float64")
-                    - target[start:start+65536] - complement[start:start+65536])
-        energy += float(np.sum(residual**2))
-        peak = max(peak, float(np.max(np.abs(residual))))
+    for residual in _residual_blocks(mixture, target, complement):
+        peak = max(peak, _residual_peak(residual))
+        energy += float(np.square(residual, out=residual).sum())
     return float(np.sqrt(energy/mixture.size)), peak
 
 

@@ -216,6 +216,17 @@ fn watcher_failure_and_disconnection_exit_without_polling_and_preserve_the_cause
 }
 
 #[test]
+fn workers_reject_an_unbound_instance_at_startup() {
+    let directory = socket_test_directory();
+    for error in [
+        spawn_command_worker(directory.path(), 0).err().unwrap(),
+        spawn_query_worker(directory.path(), 0).err().unwrap(),
+    ] {
+        assert_eq!(error.to_string(), "Cannot bind IPC instance 0");
+    }
+}
+
+#[test]
 fn command_and_query_worker_death_exit_the_owner_before_input() {
     use ratatui::{Terminal, backend::TestBackend};
 
@@ -249,10 +260,10 @@ fn command_and_query_worker_death_exit_the_owner_before_input() {
                 );
                 commands
             } else {
-                spawn_command_worker(directory.path(), 1)
+                spawn_command_worker(directory.path(), 1).unwrap()
             };
             let queries = if command_dies {
-                spawn_query_worker(directory.path(), 1)
+                spawn_query_worker(directory.path(), 1).unwrap()
             } else {
                 let (sender, receiver) = bounded(1);
                 let (alive, liveness) = bounded(0);
@@ -292,7 +303,7 @@ fn command_and_query_worker_death_exit_the_owner_before_input() {
                 &AtomicBool::new(false),
                 || Ok(initial.take()),
                 |_| panic!("dead workers must not leave the owner polling for input"),
-                |_, _| workers.take().unwrap(),
+                |_, _| Ok(workers.take().unwrap()),
             )
             .unwrap_err();
             assert!(!error.is::<QueryError>());
@@ -312,7 +323,7 @@ fn command_worker_empty_results_and_full_queue_remain_live() {
         return;
     }
     let (directory, listener) = fake_core();
-    let worker = spawn_command_worker(directory.path(), 1);
+    let worker = spawn_command_worker(directory.path(), 1).unwrap();
     assert!(worker.take_result().unwrap().is_none());
     assert!(
         worker
@@ -486,7 +497,7 @@ fn replacing_queries_keeps_one_stalled_socket_until_worker_shutdown() {
         return;
     }
     let (directory, listener) = fake_core();
-    let mut worker = spawn_query_worker(directory.path(), 1);
+    let mut worker = spawn_query_worker(directory.path(), 1).unwrap();
     let mut tracker = QueryTracker::default();
     let request = queue_request(&mut tracker, 0, QueryRevisions::default());
     worker.request(request, tracker.ticket()).unwrap();
@@ -567,7 +578,7 @@ fn replaced_bitrate_queries_drain_then_send_only_latest_on_the_same_session() {
             );
         }
     });
-    let mut worker = spawn_query_worker(directory.path(), 1);
+    let mut worker = spawn_query_worker(directory.path(), 1).unwrap();
     let mut tracker = QueryTracker::default();
     let request = queue_request(&mut tracker, 0, QueryRevisions::default());
     worker.request(request.clone(), tracker.ticket()).unwrap();
@@ -617,7 +628,7 @@ fn query_worker_shutdown_cancels_active_exchange_and_discards_pending_job() {
         ));
         started.send(stream).unwrap();
     });
-    let mut worker = spawn_query_worker(directory.path(), 1);
+    let mut worker = spawn_query_worker(directory.path(), 1).unwrap();
     let mut tracker = QueryTracker::default();
     let request = queue_request(&mut tracker, 0, QueryRevisions::default());
     worker.request(request.clone(), tracker.ticket()).unwrap();
@@ -671,7 +682,7 @@ fn command_worker_reports_ambiguous_failure_without_replaying_the_mutation() {
             );
             reply_test_command(&mut stream, CommandReceipt::from_result(Ok(()), 2).into());
         });
-        let worker = spawn_command_worker(directory.path(), 1);
+        let worker = spawn_command_worker(directory.path(), 1).unwrap();
         assert!(
             worker
                 .request(created_playlist("first"), CommandFeedback::Notice)
@@ -722,7 +733,7 @@ fn command_worker_shutdown_closes_pending_exchange_and_drops_queued_commands() {
         );
         started.send(stream).unwrap();
     });
-    let worker = spawn_command_worker(directory.path(), 1);
+    let worker = spawn_command_worker(directory.path(), 1).unwrap();
     assert!(
         worker
             .request(created_playlist("first"), CommandFeedback::Notice)
@@ -766,7 +777,7 @@ fn watcher_identity_binds_delayed_command_and_query_workers() {
         .unwrap();
     let (instance_id, _) = watcher.latest.lock().take().unwrap().unwrap();
     assert_eq!(instance_id, 1);
-    let mut commands = spawn_command_worker(directory.path(), instance_id);
+    let mut commands = spawn_command_worker(directory.path(), instance_id).unwrap();
     assert!(
         commands
             .request(created_playlist("A-only"), CommandFeedback::Notice)
@@ -779,7 +790,7 @@ fn watcher_identity_binds_delayed_command_and_query_workers() {
         .request(AppCommand::Shutdown, CommandFeedback::Notice)
         .unwrap_err();
     assert!(error.is::<QueryError>());
-    let mut queries = spawn_query_worker(directory.path(), instance_id);
+    let mut queries = spawn_query_worker(directory.path(), instance_id).unwrap();
     let mut tracker = QueryTracker::default();
     let request = queue_request(&mut tracker, 0, QueryRevisions::default());
     queries.request(request, tracker.ticket()).unwrap();
@@ -813,7 +824,7 @@ fn superseded_query_still_reports_replacement_instance_as_fatal() {
         complete_test_handshake_for_instance(&mut stream, 2);
         assert_eq!(stream.read(&mut [0]).unwrap(), 0);
     });
-    let mut worker = spawn_query_worker(directory.path(), 1);
+    let mut worker = spawn_query_worker(directory.path(), 1).unwrap();
     let mut tracker = QueryTracker::default();
     worker
         .request(
@@ -870,7 +881,7 @@ fn query_worker_reconnection_rejects_replacement_before_accepting_results() {
             "B received a query from A's baseline"
         );
     });
-    let mut worker = spawn_query_worker(directory.path(), 1);
+    let mut worker = spawn_query_worker(directory.path(), 1).unwrap();
     let mut tracker = QueryTracker::default();
     let request = queue_request(&mut tracker, 0, QueryRevisions::default());
     worker.request(request.clone(), tracker.ticket()).unwrap();
@@ -910,7 +921,7 @@ fn command_shutdown_stops_real_core_and_publishes_terminal_watch_state() {
         .unwrap();
     let (instance, initial) = watcher.take_update().unwrap().unwrap();
     assert!(!initial.system.shutting_down);
-    let worker = spawn_command_worker(directory.path(), instance);
+    let worker = spawn_command_worker(directory.path(), instance).unwrap();
     assert!(
         worker
             .request(AppCommand::Shutdown, CommandFeedback::Notice)
@@ -975,7 +986,7 @@ fn rejected_shutdown_remains_usable_and_disconnected_shutdown_is_not_retried() {
         drop(stream);
         listener
     });
-    let worker = spawn_command_worker(directory.path(), 1);
+    let worker = spawn_command_worker(directory.path(), 1).unwrap();
     assert!(
         worker
             .request(AppCommand::Shutdown, CommandFeedback::Notice)
@@ -1122,7 +1133,7 @@ fn repeated_withdrawal_discards_pending_but_retains_active_until_reply() {
         ));
         reply_test_query(&mut stream, response());
     });
-    let mut worker = spawn_query_worker(directory.path(), 1);
+    let mut worker = spawn_query_worker(directory.path(), 1).unwrap();
     let mut tracker = QueryTracker::default();
     // Retiring idle demand must leave its next real submission usable.
     tracker.cancel();

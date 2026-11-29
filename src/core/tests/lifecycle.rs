@@ -668,13 +668,7 @@ fn startup_device_enumeration_retires_physically_on_shutdown_and_owner_drop() {
         let shared = core.shared.clone();
         let (_sender, requests) = async_channel::bounded(1);
         let (control, shutdown) = CoreLifecycle::new();
-        let (completed, completion) = bounded(1);
         let physical_retired = retired.clone();
-        control.set_completion_callback(move || {
-            completed
-                .send(physical_retired.load(Ordering::Acquire))
-                .unwrap();
-        });
         let worker_control = control.clone();
         let worker = thread::spawn(move || {
             let _completion = CompletionGuard(worker_control.clone());
@@ -684,6 +678,9 @@ fn startup_device_enumeration_retires_physically_on_shutdown_and_owner_drop() {
                 assert!(core.initial_devices.is_none());
                 assert!(core.state.system.devices.is_empty());
             }
+            drop(core);
+            assert!(physical_retired.load(Ordering::Acquire));
+            assert!(!worker_control.is_complete());
         });
         if !drop_owner {
             assert!(
@@ -697,18 +694,13 @@ fn startup_device_enumeration_retires_physically_on_shutdown_and_owner_drop() {
         assert!(!retired.load(Ordering::Acquire));
         release.send(()).unwrap();
         worker.join().unwrap();
-        assert!(completion.recv_timeout(Duration::from_secs(5)).unwrap());
         assert!(control.is_complete());
     }
 }
 
 #[test]
-fn runtime_completion_notifies_on_panic_and_reconciles_late_registration() {
+fn runtime_completion_on_panic_leaves_shutdown_unacknowledged() {
     let (control, _shutdown) = CoreLifecycle::new();
-    let (wake, wakes) = bounded(1);
-    control.set_completion_callback(move || {
-        let _ = wake.try_send(());
-    });
     let worker_control = control.clone();
     assert!(
         thread::spawn(move || {
@@ -718,12 +710,8 @@ fn runtime_completion_notifies_on_panic_and_reconciles_late_registration() {
         .join()
         .is_err()
     );
-    assert_eq!(wakes.try_recv(), Ok(()));
-    let (late, late_wakes) = bounded(1);
-    control.set_completion_callback(move || {
-        let _ = late.try_send(());
-    });
-    assert_eq!(late_wakes.try_recv(), Ok(()));
+    assert!(control.is_shutting_down());
+    assert!(control.is_complete());
     let ack = futures::executor::block_on(control.shutdown_ack_async(|| 17));
     assert_eq!(ack.status(), AckStatus::Unknown);
 }
@@ -752,11 +740,18 @@ fn fatal_worker_exit_is_not_an_orderly_shutdown() {
 #[test]
 fn lifecycle_shutdown_coalesces_without_business_queue_capacity() {
     let (control, shutdown) = CoreLifecycle::new();
+    assert!(!control.is_shutting_down());
     for _ in 0..1000 {
         control.request_shutdown().unwrap();
     }
-    assert_eq!(shutdown.try_recv(), Ok(()));
-    assert_eq!(shutdown.try_recv(), Err(async_channel::TryRecvError::Empty));
+    assert!(control.is_shutting_down());
+    assert_eq!(
+        shutdown.try_recv(),
+        Err(async_channel::TryRecvError::Closed)
+    );
+    drop(shutdown);
+    let ack = futures::executor::block_on(control.shutdown_ack_async(|| 17));
+    assert_eq!(ack.status(), AckStatus::NotAdmitted);
 }
 
 #[test]
@@ -1252,11 +1247,13 @@ fn owner_failure_retires_background_work_without_blocking_executor() {
         let executor = core.executor.clone();
         let cancellation = library::ScanCancellation::default();
         let observed = cancellation.clone();
-        let retired_scan = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let scan_retired = retired_scan.clone();
+        let (control, shutdown) = CoreLifecycle::new();
+        let scan_control = control.clone();
+        let retired_before_completion = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let scan_retired = retired_before_completion.clone();
         let scan = executor.spawn(async move {
             observed.cancelled().await;
-            scan_retired.store(true, Ordering::Release);
+            scan_retired.store(!scan_control.is_complete(), Ordering::Release);
         });
         core.active_scan = Some(ScanTask {
             status: ScanTaskStatus {
@@ -1292,12 +1289,6 @@ fn owner_failure_retires_background_work_without_blocking_executor() {
                 reply: None,
             })
             .unwrap();
-        let (control, shutdown) = CoreLifecycle::new();
-        let (completed, completion) = bounded(1);
-        let retired = retired_scan.clone();
-        control.set_completion_callback(move || {
-            completed.send(retired.load(Ordering::Acquire)).unwrap();
-        });
         let worker_control = control.clone();
         let worker = thread::spawn(move || {
             let _completion = CompletionGuard(worker_control.clone());
@@ -1318,8 +1309,8 @@ fn owner_failure_retires_background_work_without_blocking_executor() {
         assert!(worker.join().is_err());
         responsive.unwrap();
         futures::executor::block_on(ping_task);
-        assert!(completion.recv_timeout(Duration::from_secs(5)).unwrap());
-        assert!(retired_scan.load(Ordering::Acquire));
+        assert!(control.is_complete());
+        assert!(retired_before_completion.load(Ordering::Acquire));
     }
 }
 

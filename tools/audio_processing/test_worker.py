@@ -756,14 +756,14 @@ class ExplicitExportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=scratch) as directory:
             base = Path(directory)
             source = base / "input.wav"
-            sf.write(source, np.zeros((32 * 48000, 2), dtype="float32"), 48000, subtype="FLOAT")
+            sf.write(source, np.zeros((1, 2), dtype="float32"), 48000, subtype="FLOAT")
             manifest = base / "manifest.json"
             bundle_fixture(base, "separate", "melband_roformer_kim")
             destination = base / "result"
             request = {"version":1,"task_id":"riff-stems","operation":"separate","input_path":str(source),
                        "output_dir":str(destination),"model_manifest":str(manifest)}
 
-            def inspect_outputs(_audio):
+            def inspect_outputs(*args, **kwargs):
                 for stem in ("vocals", "accompaniment"):
                     with (destination / (stem + ".wav")).open("rb") as stream:
                         self.assertEqual(stream.read(4), b"RIFF")
@@ -778,10 +778,8 @@ class ExplicitExportTests(unittest.TestCase):
                 admitted.reader = SimpleNamespace(
                     format=reader.format, subtype=reader.subtype,
                     samplerate=reader.samplerate, channels=reader.channels,
-                    frames=2**28 + 1, seek=reader.seek, read=reader.read)
-            with patch("runtime.worker.build_engine", return_value=(48000, inspect_outputs)), \
-                 patch("runtime.worker.deny_network"), patch.dict(os.environ), \
-                 patch("common.importlib.metadata.version", return_value="1"), \
+                    frames=2**28 + 1)
+            with patch("runtime.worker._process_validated", side_effect=inspect_outputs), \
                  patch.object(FileInput, "__init__", advertise_long_source), \
                  patch("export.shutil.disk_usage", return_value=SimpleNamespace(free=16 * 1024**3)):
                 with self.assertRaises(InspectedOutputs):

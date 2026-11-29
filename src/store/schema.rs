@@ -19,10 +19,10 @@ impl Store {
         let c =
             Connection::open(path).with_context(|| format!("open database {}", path.display()))?;
         Self::configure_connection(&c)?;
-        let empty =
-            rivu_format::database::inspect(&c)? == rivu_format::database::DatabaseState::Empty;
+        let state = rivu_format::database::inspect(&c)?;
+        let empty = state == rivu_format::database::DatabaseState::Empty;
         if !empty {
-            rivu_format::database::validate_structure(&c)?;
+            rivu_format::database::validate_inspected(&c, state)?;
         }
         c.pragma_update(None, "journal_mode", "WAL")?;
         c.pragma_update(None, "foreign_keys", "ON")?;

@@ -28,10 +28,7 @@ use std::{
     io::Write,
     panic::AssertUnwindSafe,
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::Arc,
 };
 #[cfg(test)]
 use std::{thread, time::Duration};
@@ -63,7 +60,6 @@ pub(crate) struct AppHandle {
     runtime: CoreLifecycle,
     #[cfg(feature = "gui")]
     data_dir: Arc<PathBuf>,
-    shutting_down: Arc<AtomicBool>,
     desktop_changes: Arc<DesktopChanges>,
     #[cfg(feature = "gui")]
     activation: async_channel::Sender<()>,
@@ -76,17 +72,11 @@ impl AppHandle {
         let (activation, activation_requests) = async_channel::bounded(1);
         #[cfg(not(feature = "gui"))]
         let _ = data_dir;
-        let shutting_down = Arc::new(AtomicBool::new(false));
-        let completed = Arc::clone(&shutting_down);
-        runtime.control.set_completion_callback(move || {
-            completed.store(true, Ordering::Release);
-        });
         Self {
             core: runtime.handle.clone(),
             runtime: runtime.control.clone(),
             #[cfg(feature = "gui")]
             data_dir: Arc::new(data_dir.to_owned()),
-            shutting_down,
             desktop_changes: Arc::new(DesktopChanges::default()),
             #[cfg(feature = "gui")]
             activation,
@@ -125,11 +115,10 @@ impl AppHandle {
     }
 
     pub(crate) fn request_shutdown(&self) -> Result<()> {
-        self.shutting_down.store(true, Ordering::Release);
         self.runtime.request_shutdown()
     }
     pub(crate) fn is_shutting_down(&self) -> bool {
-        self.shutting_down.load(Ordering::Acquire)
+        self.runtime.is_shutting_down()
     }
     pub(crate) async fn request_ack_async(&self, command: AppCommand) -> CommandReceipt {
         match command {
@@ -138,7 +127,6 @@ impl AppHandle {
                 CommandReceipt::from_result(self.raise(), self.core.publication_revision())
             }
             AppCommand::Shutdown => {
-                let _ = self.request_shutdown();
                 self.runtime
                     .shutdown_ack_async(|| self.core.publication_revision())
                     .await

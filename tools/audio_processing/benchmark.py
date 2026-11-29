@@ -14,13 +14,13 @@ import time
 if __package__:
     from .common import read_json, read_json_with_digest
     from .export import completed_export_report
-    from ..audio_quality.metric_core import db_ratio, PreparedProjection, reconstruction_metrics, score_difference
+    from ..audio_quality.metric_core import db_ratio, PreparedProjection, reconstruction_peak, score_difference
     from ..audio_quality.evaluate import load_audio, load_identified, require_alignment
 else:
     from common import read_json, read_json_with_digest
     from export import completed_export_report
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from audio_quality.metric_core import db_ratio, PreparedProjection, reconstruction_metrics, score_difference
+    from audio_quality.metric_core import db_ratio, PreparedProjection, reconstruction_peak, score_difference
     from audio_quality.evaluate import load_audio, load_identified, require_alignment
 
 
@@ -213,7 +213,7 @@ def main():
             accompaniment_pcm = load_audio(result["outputs"]["accompaniment"], dtype="float32", max_frames=None)
             require_alignment(reference_pcm, accompaniment_pcm, "accompaniment output")
             accompaniment = accompaniment_pcm.data
-            result["mixture_reconstruction_peak_residual"] = reconstruction_metrics(noisy, output, accompaniment)[1]
+            result["mixture_reconstruction_peak_residual"] = reconstruction_peak(noisy, output, accompaniment)
             if backing is not None:
                 result["accompaniment_quality"] = backing.score(accompaniment, result["processing"]["core_seconds"])
         result["evaluation_wall_seconds"] = time.perf_counter()-evaluation_start

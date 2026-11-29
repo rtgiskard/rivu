@@ -7,7 +7,7 @@ use rivu_audio::{
 };
 use rivu_protocol::{audio::SourceIdentity, model::CueSegment};
 use rivu_utils::regular_file::RegularFile;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Seek};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -479,52 +479,58 @@ where
     debug_assert!(paths.len() <= SOURCE_BATCH_SIZE);
     cancellation.check()?;
     let token = cancellation.clone();
-    let admitted = workers
+    let importing = budget.is_some();
+    let (mut pending, lookup_paths) = workers
         .execute(move || {
-            let mut admitted = Vec::with_capacity(paths.len());
+            let mut pending = VecDeque::with_capacity(paths.len());
+            let mut lookup_paths = Vec::with_capacity(paths.len());
             for path in paths {
                 token.check()?;
                 let opened = (|| {
                     path.to_str().context("Audio source path is not UTF-8")?;
                     RegularFile::open_with_metadata(&path).map_err(anyhow::Error::from)
                 })();
-                admitted.push((path, opened));
+                let source = match opened {
+                    Ok((file, metadata)) => {
+                        lookup_paths.push(path.clone());
+                        Ok(PendingSource {
+                            path,
+                            file,
+                            identity: source_identity_from_metadata(&metadata),
+                            size: metadata.len(),
+                            modified_ns: cache_modified_ns(metadata.modified().ok()),
+                            known: None,
+                            initialized: false,
+                            media: None,
+                            probe_provenance: ProbeProvenance::Native,
+                            fingerprint: None,
+                            hasher: None,
+                            hashed: 0,
+                        })
+                    }
+                    Err(error) => {
+                        let kind = error.downcast_ref::<std::io::Error>().map(|e| e.kind());
+                        if importing && kind == Some(std::io::ErrorKind::InvalidInput) {
+                            token.check()?;
+                            return Err(error.context("Import source is not a regular file"));
+                        }
+                        Err((
+                            path,
+                            SourceError {
+                                message: format!("{error:#}"),
+                                not_found: kind == Some(std::io::ErrorKind::NotFound),
+                            },
+                        ))
+                    }
+                };
+                pending.push_back(source);
             }
             token.check()?;
-            Ok::<_, anyhow::Error>(admitted)
+            Ok((pending, lookup_paths))
         })
         .await
         .context("Scan source admission worker failed")??;
     cancellation.check()?;
-    let mut opened = Vec::with_capacity(admitted.len());
-    let mut lookup_paths = Vec::with_capacity(admitted.len());
-    for (path, admission) in admitted {
-        match admission {
-            Ok((file, metadata)) => {
-                lookup_paths.push(path.clone());
-                opened.push(Ok((path, file, metadata)));
-            }
-            Err(error) => {
-                if budget.is_some()
-                    && error
-                        .downcast_ref::<std::io::Error>()
-                        .is_some_and(|error| error.kind() == std::io::ErrorKind::InvalidInput)
-                {
-                    return Err(error.context("Import source is not a regular file"));
-                }
-                let not_found = error
-                    .downcast_ref::<std::io::Error>()
-                    .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound);
-                opened.push(Err((
-                    path,
-                    SourceError {
-                        message: format!("{error:#}"),
-                        not_found,
-                    },
-                )));
-            }
-        }
-    }
     // No blocking slot is held across this Core request. Keep the admitted fds.
     let lookup_count = lookup_paths.len();
     let known = if lookup_paths.is_empty() {
@@ -532,53 +538,39 @@ where
     } else {
         known_sources(lookup_paths).await
     };
-    let mut known = match known {
+    match known {
         Ok(known) => {
             anyhow::ensure!(
                 known.len() == lookup_count,
                 "Scan source lookup batch length mismatch"
             );
-            Ok(known.into_iter())
+            for (source, known) in pending.iter_mut().flatten().zip(known) {
+                source.known = known;
+            }
         }
-        Err(error) => Err(format!("{error:#}")),
-    };
-    let mut pending: std::collections::VecDeque<_> = opened
-        .into_iter()
-        .map(|admission| {
-            admission.and_then(|(path, file, metadata)| match &mut known {
-                Ok(known) => Ok(PendingSource {
-                    path,
-                    file,
-                    identity: source_identity_from_metadata(&metadata),
-                    size: metadata.len(),
-                    modified_ns: cache_modified_ns(metadata.modified().ok()),
-                    known: known.next().expect("source lookup length is checked"),
-                    initialized: false,
-                    media: None,
-                    probe_provenance: ProbeProvenance::Native,
-                    fingerprint: None,
-                    hasher: None,
-                    hashed: 0,
-                }),
-                Err(error) => Err((
-                    path,
-                    SourceError {
-                        message: error.clone(),
-                        not_found: false,
-                    },
-                )),
-            })
-        })
-        .collect();
+        Err(error) => {
+            let message = format!("{error:#}");
+            for entry in &mut pending {
+                if let Ok(source) = entry {
+                    *entry = Err((
+                        std::mem::take(&mut source.path),
+                        SourceError {
+                            message: message.clone(),
+                            not_found: false,
+                        },
+                    ));
+                }
+            }
+        }
+    }
     let mut outcomes = Vec::with_capacity(pending.len());
     while !pending.is_empty() {
         cancellation.check()?;
         let token = cancellation.clone();
         let mut buffer = std::mem::take(scratch);
         let retained_budget = budget.cloned();
-        let (remaining, completed, buffer) = workers
+        (pending, outcomes, buffer) = workers
             .execute(move || {
-                let mut completed = Vec::new();
                 for _ in 0..SOURCE_STEPS_PER_TURN {
                     token.check()?;
                     let source = match pending.front_mut() {
@@ -586,7 +578,7 @@ where
                         Some(Ok(source)) => source,
                         Some(Err(_)) => {
                             if let Some(Err(error)) = pending.pop_front() {
-                                completed.push(Err(error));
+                                outcomes.push(Err(error));
                             }
                             continue;
                         }
@@ -599,7 +591,7 @@ where
                     ) {
                         Ok(Some(record)) => {
                             pending.pop_front();
-                            completed.push(Ok(record));
+                            outcomes.push(Ok(record));
                         }
                         Ok(None) => {}
                         Err(error) => {
@@ -616,7 +608,7 @@ where
                             {
                                 budget.release(media_retained_bytes(media));
                             }
-                            completed.push(Err((
+                            outcomes.push(Err((
                                 source.path,
                                 SourceError {
                                     message: format!("{error:#}"),
@@ -627,14 +619,12 @@ where
                     }
                 }
                 token.check()?;
-                Ok::<_, anyhow::Error>((pending, completed, buffer))
+                Ok::<_, anyhow::Error>((pending, outcomes, buffer))
             })
             .await
             .context("Scan source batch worker failed")??;
         *scratch = buffer;
-        pending = remaining;
         cancellation.check()?;
-        outcomes.extend(completed);
     }
     Ok(outcomes)
 }

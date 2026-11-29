@@ -252,7 +252,7 @@ impl TriangleAxis {
     }
 }
 
-fn resize_bgra(
+fn resize_bgra_to_rgba(
     view: image::ImageBuffer<image::Rgba<u8>, &[u8]>,
     width: u32,
     height: u32,
@@ -315,9 +315,10 @@ fn resize_bgra(
                     pixel[channel] += source[channel] * weight;
                 }
             }
+            pixel.swap(0, 2);
             if alpha {
                 // Preserve the u16 filter rounding before unpremultiplication,
-                // but write BGRA8 directly instead of retaining a u16 image.
+                // but write 8-bit channels directly instead of retaining a u16 image.
                 let alpha = pixel[3].clamp(0.0, 65535.0).round() as u32;
                 let alpha8 = ((alpha + 128) / 257) as u8;
                 if alpha8 == 0 {
@@ -430,25 +431,23 @@ fn load_in_workspace(
         original.as_bytes(0).expect("admitted cover has a frame"),
     )
     .expect("admitted cover has complete pixels");
-    let mut frame = image::Frame::new(resize_bgra(view, width, height, resize));
-    to_bgra(&mut frame); // BGRA -> RGBA for the encoder, preserving alpha.
-    encoded.clear();
-    image::codecs::webp::WebPEncoder::new_lossless(&mut *encoded).encode(
-        frame.buffer().as_raw(),
-        width,
-        height,
-        image::ExtendedColorType::Rgba8,
-    )?;
-    // Lossless encoding preserves these admitted pixels; keep the existing
-    // thumbnail instead of decoding a second copy just for the first display.
-    to_bgra(&mut frame);
-    let image = Arc::new(RenderImage::new(vec![frame]));
+    let pixels = resize_bgra_to_rgba(view, width, height, resize);
+    let mut frame = image::Frame::new(pixels);
     if let Some(path) = path {
+        encoded.clear();
+        image::codecs::webp::WebPEncoder::new_lossless(&mut *encoded).encode(
+            frame.buffer().as_raw(),
+            width,
+            height,
+            image::ExtendedColorType::Rgba8,
+        )?;
         // Disk caching is best effort; a read-only/full cache must not hide art.
         if let Err(error) = publish(&path, encoded) {
             tracing::warn!(?error, "artwork_thumbnail_cache_write_failed");
         }
     }
+    to_bgra(&mut frame);
+    let image = Arc::new(RenderImage::new(vec![frame]));
     source.rendered.insert(tier, Arc::downgrade(&image));
     Ok(decoded(image))
 }
@@ -622,7 +621,7 @@ mod tests {
             let view =
                 image::ImageBuffer::from_raw(width, height, pixels.as_raw().as_slice()).unwrap();
             let (width, height) = if vertical { (1, 243) } else { (243, 1) };
-            let resized = resize_bgra(view, width, height, &mut ResizeWorkspace::default());
+            let resized = resize_bgra_to_rgba(view, width, height, &mut ResizeWorkspace::default());
             let (x, y) = if vertical { (0, 8) } else { (8, 0) };
             // Pixel 9 contributes ~49% of the normalized Triangle support.
             // Rounding the support down to two taps would discard it entirely.
@@ -634,16 +633,16 @@ mod tests {
     fn transparent_hidden_blue_never_tints_visible_red_during_filtering() {
         let pixels = [0, 0, 255, 255, 255, 0, 0, 0]; // BGRA red / invisible blue.
         let view = image::ImageBuffer::from_raw(2, 1, pixels.as_slice()).unwrap();
-        let resized = resize_bgra(view, 1, 1, &mut ResizeWorkspace::default());
-        assert_eq!(resized.get_pixel(0, 0).0, [0, 0, 255, 128]);
+        let resized = resize_bgra_to_rgba(view, 1, 1, &mut ResizeWorkspace::default());
+        assert_eq!(resized.get_pixel(0, 0).0, [255, 0, 0, 128]);
 
         // Low-alpha colors keep precision rather than rounding premultiplied
         // channels to zero before the filter has integrated them.
         let pixels = [0, 0, 128, 1, 255, 0, 0, 0];
         let view = image::ImageBuffer::from_raw(2, 1, pixels.as_slice()).unwrap();
-        let resized = resize_bgra(view, 1, 1, &mut ResizeWorkspace::default());
-        assert_eq!(resized.get_pixel(0, 0).0[0], 0);
-        assert!(resized.get_pixel(0, 0).0[2].abs_diff(128) <= 1);
+        let resized = resize_bgra_to_rgba(view, 1, 1, &mut ResizeWorkspace::default());
+        assert_eq!(resized.get_pixel(0, 0).0[2], 0);
+        assert!(resized.get_pixel(0, 0).0[0].abs_diff(128) <= 1);
     }
 
     #[test]

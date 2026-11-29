@@ -1662,7 +1662,12 @@ fn maximum_sized_request_and_response_bodies_round_trip() {
         u32::from_le_bytes(encoded[..4].try_into().unwrap()) as usize,
         MAX_RESPONSE
     );
-    let WireResponse::Error(message) = decode_response_frame(&encoded[4..]).unwrap() else {
+    let response = async_io::block_on(crate::transport::read_response_frame(
+        &mut encoded.as_slice(),
+        &mut bytes::BytesMut::new(),
+    ))
+    .unwrap();
+    let WireResponse::Error(message) = response else {
         panic!("expected error response")
     };
     assert_eq!(message.len(), MAX_RESPONSE - 6);

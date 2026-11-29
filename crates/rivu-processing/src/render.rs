@@ -107,6 +107,7 @@ pub(super) fn run_cached_export(
 pub(super) fn run(
     result: &mut ProcessingResult,
     config: Arc<Config>,
+    mut graph_order: Vec<u64>,
     budget: Arc<audio::PcmBudget>,
     cancellation: &super::Cancellation,
     tx: &Sender<Event>,
@@ -140,29 +141,28 @@ pub(super) fn run(
     status.channels = Some(native.channels());
     let mut runner = None;
     check_cancel(cancel)?;
-    // Keep one immutable borrow and its full-graph validation for this worker run.
-    let validated = status
-        .settings
-        .graph
-        .is_some()
-        .then(|| config.processing_graph.validated())
-        .transpose()?;
     if let Some(mode) = status
         .settings
         .graph_requested_mode
         .filter(|mode| *mode != GraphExecutionMode::Offline)
     {
+        let target = status
+            .settings
+            .graph_target
+            .context("Missing graph target")?;
+        let validated = config.processing_graph.validated()?;
         let (actual, boundary, prepared) = graph::prepare(
-            validated.as_ref().context("Missing graph snapshot")?,
-            status
-                .settings
-                .graph_target
-                .context("Missing graph target")?,
+            &validated,
+            target,
+            &graph_order,
             mode,
             native.sample_rate,
             usize::from(native.channels()),
             cancel,
         )?;
+        if let Some(boundary) = boundary.filter(|port| *port != target) {
+            graph_order = validated.ancestors(boundary)?;
+        }
         status.settings.graph_mode = Some(actual);
         status.settings.graph_boundary = boundary;
         status.graph_plan = prepared.as_ref().map(graph::plan_info);
@@ -192,14 +192,15 @@ pub(super) fn run(
         return Ok(());
     }
     let execution = if status.operation == ProcessingOperation::Graph {
-        Some(graph::ExecutionGraph::new(
-            validated.as_ref().context("Missing graph snapshot")?,
+        Some(graph::ExecutionGraph::from_order(
+            &config.processing_graph,
             status
                 .settings
                 .graph_boundary
                 .or(status.settings.graph_target)
                 .context("Missing graph target")?,
-        )?)
+            graph_order,
+        ))
     } else {
         None
     };

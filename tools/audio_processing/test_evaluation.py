@@ -21,14 +21,14 @@ import soundfile as sf
 if __package__:
     from . import benchmark, evaluate, export
     from ..audio_quality import evaluate as quality, compare_separation, prepare_music, prepare_voicebank, run_classical
-    from ..audio_quality.metric_core import projection_metrics, score_difference, score_summary
+    from ..audio_quality.metric_core import projection_metrics, reconstruction_metrics, reconstruction_peak, score_difference, score_summary
     from ..audio_quality.music_manifest import music_records
 else:
     import benchmark
     import evaluate
     import export
     from audio_quality import evaluate as quality, compare_separation, prepare_music, prepare_voicebank, run_classical
-    from audio_quality.metric_core import projection_metrics, score_difference, score_summary
+    from audio_quality.metric_core import projection_metrics, reconstruction_metrics, reconstruction_peak, score_difference, score_summary
     from audio_quality.music_manifest import music_records
 
 
@@ -136,12 +136,13 @@ class MetricSemanticsTests(unittest.TestCase):
             self.assertAlmostEqual(measured["si_sdr_db"][channel], expected, places=11)
             np.testing.assert_allclose(measured["reference_gain"][channel], gain, rtol=1e-12, atol=1e-14)
         complement = reference-estimate
-        self.assertEqual(benchmark.reconstruction_metrics(reference, estimate, complement), (0.0, 0.0))
+        self.assertEqual(reconstruction_metrics(reference, estimate, complement), (0.0, 0.0))
         residual = np.zeros_like(reference)
         residual[:65536, 0] = 0.125
         residual[65536:2*65536, 1] = -0.25
         residual[2*65536:, 0] = 0.75
-        rms, peak = benchmark.reconstruction_metrics(reference, estimate, complement-residual)
+        rms, peak = reconstruction_metrics(reference, estimate, complement-residual)
+        self.assertEqual(reconstruction_peak(reference, estimate, complement-residual), peak)
         np.testing.assert_allclose((rms, peak),
                                    (np.sqrt(np.mean(residual**2)), np.max(np.abs(residual))),
                                    rtol=1e-12, atol=1e-14)
@@ -201,7 +202,7 @@ class MetricSemanticsTests(unittest.TestCase):
         score, gain = projection_metrics(reference, estimate)
         self.assertEqual(score, "infinity")
         self.assertEqual(gain, 0.5)
-        self.assertEqual(benchmark.reconstruction_metrics(reference, estimate, estimate), (0.0, 0.0))
+        self.assertEqual(reconstruction_metrics(reference, estimate, estimate), (0.0, 0.0))
 
 
     def test_extended_scores_and_aggregation_stay_json_safe(self):

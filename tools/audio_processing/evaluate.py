@@ -40,7 +40,7 @@ if __package__:
     from .common import digest, read_json_with_digest
     from .export import completed_export_report
     from .runtime.worker import MAX_SECONDS
-    from ..audio_quality.metric_core import reconstruction_metrics, score_difference, score_summary
+    from ..audio_quality.metric_core import reconstruction_peak, score_difference, score_summary
     from ..audio_quality.music_manifest import music_records
     from ..audio_quality.evaluate import load_audio, load_identified, require_alignment
     from ..audio_quality.synthetic_manifest import synthetic_cases
@@ -49,7 +49,7 @@ else:
     from common import digest, read_json_with_digest
     from export import completed_export_report
     from runtime.worker import MAX_SECONDS
-    from audio_quality.metric_core import reconstruction_metrics, score_difference, score_summary
+    from audio_quality.metric_core import reconstruction_peak, score_difference, score_summary
     from audio_quality.music_manifest import music_records
     from audio_quality.evaluate import load_audio, load_identified, require_alignment
     from audio_quality.synthetic_manifest import synthetic_cases
@@ -206,7 +206,7 @@ def main():
             estimated_accompaniment = estimated_pcm.data
             record["accompaniment_reference_sha256"] = backing_pcm.identity["sha256"]
             record["accompaniment_quality"] = PreparedReference(backing_pcm.data,rate).score(estimated_accompaniment,core)
-            record["mixture_reconstruction_max_abs"]=reconstruction_metrics(input_audio, estimate, estimated_accompaniment)[1]
+            record["mixture_reconstruction_max_abs"]=reconstruction_peak(input_audio, estimate, estimated_accompaniment)
         if operation=="speech":
             record["intelligibility"]={}
             for extended in (False,True):

@@ -241,29 +241,22 @@ impl Drop for CommandWorker {
     }
 }
 
-pub(super) fn spawn_command_worker(data_dir: &Path, instance_id: u32) -> CommandWorker {
-    let data_dir = data_dir.to_owned();
+pub(super) fn spawn_command_worker(data_dir: &Path, instance_id: u32) -> Result<CommandWorker> {
+    let shutdown = rivu_client::SessionCancellation::default();
+    let mut session = rivu_client::client_session_with_cancel(data_dir, shutdown.clone());
+    session.bind_instance(instance_id)?;
     let (sender, receiver) = bounded::<(AppCommand, CommandFeedback)>(8);
     let (stopping, stop_receiver) = bounded::<()>(1);
     let (result_sender, results) = bounded(8);
-    let shutdown = rivu_client::SessionCancellation::default();
     let stop = shutdown.clone();
     let worker = std::thread::spawn(move || {
-        let mut session = rivu_client::client_session_with_cancel(&data_dir, stop.clone());
-        let mut session = session
-            .bind_instance(instance_id)
-            .map(|()| session)
-            .map_err(WorkerFailure::from);
         while let Ok((command, feedback)) = receiver.recv() {
             if stop.is_cancelled() {
                 break;
             }
-            let result = match &mut session {
-                Ok(session) => session
-                    .request_command(command)
-                    .map_err(WorkerFailure::from),
-                Err(error) => Err(error.clone()),
-            };
+            let result = session
+                .request_command(command)
+                .map_err(WorkerFailure::from);
             let instance_changed = result.as_ref().is_err_and(|error| error.instance_changed);
             crossbeam_channel::select! {
                 send(result_sender, CommandCompletion { feedback, result }) -> _ => {}
@@ -274,13 +267,13 @@ pub(super) fn spawn_command_worker(data_dir: &Path, instance_id: u32) -> Command
             }
         }
     });
-    CommandWorker {
+    Ok(CommandWorker {
         sender: Some(sender),
         stopping: Some(stopping),
         shutdown,
         results,
         worker: Some(worker),
-    }
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -688,23 +681,19 @@ impl Drop for QueryWorker {
     }
 }
 
-pub(super) fn spawn_query_worker(data_dir: &Path, instance_id: u32) -> QueryWorker {
-    let data_dir = data_dir.to_owned();
+pub(super) fn spawn_query_worker(data_dir: &Path, instance_id: u32) -> Result<QueryWorker> {
+    let shutdown = rivu_client::SessionCancellation::default();
+    let mut session = rivu_client::client_session_with_cancel(data_dir, shutdown.clone());
+    session.bind_instance(instance_id)?;
     let (sender, receiver) = bounded(1);
     let (alive, liveness) = bounded::<()>(0);
     let pending = Arc::new(Mutex::new(None::<QueryJob>));
     let requests = Arc::clone(&pending);
     let latest = Arc::new(Mutex::new(None));
     let results = Arc::clone(&latest);
-    let shutdown = rivu_client::SessionCancellation::default();
     let stopping = shutdown.clone();
     let worker = std::thread::spawn(move || {
         let _alive = alive;
-        let mut session = rivu_client::client_session_with_cancel(&data_dir, stopping.clone());
-        let mut session = session
-            .bind_instance(instance_id)
-            .map(|()| session)
-            .map_err(WorkerFailure::from);
         while receiver.recv().is_ok() {
             if stopping.is_cancelled() {
                 break;
@@ -715,19 +704,16 @@ pub(super) fn spawn_query_worker(data_dir: &Path, instance_id: u32) -> QueryWork
             if !job.ticket.is_current() {
                 continue;
             }
-            let result = match &mut session {
-                Ok(session) => session
-                    .query_retained_until(job.request.demand.query(), job.ticket.cancelled())
-                    .map_err(WorkerFailure::from)
-                    .and_then(|response| {
-                        let view = response.result.map_err(WorkerFailure::from)?;
-                        Ok(QueryResult {
-                            revisions: response.revisions,
-                            view,
-                        })
-                    }),
-                Err(error) => Err(error.clone()),
-            };
+            let result = session
+                .query_retained_until(job.request.demand.query(), job.ticket.cancelled())
+                .map_err(WorkerFailure::from)
+                .and_then(|response| {
+                    let view = response.result.map_err(WorkerFailure::from)?;
+                    Ok(QueryResult {
+                        revisions: response.revisions,
+                        view,
+                    })
+                });
             if stopping.is_cancelled() {
                 break;
             }
@@ -740,14 +726,14 @@ pub(super) fn spawn_query_worker(data_dir: &Path, instance_id: u32) -> QueryWork
             }
         }
     });
-    QueryWorker {
+    Ok(QueryWorker {
         sender: Some(sender),
         pending,
         latest,
         liveness,
         shutdown,
         worker: Some(worker),
-    }
+    })
 }
 
 #[cfg(test)]

@@ -12,20 +12,25 @@ pub(super) struct TrackCache {
 }
 
 impl TrackCache {
-    fn evict_oldest(&mut self) -> bool {
+    fn evict_oldest(&mut self) {
         let oldest = self
             .entries
             .iter()
             .min_by_key(|(_, (_, age))| *age)
             .map(|(&id, _)| id);
-        oldest
-            .map(|id| self.entries.remove(&id).is_some())
-            .unwrap_or(false)
+        if let Some(id) = oldest {
+            self.entries.remove(&id);
+        }
     }
 
     fn trim(&mut self) {
-        while self.entries.len() > self.capacity {
-            self.evict_oldest();
+        if self.capacity == 0 {
+            self.entries.clear();
+        } else if self.entries.len() > self.capacity {
+            let mut ages: Vec<_> = self.entries.values().map(|(_, age)| *age).collect();
+            let discard = ages.len() - self.capacity;
+            let cutoff = *ages.select_nth_unstable(discard).1;
+            self.entries.retain(|_, (_, age)| *age >= cutoff);
         }
     }
 }
@@ -61,7 +66,6 @@ impl Store {
             && cache.capacity != 0
         {
             // Evict before insertion so entries never transiently exceed capacity.
-            cache.trim();
             if cache.entries.len() == cache.capacity {
                 cache.evict_oldest();
             }

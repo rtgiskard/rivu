@@ -234,10 +234,10 @@ where
         take_update,
         next_event,
         |data_dir, instance_id| {
-            (
-                spawn_command_worker(data_dir, instance_id),
-                spawn_query_worker(data_dir, instance_id),
-            )
+            Ok((
+                spawn_command_worker(data_dir, instance_id)?,
+                spawn_query_worker(data_dir, instance_id)?,
+            ))
         },
     )
 }
@@ -287,7 +287,7 @@ fn run_loop_with_workers<B: ratatui::backend::Backend>(
     terminating: &AtomicBool,
     mut take_update: impl FnMut() -> Result<Option<(u32, rivu_protocol::model::ClientSnapshot)>>,
     mut next_event: impl FnMut(Duration) -> io::Result<Option<Event>>,
-    mut spawn_workers: impl FnMut(&Path, u32) -> (worker::CommandWorker, worker::QueryWorker),
+    mut spawn_workers: impl FnMut(&Path, u32) -> Result<(worker::CommandWorker, worker::QueryWorker)>,
 ) -> Result<()>
 where
     B::Error: Send + Sync + 'static,
@@ -310,7 +310,7 @@ where
                 break;
             }
             if workers.is_none() {
-                workers = Some(spawn_workers(data_dir, instance_id));
+                workers = Some(spawn_workers(data_dir, instance_id)?);
             }
             let next = TuiSnapshot::from_client(state);
             match &mut tui {

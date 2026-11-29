@@ -426,14 +426,14 @@ mod tests {
     #[test]
     fn bulk_response_releases_buffers_before_idle_and_accepts_next_frame() {
         async_io::block_on(async {
-            let payload = "X".repeat(6 * 1024 * 1024);
+            const PAYLOAD_LEN: usize = RETAINED_BUFFER_LIMIT + 1;
             let (mut sender, mut receiver) =
                 async_io::Async::<std::os::unix::net::UnixStream>::pair().unwrap();
             let send = async {
                 let mut buffer = Vec::new();
                 write_frame_buffered(
                     &mut sender,
-                    &WireResponse::Error(payload.clone()),
+                    &WireResponse::Error("X".repeat(PAYLOAD_LEN)),
                     &mut buffer,
                 )
                 .await
@@ -455,7 +455,8 @@ mod tests {
                 else {
                     panic!("error response")
                 };
-                assert_eq!(actual, payload);
+                assert_eq!(actual.len(), PAYLOAD_LEN);
+                assert!(actual.bytes().all(|byte| byte == b'X'));
                 assert!(pending.capacity() <= RETAINED_BUFFER_LIMIT);
                 let WireResponse::Error(actual) = read_response_frame(&mut receiver, &mut pending)
                     .await

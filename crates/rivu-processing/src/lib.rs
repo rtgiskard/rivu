@@ -948,7 +948,10 @@ impl Service {
             .transpose()?;
         config.validate_settings()?;
         let graph = config.processing_graph.validated()?;
-        let graph_order = target.map(|target| graph.ancestors(target)).transpose()?;
+        let graph_order = target
+            .map(|target| graph.ancestors(target))
+            .transpose()?
+            .unwrap_or_default();
         if let Some(selection) = profile {
             ensure!(
                 selection.start_seconds.is_finite()
@@ -1004,10 +1007,10 @@ impl Service {
             graph_actions_available: false,
             graph_outputs: Vec::new(),
             graph_exported_path: None,
-            graph_nodes: if let Some(order) = graph_order.filter(|_| cached_output.is_none()) {
-                order
-                    .into_iter()
-                    .map(|node| GraphNodeStatus {
+            graph_nodes: if cached_output.is_none() {
+                graph_order
+                    .iter()
+                    .map(|&node| GraphNodeStatus {
                         node,
                         phase: ProcessingPhase::Queued,
                         error: None,
@@ -1077,7 +1080,7 @@ impl Service {
                                 &tx,
                             )?;
                         } else {
-                            render::run(&mut result, config, budget, &flag, &tx)?;
+                            render::run(&mut result, config, graph_order, budget, &flag, &tx)?;
                         }
                         #[cfg(any(test, feature = "test-support"))]
                         if panic_after_processing {

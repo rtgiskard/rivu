@@ -17,11 +17,24 @@ pub(super) struct ExecutionGraph<'a> {
 
 impl<'a> ExecutionGraph<'a> {
     pub(super) fn new(validated: &ValidatedGraph<'a>, target: GraphPort) -> Result<Self> {
-        Ok(Self {
-            graph: validated.graph(),
+        Ok(Self::from_order(
+            validated.graph(),
             target,
-            order: validated.ancestors(target)?,
-        })
+            validated.ancestors(target)?,
+        ))
+    }
+
+    /// `order` is the validated ancestor closure of `target` in this graph snapshot.
+    pub(super) fn from_order(
+        graph: &'a ProcessingGraph,
+        target: GraphPort,
+        order: Vec<u64>,
+    ) -> Self {
+        Self {
+            graph,
+            target,
+            order,
+        }
     }
 
     pub(super) fn native_only(&self) -> bool {
@@ -66,6 +79,7 @@ impl<'a> ExecutionGraph<'a> {
 pub(super) fn prepare(
     validated: &ValidatedGraph<'_>,
     target: GraphPort,
+    order: &[u64],
     mode: GraphExecutionMode,
     sample_rate: u32,
     channels: usize,
@@ -95,7 +109,6 @@ pub(super) fn prepare(
             Err(_) => {}
         }
     }
-    let order = validated.ancestors(target)?;
     for (index, &id) in order.iter().enumerate() {
         check_cancel(cancel)?;
         let kind = &graph.node(id)?.kind;
@@ -2892,16 +2905,29 @@ mod tests {
         }
     }
 
+    fn prepare_stereo(
+        graph: &ProcessingGraph,
+        target: GraphPort,
+        mode: GraphExecutionMode,
+        cancel: &AtomicBool,
+    ) -> Result<(
+        GraphExecutionMode,
+        Option<GraphPort>,
+        Option<audio::GraphRunner>,
+    )> {
+        let validated = graph.validated()?;
+        let order = validated.ancestors(target)?;
+        prepare(&validated, target, &order, mode, 48000, 2, cancel)
+    }
+
     #[test]
     fn auto_selects_exact_realtime_hybrid_or_offline_without_downgrading_nodes() {
         let target = GraphPort { node: 2, port: 0 };
         let flag = AtomicBool::new(false);
-        let (mode, boundary, runner) = prepare(
-            &ProcessingGraph::default().validated().unwrap(),
+        let (mode, boundary, runner) = prepare_stereo(
+            &ProcessingGraph::default(),
             target,
             GraphExecutionMode::Auto,
-            48000,
-            2,
             &flag,
         )
         .unwrap();
@@ -2911,26 +2937,9 @@ mod tests {
         let graph = chain(vec![GraphNodeKind::Speech {
             config: Default::default(),
         }]);
-        assert!(
-            prepare(
-                &graph.validated().unwrap(),
-                target,
-                GraphExecutionMode::Realtime,
-                48000,
-                2,
-                &flag
-            )
-            .is_err()
-        );
-        let (mode, boundary, runner) = prepare(
-            &graph.validated().unwrap(),
-            target,
-            GraphExecutionMode::Auto,
-            48000,
-            2,
-            &flag,
-        )
-        .unwrap();
+        assert!(prepare_stereo(&graph, target, GraphExecutionMode::Realtime, &flag).is_err());
+        let (mode, boundary, runner) =
+            prepare_stereo(&graph, target, GraphExecutionMode::Auto, &flag).unwrap();
         assert_eq!(mode, GraphExecutionMode::Offline);
         assert!(boundary.is_none());
         assert!(runner.is_none());
@@ -2943,25 +2952,16 @@ mod tests {
                 implementation: EqImplementation::Iir,
             },
         ]);
-        let (mode, boundary, runner) = prepare(
-            &graph.validated().unwrap(),
-            target,
-            GraphExecutionMode::Auto,
-            48000,
-            2,
-            &flag,
-        )
-        .unwrap();
+        let (mode, boundary, runner) =
+            prepare_stereo(&graph, target, GraphExecutionMode::Auto, &flag).unwrap();
         assert_eq!(mode, GraphExecutionMode::Hybrid);
         assert_eq!(boundary, Some(GraphPort { node: 3, port: 0 }));
         assert!(runner.is_some());
         assert!(
-            prepare(
-                &graph.validated().unwrap(),
+            prepare_stereo(
+                &graph,
                 target,
                 GraphExecutionMode::Auto,
-                48000,
-                2,
                 &AtomicBool::new(true)
             )
             .is_err()
@@ -2982,26 +2982,12 @@ mod tests {
         ]);
         let target = GraphPort { node: 2, port: 0 };
         let cancel = AtomicBool::new(false);
-        let error = prepare(
-            &graph.validated().unwrap(),
-            target,
-            GraphExecutionMode::Realtime,
-            48000,
-            2,
-            &cancel,
-        )
-        .unwrap_err();
+        let error =
+            prepare_stereo(&graph, target, GraphExecutionMode::Realtime, &cancel).unwrap_err();
         assert!(error.to_string().contains("arithmetic work budget"));
         for requested in [GraphExecutionMode::Auto, GraphExecutionMode::Hybrid] {
-            let (mode, boundary, runner) = prepare(
-                &graph.validated().unwrap(),
-                target,
-                requested,
-                48000,
-                2,
-                &cancel,
-            )
-            .unwrap();
+            let (mode, boundary, runner) =
+                prepare_stereo(&graph, target, requested, &cancel).unwrap();
             assert_eq!(mode, GraphExecutionMode::Hybrid);
             assert_eq!(boundary, Some(GraphPort { node: 3, port: 0 }));
             let mut runner = runner.unwrap();
@@ -3031,28 +3017,14 @@ mod tests {
         let target = GraphPort { node: 2, port: 0 };
         let cancel = AtomicBool::new(false);
         assert!(
-            prepare(
-                &graph.validated().unwrap(),
-                target,
-                GraphExecutionMode::Realtime,
-                48000,
-                2,
-                &cancel
-            )
-            .unwrap_err()
-            .to_string()
-            .contains("offline profile capture")
+            prepare_stereo(&graph, target, GraphExecutionMode::Realtime, &cancel)
+                .unwrap_err()
+                .to_string()
+                .contains("offline profile capture")
         );
         for requested in [GraphExecutionMode::Auto, GraphExecutionMode::Hybrid] {
-            let (mode, boundary, runner) = prepare(
-                &graph.validated().unwrap(),
-                target,
-                requested,
-                48000,
-                2,
-                &cancel,
-            )
-            .unwrap();
+            let (mode, boundary, runner) =
+                prepare_stereo(&graph, target, requested, &cancel).unwrap();
             assert_eq!(mode, GraphExecutionMode::Hybrid);
             assert_eq!(boundary, Some(GraphPort { node: 3, port: 0 }));
             let mut runner = runner.unwrap();
@@ -3160,12 +3132,10 @@ mod tests {
             to: GraphPort { node: 4, port: 1 },
         });
         for requested in [GraphExecutionMode::Auto, GraphExecutionMode::Hybrid] {
-            let (mode, boundary, runner) = prepare(
-                &graph.validated().unwrap(),
+            let (mode, boundary, runner) = prepare_stereo(
+                &graph,
                 GraphPort { node: 2, port: 0 },
                 requested,
-                48000,
-                2,
                 &AtomicBool::new(false),
             )
             .unwrap();

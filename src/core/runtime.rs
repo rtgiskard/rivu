@@ -55,7 +55,6 @@ struct Completion {
 struct CompletionState {
     ack: Option<CommandReceipt>,
     finished: bool,
-    callback: Option<Arc<dyn Fn() + Send + Sync>>,
     error: Option<anyhow::Error>,
     service_failure: Option<anyhow::Error>,
 }
@@ -73,12 +72,17 @@ impl CoreLifecycle {
     }
 
     pub(crate) fn request_shutdown(&self) -> Result<()> {
-        match self.shutdown.try_send(()) {
-            Ok(()) | Err(mpsc::TrySendError::Full(())) => Ok(()),
-            Err(mpsc::TrySendError::Closed(())) => {
-                anyhow::bail!("Rivu is stopped")
-            }
+        // Closing wakes Core and keeps the intent visible after Core receives it.
+        // A repeated request is still admitted while Core owns the receiver.
+        if self.shutdown.close() || self.shutdown.receiver_count() > 0 {
+            Ok(())
+        } else {
+            anyhow::bail!("Rivu is stopped")
         }
+    }
+
+    pub(crate) fn is_shutting_down(&self) -> bool {
+        self.shutdown.is_closed()
     }
 
     pub(crate) fn fail_service(&self, error: anyhow::Error) {
@@ -130,17 +134,6 @@ impl CoreLifecycle {
         self.completion.acknowledged.notify(usize::MAX);
     }
 
-    pub(crate) fn set_completion_callback(&self, callback: impl Fn() + Send + Sync + 'static) {
-        let callback: Arc<dyn Fn() + Send + Sync> = Arc::new(callback);
-        let mut state = self.completion.state.lock();
-        state.callback = Some(Arc::clone(&callback));
-        let finished = state.finished;
-        drop(state);
-        if finished {
-            callback();
-        }
-    }
-
     pub(super) fn record_result(&self, result: Result<()>) {
         self.completion.state.lock().error = result.err();
     }
@@ -155,14 +148,9 @@ impl CoreLifecycle {
     }
 
     fn complete(&self) {
-        let mut state = self.completion.state.lock();
-        state.finished = true;
-        let callback = state.callback.clone();
-        drop(state);
+        self.shutdown.close();
+        self.completion.state.lock().finished = true;
         self.completion.acknowledged.notify(usize::MAX);
-        if let Some(callback) = callback {
-            callback();
-        }
     }
 }
 

@@ -378,15 +378,11 @@ pub(crate) struct FrontendHandle {
 }
 
 impl FrontendRuntime {
-    pub(crate) fn connect(data_dir: &Path, expected_instance: u32) -> Result<Self> {
+    pub(crate) fn connect(data_dir: &Path, instance_id: u32) -> Result<Self> {
         let stop = SessionCancellation::default();
         let mut watcher = client_session_with_cancel(data_dir, stop.clone());
-        watcher.bind_instance(expected_instance)?;
-        let initial = watcher.get_state(StateSections::ALL)?;
-        let instance_id = watcher
-            .instance_id()
-            .context("GUI Hello did not bind an instance")?;
         watcher.bind_instance(instance_id)?;
+        let initial = watcher.get_state(StateSections::ALL)?;
         let visual = Arc::new(VisualClient::connect(data_dir, instance_id)?);
         let mut observed = ObservedState::new(instance_id);
         observed.apply(instance_id, initial);
