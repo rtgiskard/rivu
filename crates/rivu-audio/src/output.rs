@@ -1111,7 +1111,7 @@ const PREFIX: &str = "PipeWire: ";
 const TIMEOUT: Duration = Duration::from_secs(3);
 const DEFAULT_REPLACEMENT_GRACE: Duration = Duration::from_millis(250);
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 struct Sink {
     id: u32,
     serial: String,
@@ -1137,6 +1137,21 @@ struct RouteValidation {
     speakers: Vec<&'static str>,
     auto_mix: bool,
     confirmed_once: bool,
+}
+
+impl RouteValidation {
+    fn accepts_layout(&self, sink: &Sink) -> bool {
+        if self.auto_mix || sink.positions == self.target.positions {
+            return true;
+        }
+        let count = position_names(&sink.positions).count();
+        count == 0
+            || (count == self.speakers.len()
+                && self
+                    .speakers
+                    .iter()
+                    .all(|speaker| position_names(&sink.positions).any(|name| name == *speaker)))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1202,13 +1217,29 @@ impl Inventory {
         self.sinks.values().find(|sink| sink.name == name)
     }
 
+    fn sink_layout(&self, sink: &Sink) -> Result<(Vec<Channel>, bool)> {
+        let mut names = position_names(&sink.positions).peekable();
+        match names.peek() {
+            None => self.input_layout(sink.id),
+            Some(&first) => {
+                let speakers = parse_position_names(names)?;
+                let mono = speakers.len() == 1 && first == "MONO";
+                Ok((speakers, mono))
+            }
+        }
+    }
+
     fn changed(&mut self) {
         self.validate_route();
     }
 
     fn validate_route(&mut self) {
         let confirmed = self.route_validation.as_ref().is_some_and(|route| {
-            self.sinks.get(&route.target.id) == Some(&route.target)
+            let Some(sink) = self.sinks.get(&route.target.id) else {
+                return false;
+            };
+            sink.serial == route.target.serial
+                && route.accepts_layout(sink)
                 && route_matches(
                     self,
                     route.source,
@@ -1229,10 +1260,19 @@ impl Inventory {
     }
 
     fn route_loss(&self, target: &Sink, disconnected: bool) -> Option<RouteLoss> {
-        match self.sinks.get(&target.id) {
-            Some(sink) if sink == target => {}
-            Some(sink) if sink.serial == target.serial => return Some(RouteLoss::TargetChanged),
-            _ => return Some(RouteLoss::TargetGone),
+        let Some(sink) = self
+            .sinks
+            .get(&target.id)
+            .filter(|sink| sink.serial == target.serial)
+        else {
+            return Some(RouteLoss::TargetGone);
+        };
+        if self
+            .route_validation
+            .as_ref()
+            .is_some_and(|route| !route.accepts_layout(sink))
+        {
+            return Some(RouteLoss::TargetChanged);
         }
         // Missing links are normal during initial negotiation. Once the
         // registry confirmed this route, losing it is significant even if
@@ -1254,7 +1294,6 @@ impl Inventory {
     fn has_replacement_default(&self, target: &Sink) -> bool {
         self.default
             .as_deref()
-            .filter(|name| *name != target.name || self.sinks.get(&target.id) != Some(target))
             .and_then(|name| self.sink(name))
             .is_some_and(|sink| sink.serial != target.serial)
     }
@@ -1754,21 +1793,17 @@ fn run_stream(
     let (stream_layout, mapping, mono) = if auto_mix {
         (source_layout, Vec::new(), false)
     } else {
-        let layout = if target.positions.trim().is_empty() {
-            connection.inventory.borrow().input_layout(target.id)
-        } else {
-            parse_positions(&target.positions).map(|speakers| {
-                let mono = speakers == [Channel::FrontCenter] && target.positions.contains("MONO");
-                (speakers, mono)
-            })
-        };
         let mono;
-        (speakers, mono) = layout.with_context(|| {
-            format!(
-                "PipeWire sink {} has no usable speaker layout ({:?})",
-                target.name, target.positions
-            )
-        })?;
+        (speakers, mono) = connection
+            .inventory
+            .borrow()
+            .sink_layout(&target)
+            .with_context(|| {
+                format!(
+                    "PipeWire sink {} has no usable speaker layout ({:?})",
+                    target.name, target.positions
+                )
+            })?;
         let mapping = channels::mapping(source_layout, &speakers)
             .with_context(|| format!("PipeWire sink {} cannot preserve this track", target.name))?;
         (
@@ -2266,18 +2301,23 @@ fn route_matches(
     })
 }
 
+fn position_names(text: &str) -> impl Iterator<Item = &str> {
+    text.trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|name| !name.is_empty())
+        .map(|name| name.trim_matches('"'))
+}
+
+#[cfg(test)]
 fn parse_positions(text: &str) -> Result<Vec<Channel>> {
-    let text = text.trim().trim_start_matches('[').trim_end_matches(']');
-    parse_position_names(
-        text.split(|c: char| c.is_whitespace() || c == ',')
-            .filter(|name| !name.is_empty()),
-    )
+    parse_position_names(position_names(text))
 }
 
 fn parse_position_names<'a>(names: impl Iterator<Item = &'a str>) -> Result<Vec<Channel>> {
     names
         .map(|name| {
-            let name = name.trim_matches('"');
             if name == "MONO" {
                 return Ok(Channel::FrontCenter);
             }
@@ -3852,11 +3892,20 @@ mod routing_tests {
                 ..port("MONO")
             },
         );
-        let (speakers, mono) = graph.input_layout(2).unwrap();
-        assert_eq!(speakers, [Channel::FrontLeft, Channel::FrontRight]);
-        assert!(!mono);
+        let mut sink = Sink {
+            id: 2,
+            serial: "2".into(),
+            name: "selected".into(),
+            positions: String::new(),
+        };
         let surround = [Channel::FrontLeft, Channel::FrontRight, Channel::Lfe];
-        assert!(channels::mapping(&surround, &speakers).is_err());
+        for positions in ["", "  ", "[]", "[ ]"] {
+            sink.positions = positions.into();
+            let (speakers, mono) = graph.sink_layout(&sink).unwrap();
+            assert_eq!(speakers, [Channel::FrontLeft, Channel::FrontRight]);
+            assert!(!mono);
+            assert!(channels::mapping(&surround, &speakers).is_err());
+        }
         graph.ports.get_mut(&70).unwrap().channel = Some("FL".into());
         let (speakers, _) = graph.input_layout(2).unwrap();
         assert!(channels::mapping(&[Channel::FrontLeft, Channel::FrontRight], &speakers).is_err());
@@ -3887,18 +3936,35 @@ mod routing_tests {
             id: 2,
             serial: "2".into(),
             name: "selected".into(),
-            positions: speakers.join(" "),
+            positions: String::new(),
         };
         graph.sinks.insert(sink.id, sink.clone());
         graph.route_validation = Some(RouteValidation {
             source: 1,
-            target: sink,
+            target: sink.clone(),
             speakers: speakers.to_vec(),
             auto_mix: false,
             confirmed_once: false,
         });
         graph.validate_route();
         assert!(graph.route_confirmed.get());
+        graph.sinks.get_mut(&2).unwrap().positions = format!("[ {} ]", speakers.join(", "));
+        graph.changed();
+        assert!(graph.route_confirmed.get());
+        assert!(graph.route_loss(&sink, false).is_none());
+        graph.sinks.get_mut(&2).unwrap().positions = "[ FL FR ]".into();
+        graph.changed();
+        assert!(!graph.route_confirmed.get());
+        assert_eq!(
+            graph.route_loss(&sink, false),
+            Some(RouteLoss::TargetChanged)
+        );
+        graph.route_validation.as_mut().unwrap().auto_mix = true;
+        graph.changed();
+        assert!(graph.route_confirmed.get());
+        assert!(graph.route_loss(&sink, false).is_none());
+        graph.route_validation.as_mut().unwrap().auto_mix = false;
+        graph.sinks.get_mut(&2).unwrap().positions.clear();
         graph.ports.get_mut(&203).unwrap().channel = Some("FL".into());
         graph.changed();
         assert!(!graph.route_confirmed.get());
@@ -3911,6 +3977,9 @@ mod routing_tests {
         graph.links.get_mut(&4).unwrap().input_node = 2;
         graph.links.remove(&4);
         assert!(!route_matches(&graph, 1, 2, &speakers, false));
+        graph.sinks.remove(&2);
+        graph.changed();
+        assert_eq!(graph.route_loss(&sink, false), Some(RouteLoss::TargetGone));
     }
 
     #[test]
