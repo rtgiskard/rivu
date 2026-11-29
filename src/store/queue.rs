@@ -147,11 +147,17 @@ impl Store {
             .optional()?)
     }
 
+    pub(crate) const AUTOPLAY_SCAN_ROWS: usize = 128;
+
     pub(crate) fn first_untried_queue_id(
         &self,
         positions: std::ops::Range<usize>,
         attempted: &HashSet<u64>,
     ) -> Result<Option<u64>> {
+        ensure!(
+            positions.len() <= Self::AUTOPLAY_SCAN_ROWS,
+            "Autoplay scan exceeds its row budget"
+        );
         let mut statement = self.conn.prepare_cached(
             "SELECT position,id FROM playlist_entries WHERE playlist_id=0 AND position>=?1 AND position<?2 ORDER BY position",
         )?;

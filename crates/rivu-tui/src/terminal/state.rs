@@ -1200,6 +1200,7 @@ pub(super) struct UiState {
     pub(super) local_revision: u64,
     // Keyboard PageUp/PageDown distance follows the terminal viewport, not query limits.
     pub(super) page_size: usize,
+    pub(super) page_layout: super::render::PageLayout,
 }
 impl UiState {
     pub(super) fn new(i18n: Arc<Localizer>) -> Self {
@@ -1226,6 +1227,7 @@ impl UiState {
             reads: ReadCoordinator::default(),
             local_revision: 0,
             page_size: 0,
+            page_layout: Default::default(),
         }
     }
 

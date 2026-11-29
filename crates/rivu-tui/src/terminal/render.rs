@@ -843,6 +843,22 @@ impl PlaybackProgress {
     }
 }
 
+#[derive(Default)]
+pub(super) struct PageLayout {
+    area: Rect,
+    sections: [Rect; 4],
+}
+
+impl PageLayout {
+    fn sections(&mut self, area: Rect) -> &[Rect; 4] {
+        if self.area != area {
+            self.sections = page_layout(area);
+            self.area = area;
+        }
+        &self.sections
+    }
+}
+
 fn page_layout(area: Rect) -> [Rect; 4] {
     let area = area.inner(ratatui::layout::Margin::new(1, 0));
     let spacing = u16::from(area.height >= 16);
@@ -886,7 +902,7 @@ pub(super) fn commit_layout(area: Rect, ui: &mut UiState) {
         ui.page_size = area.height.saturating_sub(2).max(1) as usize;
         return;
     }
-    let rows = page_layout(area)[1]
+    let rows = ui.page_layout.sections(area)[1]
         .height
         .saturating_sub(page_heading_rows(&ui.view))
         .max(1) as usize;
@@ -896,12 +912,12 @@ pub(super) fn commit_layout(area: Rect, ui: &mut UiState) {
 fn commit_page_viewport(ui: &mut UiState, rows: usize) {
     ui.page_size = rows;
     match &mut ui.view {
-        View::Queue => ui.queue.set_viewport(rows),
-        View::LibraryResults(page) => page.set_viewport(rows),
-        View::Tree(tree) => tree.entries.set_viewport(rows),
-        View::Playlists(page) => page.set_viewport(rows),
-        View::PlaylistDetail { detail, .. } => detail.entries.set_viewport(rows),
-        View::Recent(recent) => recent.entries.set_viewport(rows),
+        View::Queue => ui.queue.sync_viewport(rows),
+        View::LibraryResults(page) => page.sync_viewport(rows),
+        View::Tree(tree) => tree.entries.sync_viewport(rows),
+        View::Playlists(page) => page.sync_viewport(rows),
+        View::PlaylistDetail { detail, .. } => detail.entries.sync_viewport(rows),
+        View::Recent(recent) => recent.entries.sync_viewport(rows),
     }
 }
 
@@ -926,7 +942,7 @@ pub(super) fn draw(
     }
     let area = area.inner(ratatui::layout::Margin::new(1, 0));
     let spacing = u16::from(area.height >= 16);
-    let outer = page_layout(frame.area());
+    let outer = *ui.page_layout.sections(frame.area());
     if spacing != 0 {
         frame.render_widget(
             Block::default()

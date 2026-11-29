@@ -1592,6 +1592,14 @@ fn fail_missing_sources(core: &mut Core) {
             "autoplay revisited failed occurrence {current}"
         );
         fail_current_source(core, audio::AudioFailureKind::Source);
+        finish_queue_wrap(core);
+    }
+}
+
+// The small navigation fixtures fit in one batch on either side of a wrap.
+fn finish_queue_wrap(core: &mut Core) {
+    if core.autoplay_scan_ready() {
+        core.resume_autoplay_scan().unwrap();
     }
 }
 
@@ -1711,6 +1719,119 @@ fn autoplay_follows_queue_reorder_without_retrying_failed_occurrences() {
 }
 
 #[test]
+fn shuffle_autoplay_scan_interleaves_commands_and_rechecks_queue_structure() {
+    let (_directory, mut core) = fixture();
+    let total = Store::AUTOPLAY_SCAN_ROWS + 1;
+    core.enqueue(&vec![1; total - core.state.queue.total])
+        .unwrap();
+    edit_preferences(&mut core, |config| {
+        config.repeat = RepeatMode::All;
+        config.shuffle = false;
+    });
+    playing(&mut core, 1);
+    let commands = recording_audio(&mut core);
+    let port = audio_port(&mut core);
+    natural_end(&mut core);
+    // Change queue structure after the first draw so exhaustion must be
+    // confirmed against live occurrences rather than the original count.
+    core.enqueue(&[1]).unwrap();
+    for _ in 0..total {
+        fail_current_source(&mut core, audio::AudioFailureKind::Source);
+    }
+    assert_eq!(core.state.queue.current_id, Some(1));
+    core.command(Command::Shuffle { enabled: true }).unwrap();
+    fail_current_source(&mut core, audio::AudioFailureKind::Source);
+    assert!(core.autoplay_scan_ready());
+
+    core.database_unavailable = true;
+    assert!(!core.autoplay_scan_ready());
+    assert!(operation_ack(&mut core, Operation::Command(Command::Pause)).is_success());
+    core.database_unavailable = false;
+    assert!(core.autoplay_scan_ready());
+    let total = core.state.queue.total;
+    core.command(Command::MoveQueue {
+        queue_id: 1,
+        index: total - 1,
+        expected_revision: core.state.queue.structure_revision,
+    })
+    .unwrap();
+    core.enqueue(&[1]).unwrap();
+    let new_id = core.store.queue_id_at(total).unwrap().unwrap();
+    let _ = recorded_audio(&port, &commands);
+    let (_sender, requests) = mpsc::bounded(1);
+    for _ in 0..(total + 1).div_ceil(Store::AUTOPLAY_SCAN_ROWS) {
+        if !core.autoplay_scan_ready() {
+            break;
+        }
+        drive_until(&mut core, requests.clone(), |event| {
+            matches!(event, dispatch::BusinessEvent::AutoplayScan)
+        });
+    }
+    assert_eq!(core.state.queue.current_id, Some(new_id));
+    assert_eq!(core.state.playback.status, PlaybackStatus::Paused);
+    assert!(matches!(
+        recorded_audio(&port, &commands).as_slice(),
+        [AudioCommand::Load { .. }]
+    ));
+    assert!(
+        core.state
+            .system
+            .last_error
+            .as_ref()
+            .unwrap()
+            .contains(&format!("Skipped {total} "))
+    );
+
+    fail_current_source(&mut core, audio::AudioFailureKind::Source);
+    assert!(core.autoplay_scan_ready());
+    assert!(operation_ack(&mut core, Operation::Command(Command::Stop)).is_success());
+    assert!(!core.autoplay_scan_ready());
+    assert_eq!(core.state.playback.status, PlaybackStatus::Stopped);
+}
+
+#[test]
+fn manual_transport_during_autoplay_recovery() {
+    use PlaybackStatus::{Paused, Playing};
+    for (first, second, id, status) in [
+        (Command::Pause, Command::Previous, 1, Paused),
+        (Command::Pause, Command::Next, 3, Paused),
+        (Command::Toggle, Command::Previous, 1, Playing),
+        (Command::CycleRepeat, Command::Resume, 2, Playing),
+        (
+            Command::Repeat {
+                mode: RepeatMode::Off,
+            },
+            Command::Resume,
+            2,
+            Playing,
+        ),
+    ] {
+        let (directory, mut core) = fixture();
+        for id in 1..=4 {
+            std::fs::write(directory.path().join(format!("{id}.wav")), []).unwrap();
+        }
+        edit_preferences(&mut core, |config| {
+            config.repeat = RepeatMode::All;
+            config.shuffle = false;
+        });
+        playing(&mut core, 2);
+        let _commands = recording_audio(&mut core);
+        natural_end(&mut core);
+        core.enqueue(&[1]).unwrap();
+        for _ in 0..core.state.queue.total {
+            fail_current_source(&mut core, audio::AudioFailureKind::Source);
+        }
+        assert!(core.autoplay_scan_ready());
+        assert_eq!(core.state.queue.current_id, Some(2));
+        core.command(first).unwrap();
+        core.command(second).unwrap();
+        assert_eq!(core.state.queue.current_id, Some(id));
+        assert_eq!(core.state.playback.status, status);
+        assert!(!core.autoplay_scan_ready());
+    }
+}
+
+#[test]
 fn real_decoder_autoplay_visits_each_bad_occurrence_once() {
     use rivu_format::decoder_hint::DecoderHint;
 
@@ -1745,6 +1866,7 @@ fn real_decoder_autoplay_visits_each_bad_occurrence_once() {
             let mut attempted = std::collections::HashSet::new();
             let mut events = core.engine.events.as_ref().unwrap().clone();
             while core.state.playback.status != PlaybackStatus::Stopped {
+                let position = core.state.queue.current_position.unwrap();
                 assert!(attempted.insert(core.state.queue.current_id.unwrap()));
                 assert!(attempted.len() <= 5);
                 let event = events.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -1756,6 +1878,13 @@ fn real_decoder_autoplay_visits_each_bad_occurrence_once() {
                     }
                 ));
                 core.audio_event(event).unwrap();
+                finish_queue_wrap(&mut core);
+                if core.state.playback.status != PlaybackStatus::Stopped {
+                    assert_eq!(
+                        core.state.queue.current_position,
+                        Some((position + 1) % core.state.queue.total)
+                    );
+                }
             }
             assert_eq!(
                 attempted.len(),
@@ -1993,6 +2122,7 @@ fn a_started_source_begins_a_fresh_bounded_search_on_later_read_failure() {
     assert_eq!(core.state.queue.current_id, Some(3));
     assert_eq!(core.state.playback.status, PlaybackStatus::Playing);
     fail_current_source(&mut core, audio::AudioFailureKind::Source);
+    finish_queue_wrap(&mut core);
     assert_eq!(core.state.playback.status, PlaybackStatus::Stopped);
     assert!(
         core.state

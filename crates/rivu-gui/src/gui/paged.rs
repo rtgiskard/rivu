@@ -230,9 +230,22 @@ impl<T> PagedRows<T> {
         self.retired = false;
     }
     pub(super) fn demand(&mut self, range: Range<usize>, page_size: usize) -> Option<usize> {
+        self.set_viewport(range, page_size);
+        self.next_page()
+    }
+    pub(super) fn set_viewport(&mut self, range: Range<usize>, page_size: usize) {
         self.configure_page_size(page_size);
         self.visible = range;
         self.trim();
+    }
+    pub(super) fn begin_next(&mut self, page_size: usize) -> Option<usize> {
+        self.configure_page_size(page_size);
+        let offset = self.next_page()?;
+        self.pending = Some(offset);
+        Some(offset)
+    }
+    fn next_page(&self) -> Option<usize> {
+        let page_size = self.page_size;
         if self.retired || self.pending.is_some() || self.visible.is_empty() {
             return None;
         }

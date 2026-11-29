@@ -52,10 +52,10 @@ class MossFormerNumericalTests(unittest.TestCase):
                         channel_features.append(features)
                         # Nontrivial frequency/time gains test DSP, never substitute a model.
                         mask = torch.linspace(-0.1, 1.25, 961*fbank.shape[0]).reshape(961, fbank.shape[0])
+                        spectrum = torch.stft(expected_waveform, n_fft=1920, hop_length=384,
+                            win_length=1920, window=self.window, center=False, return_complex=True)
                         for gain_floor in (1.0, 0.1, 0.0001):
                             with self.subTest(channel=channel, gain_floor=gain_floor), torch.inference_mode():
-                                spectrum = torch.stft(expected_waveform, n_fft=1920, hop_length=384,
-                                    win_length=1920, window=self.window, center=False, return_complex=True)
                                 enhanced = torch.istft(spectrum*mask.clamp_min(gain_floor), n_fft=1920,
                                     hop_length=384, win_length=1920, window=self.window, center=False, length=length)
                                 expected = enhanced[:count].numpy()/32768.0

@@ -110,8 +110,14 @@ impl Core {
             Command::Scan { .. } | Command::CheckOtherTracks { .. }
         );
         let result = (|| {
-            if self.database_maintenance_active() && self.maintenance_control(&command)? {
+            if self
+                .transport
+                .deferred_navigation_control(&command, self.state.playback.status)
+            {
                 return Ok(CommandExecution::Complete(CommandOutput::None));
+            }
+            if self.database_maintenance_active() {
+                self.maintenance_control(&command)?;
             }
             self.apply_command(command)
         })();
@@ -345,7 +351,7 @@ impl Core {
             }
             Command::Stop => self.stop()?,
             // Resolve status on the owner after earlier queued commands have run.
-            Command::Next => self.advance_with_status(false, self.state.playback.status)?,
+            Command::Next => self.advance_with_status(false, self.navigation_status())?,
             Command::Previous => self.previous()?,
             Command::Seek { seconds } => self.seek(seconds)?,
             Command::SeekRelative { queue_id, delta } => {
@@ -453,15 +459,12 @@ impl Core {
             Command::RandomizeQueue => self.randomize_queue(&mut rand::rng())?,
             Command::DeduplicateQueue => self.deduplicate_queue()?,
             Command::Shuffle { enabled } => self.set_shuffle(enabled),
-            Command::Repeat { mode } => self.preferences.set_repeat(mode),
-            Command::CycleRepeat => {
-                self.preferences
-                    .set_repeat(match self.preferences.live().repeat {
-                        RepeatMode::Off => RepeatMode::One,
-                        RepeatMode::One => RepeatMode::All,
-                        RepeatMode::All => RepeatMode::Off,
-                    });
-            }
+            Command::Repeat { mode } => self.set_repeat(mode),
+            Command::CycleRepeat => self.set_repeat(match self.preferences.live().repeat {
+                RepeatMode::Off => RepeatMode::One,
+                RepeatMode::One => RepeatMode::All,
+                RepeatMode::All => RepeatMode::Off,
+            }),
             Command::ToggleShuffle => self.set_shuffle(!self.preferences.live().shuffle),
             Command::CreatePlaylist { name } => self.create_playlist(name)?,
             Command::CreatePlaylistWithTracks { name, track_ids } => {

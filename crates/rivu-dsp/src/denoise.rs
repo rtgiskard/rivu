@@ -527,83 +527,78 @@ mod tests {
             (value, total, live)
         }
 
+        fn check_budget(
+            channels: usize,
+            mode: DenoiseMode,
+            fft_size: usize,
+            wet: f32,
+            hum: bool,
+            repair: bool,
+        ) {
+            const BLOCK: usize = 256;
+            let mut config = DenoiseConfig {
+                mode,
+                fft_size,
+                wet,
+                ..Default::default()
+            };
+            config.hum.enabled = hum;
+            config.hum.harmonics = 32;
+            config.impulse.enabled = repair;
+            config.impulse.max_width = 8;
+            let (estimate, allocated, _) = measured(|| {
+                BlockDenoiser::estimated_state_bytes(&config, 48_000, channels, BLOCK).unwrap()
+            });
+            assert_eq!(allocated, 0, "estimation must not prepare DSP");
+            let (mut adapter, _, retained) = measured(|| {
+                let profile = (mode == DenoiseMode::Profile).then(|| NoiseProfile {
+                    sample_rate: 48_000,
+                    channels,
+                    fft_size,
+                    captured_frames: 1,
+                    power: vec![0.0; fft_size / 2 + 1],
+                });
+                let denoiser = Denoiser::new(48_000, channels, config.clone(), profile).unwrap();
+                Box::new(BlockDenoiser::new(denoiser, BLOCK).unwrap())
+            });
+            assert!(
+                retained >= 0 && estimate >= retained as usize,
+                "{config:?}, {channels}ch: estimate {estimate}, retained {retained}"
+            );
+            if mode == DenoiseMode::Off || config.is_bypassed() {
+                assert_eq!(
+                    estimate, retained as usize,
+                    "time-domain storage must be counted once, without padding"
+                );
+            }
+            let mut block = vec![0.0; BLOCK * channels];
+            let (_, allocated, _) = measured(|| {
+                adapter
+                    .process(&mut block, BLOCK * channels, true, &mut || false)
+                    .unwrap();
+                adapter.reset();
+            });
+            assert_eq!(allocated, 0, "admitted staging must not grow");
+        }
+
         #[test]
         fn denoise_state_estimate_covers_retained_allocations_and_staging() {
-            const BLOCK: usize = 256;
+            use DenoiseMode::{Adaptive, Off, Profile, Stationary};
+
             for channels in [1, 2, MAX_CHANNELS] {
-                for fft_size in [256, 512, 1024, 2048, 4096, 8192] {
-                    for mode in [
-                        DenoiseMode::Off,
-                        DenoiseMode::Stationary,
-                        DenoiseMode::Profile,
-                        DenoiseMode::Adaptive,
-                    ] {
-                        for wet in [0.0, 0.5, 1.0] {
+                // Both paths bypass: all stages disabled, or a dry mix with all enabled.
+                check_budget(channels, Off, 8192, 1.0, false, false);
+                check_budget(channels, Profile, 8192, 0.0, true, true);
+                for wet in [0.5, 1.0] {
+                    // Time-domain stages alone never prepare an FFT.
+                    for (hum, repair) in [(true, false), (false, true), (true, true)] {
+                        check_budget(channels, Off, 8192, wet, hum, repair);
+                    }
+                    for mode in [Stationary, Profile, Adaptive] {
+                        for fft_size in [256, 512, 1024, 2048, 4096, 8192] {
                             for hum in [false, true] {
                                 for repair in [false, true] {
-                                    let mut config = DenoiseConfig {
-                                        mode,
-                                        fft_size,
-                                        wet,
-                                        ..Default::default()
-                                    };
-                                    config.hum.enabled = hum;
-                                    config.hum.harmonics = 32;
-                                    config.impulse.enabled = repair;
-                                    config.impulse.max_width = 8;
-                                    let (estimate, allocated, _) = measured(|| {
-                                        BlockDenoiser::estimated_state_bytes(
-                                            &config, 48_000, channels, BLOCK,
-                                        )
-                                        .unwrap()
-                                    });
-                                    assert_eq!(allocated, 0, "estimation must not prepare DSP");
-                                    let (mut adapter, _, retained) = measured(|| {
-                                        let profile =
-                                            (mode == DenoiseMode::Profile).then(|| NoiseProfile {
-                                                sample_rate: 48_000,
-                                                channels,
-                                                fft_size,
-                                                captured_frames: 1,
-                                                power: vec![0.0; fft_size / 2 + 1],
-                                            });
-                                        Box::new(
-                                            BlockDenoiser::new(
-                                                Denoiser::new(
-                                                    48_000,
-                                                    channels,
-                                                    config.clone(),
-                                                    profile,
-                                                )
-                                                .unwrap(),
-                                                BLOCK,
-                                            )
-                                            .unwrap(),
-                                        )
-                                    });
-                                    assert!(
-                                        retained >= 0 && estimate >= retained as usize,
-                                        "{config:?}, {channels}ch: estimate {estimate}, retained {retained}"
-                                    );
-                                    if mode == DenoiseMode::Off || config.is_bypassed() {
-                                        assert_eq!(
-                                            estimate, retained as usize,
-                                            "time-domain storage must be counted once, without padding"
-                                        );
-                                    }
-                                    let mut block = vec![0.0; BLOCK * channels];
-                                    let (_, allocated, _) = measured(|| {
-                                        adapter
-                                            .process(
-                                                &mut block,
-                                                BLOCK * channels,
-                                                true,
-                                                &mut || false,
-                                            )
-                                            .unwrap();
-                                        adapter.reset();
-                                    });
-                                    assert_eq!(allocated, 0, "admitted staging must not grow");
+                                    check_budget(channels, mode, fft_size, wet, hum, repair);
                                 }
                             }
                         }

@@ -628,6 +628,8 @@ system fault, including transient I/O or an unavailable music folder, would
 misreport good files as bad and walk the whole queue to a misleading "no playable
 tracks" result. Every attempt, including a missing file, is an ordinary load whose
 failure returns as an audio event, so a large failing queue cannot delay controls.
+Shuffle randomizes the initial selection. Recovery follows queue order from a
+failed occurrence to bound the search to one pass through a stable queue.
 
 Reconsider when a decoder reports a new source-specific status, or if an empty
 music folder becomes a legitimate configuration. See

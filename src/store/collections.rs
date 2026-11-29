@@ -28,9 +28,9 @@ impl Store {
                 .directory
                 .to_str()
                 .context("Album directory is not UTF-8")?;
-            let filter = album_filter();
             let (tail, count): (i64, i64) = tx.query_row(
-                &format!("SELECT (SELECT COALESCE(MAX(position)+1,0) FROM playlist_entries WHERE playlist_id=0), COUNT(*) FROM tracks INDEXED BY tracks_album_members WHERE {filter}"),
+                "SELECT (SELECT COALESCE(MAX(position)+1,0) FROM playlist_entries WHERE playlist_id=0),
+                        COALESCE((SELECT track_count FROM albums WHERE directory=?1 AND title=?2),0)",
                 params![directory, key.title],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )?;

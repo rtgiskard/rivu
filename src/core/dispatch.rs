@@ -3,6 +3,7 @@ use super::*;
 pub(super) enum BusinessEvent {
     Request(Request),
     Audio(AudioEvent),
+    AutoplayScan,
     AudioStopped,
     Scan(ScanEvent),
     Relocation(RelocationFinished),
@@ -133,6 +134,7 @@ impl Core {
         shutdown: &mut mpsc::Receiver<()>,
         control: &CoreLifecycle,
     ) -> Option<BusinessEvent> {
+        let autoplay_scan = self.autoplay_scan_ready();
         let Core {
             engine,
             initial_devices,
@@ -158,6 +160,11 @@ impl Core {
             event = engine.events.as_ref().expect("Core owns audio events").recv().fuse() => {
                 event.map_or(BusinessEvent::AudioStopped, BusinessEvent::Audio)
             },
+            _ = async {
+                if !autoplay_scan {
+                    std::future::pending::<()>().await;
+                }
+            }.fuse() => BusinessEvent::AutoplayScan,
             scan = scan_rx.recv().fuse() => BusinessEvent::Scan(scan.ok()?),
             relocation = relocation_rx.recv().fuse() => BusinessEvent::Relocation(relocation.ok()?),
             event = processing.receiver.recv().fuse() => BusinessEvent::Processing(event.ok()?),
@@ -231,6 +238,14 @@ impl Core {
                     self.state.system.last_error = Some(format!("{error:#}"));
                 }
                 self.publish();
+            }
+            BusinessEvent::AutoplayScan => {
+                if let Err(error) = self.resume_autoplay_scan() {
+                    self.state.system.last_error = Some(format!("{error:#}"));
+                }
+                if !self.autoplay_scan_ready() {
+                    self.publish();
+                }
             }
             BusinessEvent::AudioStopped => unreachable!("run handles terminal audio events"),
             BusinessEvent::Scan(scan) => self.scan_event(scan),

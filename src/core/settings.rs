@@ -246,6 +246,7 @@ impl Core {
         self.store
             .set_track_cache_query_batch_size(config.query_batch_size);
         self.set_shuffle(config.shuffle);
+        self.set_repeat(config.repeat);
         self.state.system.ffmpeg_status = ffmpeg_status;
         self.preferences.accept(config);
         if roots_changed {

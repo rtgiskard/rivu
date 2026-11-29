@@ -246,14 +246,14 @@ impl AlbumModel {
     }
 
     pub fn demand_albums(&mut self, range: Range<usize>) {
-        let _ = self.albums.demand(range, ALBUM_PAGE);
+        self.albums.set_viewport(range, ALBUM_PAGE);
     }
 
     pub fn demand_tracks(&mut self, range: Range<usize>, generation: u64) -> bool {
         if !self.visible || self.selected.is_none() || generation != self.generation() {
             return false;
         }
-        let _ = self.tracks.demand(range, self.page_size);
+        self.tracks.set_viewport(range, self.page_size);
         true
     }
 
@@ -285,8 +285,7 @@ impl AlbumModel {
         }
         let query = match &self.selected {
             Some(key) => {
-                let offset = self.tracks.demand(self.tracks.visible(), self.page_size)?;
-                self.tracks.begin(offset, self.page_size);
+                let offset = self.tracks.begin_next(self.page_size)?;
                 Query::AlbumTracks {
                     key: key.clone(),
                     query: self.tracks_query.clone(),
@@ -295,8 +294,7 @@ impl AlbumModel {
                 }
             }
             None => {
-                let offset = self.albums.demand(self.albums.visible(), ALBUM_PAGE)?;
-                self.albums.begin(offset, ALBUM_PAGE);
+                let offset = self.albums.begin_next(ALBUM_PAGE)?;
                 Query::Albums {
                     query: self.query.clone(),
                     sort: self.sort,
@@ -1107,6 +1105,30 @@ mod tests {
                 finish(&mut model, fresh, 2, now).published,
                 Published::Tracks
             );
+        }
+    }
+
+    #[test]
+    fn viewport_changed_during_page_load_drives_the_next_request() {
+        let now = Instant::now();
+        for tracks in [false, true] {
+            let mut model = AlbumModel::default();
+            model.sync(true, QueryRevisions::default(), 2, now);
+            if tracks {
+                model.select(Some(key("A")), now);
+            }
+            let first = model.prepare().unwrap();
+            if tracks {
+                assert!(model.demand_tracks(80..82, model.generation()));
+            } else {
+                model.demand_albums(80..82);
+            }
+            assert!(model.prepare().is_none());
+            finish(&mut model, first, 100, now);
+            assert!(matches!(
+                model.prepare().unwrap().query,
+                Query::AlbumTracks { offset: 80, .. } | Query::Albums { offset: 72, .. }
+            ));
         }
     }
 

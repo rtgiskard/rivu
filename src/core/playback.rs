@@ -80,6 +80,33 @@ impl PlaybackOwner {
         }
     }
 
+    pub(super) fn cancel_navigation(&mut self) {
+        self.autoplay = None;
+        self.pending_navigation = None;
+    }
+
+    pub(super) fn deferred_navigation_control(
+        &mut self,
+        command: &Command,
+        displayed: PlaybackStatus,
+    ) -> bool {
+        let status = self.pending_navigation.as_mut().or_else(|| {
+            self.autoplay
+                .as_mut()?
+                .scan
+                .as_mut()
+                .map(|scan| &mut scan.status)
+        });
+        let Some(status) = status else { return false };
+        *status = match command {
+            Command::Pause => PlaybackStatus::Paused,
+            Command::Toggle if displayed == PlaybackStatus::Playing => PlaybackStatus::Paused,
+            Command::Resume | Command::Toggle => PlaybackStatus::Playing,
+            _ => return false,
+        };
+        true
+    }
+
     pub(super) fn replace_occurrences(&mut self) {
         self.selection_pending = false;
         self.physically_closed_source = None;
@@ -91,9 +118,25 @@ impl PlaybackOwner {
 /// excluded, so duplicates remain independent choices.
 #[derive(Default)]
 struct Autoplay {
+    initial_revision: Option<u64>,
     attempted: std::collections::HashSet<u64>,
     skipped: usize,
     last_failure: Option<String>,
+    scan: Option<AutoplayScan>,
+}
+
+struct AutoplayScan {
+    structure_revision: u64,
+    next: usize,
+    remaining: usize,
+    status: PlaybackStatus,
+    previous: PreviousSource,
+}
+
+enum AutoplayStep {
+    Play(u64),
+    Continue(AutoplayScan),
+    Exhausted,
 }
 
 impl Autoplay {
@@ -118,8 +161,8 @@ pub(super) enum QueueHistory {
     Restore(usize),
 }
 
-// A stop acknowledgement can be reused within the same queue transition. Deferred
-// navigation re-enters through the ordinary path and checks the worker again.
+// An ordinary scan retains its stop acknowledgement across batches. Navigation
+// deferred by database maintenance checks the worker again when it resumes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PreviousSource {
     NeedsStop,
@@ -1044,7 +1087,7 @@ impl Core {
     }
 
     pub(in crate::core) fn stop(&mut self) -> Result<()> {
-        self.transport.autoplay = None;
+        self.transport.cancel_navigation();
         self.stop_for_replacement(PreviousSource::NeedsStop)
     }
 
@@ -1183,46 +1226,91 @@ impl Core {
         self.state.playback.status = PlaybackStatus::Paused;
         Ok(())
     }
-    /// Find the next untried occurrence in wrap order. Decoder failures return
-    /// through `Failed`, so each attempt yields to the event loop.
-    fn next_autoplay_id(&mut self) -> Result<Option<u64>> {
+    /// Probe one contiguous batch. A wrap starts at zero on the next dispatch.
+    /// Reordering invalidates positions, while attempted occurrence IDs survive.
+    fn scan_autoplay_batch(
+        &mut self,
+        status: PlaybackStatus,
+        previous: PreviousSource,
+    ) -> Result<AutoplayStep> {
         self.ensure_queue_control_ready()?;
         let total = self.state.queue.total;
-        let first = if total == 0 {
-            0
-        } else if self.preferences.live().shuffle {
-            use rand::RngExt;
-            rand::rng().random_range(0..total)
-        } else {
-            self.state
-                .queue
-                .current_position
-                .map_or(0, |index| (index + 1) % total)
-        };
+        let revision = self.state.queue.structure_revision;
         let autoplay = self.transport.autoplay.as_mut().expect("search is active");
-        let mut candidate = None;
-        if total != 0 {
-            let id = self
-                .store
-                .queue_id_at(first)?
-                .context("Queue positions are inconsistent")?;
-            if !autoplay.attempted.contains(&id) {
-                candidate = Some(id);
-            } else {
-                // Stream indexed ranges in wrap order; stop at the first untried ID.
-                for span in [first + 1..total, 0..first] {
-                    if !span.is_empty() {
-                        candidate = self
-                            .store
-                            .first_untried_queue_id(span, &autoplay.attempted)?;
-                        if candidate.is_some() {
-                            break;
-                        }
-                    }
-                }
-            }
+        let cursor = autoplay.scan.take();
+        if total == 0
+            || (*autoplay.initial_revision.get_or_insert(revision) == revision
+                && autoplay.attempted.len() == total)
+        {
+            return Ok(AutoplayStep::Exhausted);
         }
-        Ok(candidate)
+        let mut scan = cursor
+            .filter(|scan| scan.structure_revision == revision)
+            .unwrap_or_else(|| AutoplayScan {
+                structure_revision: revision,
+                next: if autoplay.attempted.is_empty() && self.preferences.live().shuffle {
+                    use rand::RngExt;
+                    rand::rng().random_range(0..total)
+                } else {
+                    self.state
+                        .queue
+                        .current_position
+                        .map_or(0, |i| (i + 1) % total)
+                },
+                remaining: total,
+                status,
+                previous,
+            });
+        let count = Store::AUTOPLAY_SCAN_ROWS
+            .min(scan.remaining)
+            .min(total - scan.next);
+        let end = scan.next + count;
+        if let Some(id) = self
+            .store
+            .first_untried_queue_id(scan.next..end, &autoplay.attempted)?
+        {
+            return Ok(AutoplayStep::Play(id));
+        }
+        scan.remaining -= count;
+        if scan.remaining == 0 {
+            Ok(AutoplayStep::Exhausted)
+        } else {
+            scan.next = if end == total { 0 } else { end };
+            Ok(AutoplayStep::Continue(scan))
+        }
+    }
+
+    pub(super) fn autoplay_scan_ready(&self) -> bool {
+        self.transport
+            .autoplay
+            .as_ref()
+            .is_some_and(|search| search.scan.is_some())
+            && !self.database_maintenance_active()
+    }
+
+    pub(super) fn navigation_status(&self) -> PlaybackStatus {
+        self.transport
+            .autoplay
+            .as_ref()
+            .and_then(|search| search.scan.as_ref())
+            .map_or(self.state.playback.status, |scan| scan.status)
+    }
+
+    pub(super) fn set_repeat(&mut self, mode: RepeatMode) {
+        if mode != RepeatMode::All && self.transport.autoplay.is_some() {
+            self.transport.cancel_navigation();
+        }
+        self.preferences.set_repeat(mode);
+    }
+
+    pub(super) fn resume_autoplay_scan(&mut self) -> Result<()> {
+        let scan = self
+            .transport
+            .autoplay
+            .as_ref()
+            .and_then(|search| search.scan.as_ref())
+            .expect("scan is ready");
+        self.continue_autoplay(scan.status, scan.previous)
     }
 
     pub(in crate::core) fn advance_with_status(
@@ -1319,29 +1407,34 @@ impl Core {
             self.transport.pending_navigation = Some(status);
             return Ok(());
         }
-        let candidate = self.next_autoplay_id().inspect_err(|_| {
-            self.transport.autoplay = None;
-        })?;
+        let step = self
+            .scan_autoplay_batch(status, previous)
+            .inspect_err(|_| self.transport.autoplay = None)?;
         let autoplay = self.transport.autoplay.as_mut().expect("search is active");
-        let notice = autoplay.notice(candidate.is_none());
-        if let Some(id) = candidate {
-            autoplay.attempted.insert(id);
-            self.start_occurrence(id, QueueHistory::Record, status, false, previous)
-                .inspect_err(|_| self.transport.autoplay = None)?;
-            // Selection admission clears last_error. Restore the aggregate notice.
-            if notice.is_some() {
+        match step {
+            AutoplayStep::Continue(scan) => autoplay.scan = Some(scan),
+            AutoplayStep::Play(id) => {
+                let notice = autoplay.notice(false);
+                autoplay.attempted.insert(id);
+                self.start_occurrence(id, QueueHistory::Record, status, false, previous)
+                    .inspect_err(|_| self.transport.autoplay = None)?;
+                // Selection admission clears last_error. Restore the aggregate notice.
+                if notice.is_some() {
+                    self.state.system.last_error = notice;
+                }
+            }
+            AutoplayStep::Exhausted => {
+                let notice = autoplay.notice(true);
+                self.transport.autoplay = None;
+                self.stop_for_replacement(previous)?;
                 self.state.system.last_error = notice;
             }
-        } else {
-            self.transport.autoplay = None;
-            self.stop_for_replacement(previous)?;
-            self.state.system.last_error = notice;
         }
         Ok(())
     }
 
     pub(in crate::core) fn previous(&mut self) -> Result<()> {
-        let status = self.state.playback.status;
+        let status = self.navigation_status();
         self.transport.autoplay = None;
         self.ensure_queue_control_ready()?;
         if self.preferences.live().shuffle {

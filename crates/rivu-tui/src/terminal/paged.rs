@@ -330,25 +330,42 @@ impl<T> PagedList<T> {
     }
 
     pub(super) fn set_viewport(&mut self, rows: usize) {
-        self.viewport_rows = rows.max(1);
+        self.update_viewport(rows);
+        self.trim_pages();
+    }
+
+    // The input loop and the actual draw frame both supply their geometry.
+    // Admissions and navigation still trim directly through set_viewport.
+    pub(super) fn sync_viewport(&mut self, rows: usize) {
+        if self.update_viewport(rows) {
+            self.trim_pages();
+        }
+    }
+
+    fn update_viewport(&mut self, rows: usize) -> bool {
+        let rows = rows.max(1);
         let selected = self.selection.selected().unwrap_or(0);
         let mut start = self.selection.offset();
         if selected < start {
             start = selected;
-        } else if selected >= start.saturating_add(self.viewport_rows) {
-            start = selected + 1 - self.viewport_rows;
+        } else if selected >= start.saturating_add(rows) {
+            start = selected + 1 - rows;
         }
         if self.loaded {
-            start = start.min(self.total.saturating_sub(self.viewport_rows));
+            start = start.min(self.total.saturating_sub(rows));
         }
+        let discard = self.retained.as_ref().is_some_and(|retained| {
+            (!retained.identity_scan && retained.start != start) || retained.rows != rows
+        });
+        if rows == self.viewport_rows && start == self.selection.offset() && !discard {
+            return false;
+        }
+        self.viewport_rows = rows;
         *self.selection.offset_mut() = start;
-        if self.retained.as_ref().is_some_and(|retained| {
-            (!retained.identity_scan && retained.start != start)
-                || retained.rows != self.viewport_rows
-        }) {
+        if discard {
             self.discard_refresh();
         }
-        self.trim_pages();
+        true
     }
 
     fn trim_pages(&mut self) {

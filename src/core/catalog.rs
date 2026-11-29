@@ -527,10 +527,9 @@ impl Core {
                     let paths = workers
                         .execute(move || {
                             token.check()?;
-                            let roots = library::normalize_roots(&query_config.library_roots)?;
-                            let store = Store::open(&database_path)
+                            let store = Store::open_reader(&database_path)
                                 .context("Opening Other check database failed")?;
-                            let paths = store.other_tracks_sources(&roots)?;
+                            let paths = store.other_tracks_sources(&query_config.library_roots)?;
                             token.check()?;
                             Ok::<_, anyhow::Error>(paths)
                         })

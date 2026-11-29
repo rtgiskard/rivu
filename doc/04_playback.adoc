@@ -279,9 +279,8 @@ Stopped and an error reported. Play or Resume retries it from the beginning.
 
 Automatic advancement with Repeat Off or Repeat One also stops on source errors;
 a failed Repeat One source stays selected instead of switching to another track.
-With Repeat All enabled, automatic playback skips failed sources and searches for
-a playable occurrence from the next position, or a random one when shuffling,
-wrapping when necessary. Each queue occurrence is attempted at most once per
+With Repeat All enabled, a source failure advances to the next occurrence in
+queue order, wrapping at the end. Each queue occurrence is attempted at most once per
 search. If all candidates fail, playback stops on the last failed occurrence with
 a summary. Output-device, processing, and other system errors stop playback
 instead of skipping tracks.
@@ -323,6 +322,9 @@ afresh even after Previous. Changing Shuffle, including through configuration,
 starts a new history at the current occurrence. Setting Shuffle to its current
 value and resuming the same stopped occurrence preserve that history. Repeat One
 repeats the current occurrence at natural EOF but does not constrain explicit Next.
+With Repeat All and Shuffle, natural advancement draws one random occurrence.
+If it fails to decode, recovery tries subsequent queue occurrences in order,
+wrapping at the end. A successful start ends that recovery sequence.
 CUE playback uses the original source without splitting or transcoding it.
 Positions and seeks are relative to the subtrack; pregap directives do not
 synthesize silence absent from the source.

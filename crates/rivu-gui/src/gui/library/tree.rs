@@ -387,11 +387,23 @@ impl DirectoryTree {
         });
         branch.pending = None;
         branch.total = Some(page.total);
+        let mut topology_changed = branch.layout_len != page.total;
         branch.layout_len = page.total;
         let end = offset.saturating_add(self.page_size);
         let mut children = std::mem::take(&mut branch.children);
         children.retain(|index, child| {
-            if *index >= page.total || (*index >= offset && *index < end) {
+            if *index < page.total && (offset..end).contains(index) {
+                let matches = match page.rows.get(*index - offset) {
+                    Some(DirectoryRow::OtherTracks) => child.is_other_tracks(),
+                    Some(DirectoryRow::Directory { path }) => child.path.as_ref() == Some(path),
+                    _ => false,
+                };
+                if matches && self.expanded(child) {
+                    return true;
+                }
+            }
+            if *index >= page.total || (offset..end).contains(index) {
+                topology_changed = true;
                 if let Some(branch) = self.branches.get_mut(child) {
                     branch.parent = None;
                 }
@@ -403,7 +415,7 @@ impl DirectoryTree {
         let branch = self.branches.get_mut(key).expect("request branch exists");
         branch
             .stale_children
-            .retain(|index| children.contains_key(index));
+            .retain(|index| children.contains_key(index) && !(offset..end).contains(index));
         branch.reclaim_stale_capacity();
         branch.children = children;
         for (index, row) in page.rows.iter().enumerate() {
@@ -414,7 +426,10 @@ impl DirectoryTree {
                 if self.grouped && key.is_forest() && self.grouped_roots.insert(child.clone()) {
                     self.branches.entry(child.clone()).or_default().expanded = true;
                 }
-                if self.expanded(&child) {
+                if self.expanded(&child)
+                    && self.branches[key].children.get(&(offset + index)) != Some(&child)
+                {
+                    topology_changed = true;
                     self.attach(key, offset + index, &child);
                 }
             }
@@ -461,7 +476,9 @@ impl DirectoryTree {
             cached.touched = self.clock;
         }
         self.evict();
-        self.refresh_visible();
+        if topology_changed {
+            self.refresh_visible();
+        }
         true
     }
 
@@ -1792,6 +1809,23 @@ mod tests {
     ) {
         tree.begin(key.clone(), offset, generation);
         assert!(tree.accept(key, generation, page(paths, total), Instant::now()));
+    }
+
+    #[test]
+    fn content_only_accept_keeps_segments_and_revalidates_expanded_anchors() {
+        let mut tree = DirectoryTree::default();
+        let forest = branch("");
+        let a = branch("/a");
+        accept(&mut tree, &forest, 0, 1, &["/a", "/b"], 2);
+        tree.expand(&a);
+        tree.refresh(Instant::now());
+        let revision = tree.projection_revision();
+        assert!(tree.branches[&forest].stale_children.contains(&0));
+        accept(&mut tree, &forest, 0, 2, &["/a", "/c"], 2);
+        assert_eq!(tree.projection_revision(), revision);
+        assert!(tree.branches[&forest].stale_children.is_empty());
+        assert_eq!(tree.location_index(&a, 0), Some(1));
+        assert_eq!(tree.cached_row(&forest, 1), Some(&branch("/c").row()));
     }
 
     #[test]

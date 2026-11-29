@@ -4,7 +4,7 @@ use anyhow::bail;
 impl Core {
     pub(in crate::core) fn database_outcome_uncertain(&mut self) {
         self.database_unavailable = true;
-        self.transport.pending_navigation = None;
+        self.transport.cancel_navigation();
         self.store.invalidate_caches();
         self.state.system.last_error = Some(
             "Database commit outcome is uncertain; database operations are disabled until Rivu restarts".into(),
@@ -24,33 +24,18 @@ impl Core {
     }
 
     /// Maintenance never admits a command that can wait on its writer connection.
-    /// Returns true when an intent for deferred EOF navigation was handled here.
-    pub(in crate::core) fn maintenance_control(&mut self, command: &Command) -> Result<bool> {
+    pub(in crate::core) fn maintenance_control(&self, command: &Command) -> Result<()> {
         match command {
-            Command::Stop => self.transport.pending_navigation = None,
-            Command::Pause => {
-                if let Some(status) = &mut self.transport.pending_navigation {
-                    *status = PlaybackStatus::Paused;
-                }
-            }
             Command::Resume | Command::Toggle => {
-                if let Some(status) = &mut self.transport.pending_navigation {
-                    *status = if matches!(command, Command::Toggle)
-                        && *status == PlaybackStatus::Playing
-                    {
-                        PlaybackStatus::Paused
-                    } else {
-                        PlaybackStatus::Playing
-                    };
-                    return Ok(true);
-                }
                 if self.state.playback.status == PlaybackStatus::Stopped {
                     bail!(
                         "Database maintenance is in progress; starting playback is unavailable until it finishes"
                     );
                 }
             }
-            Command::Volume { .. }
+            Command::Stop
+            | Command::Pause
+            | Command::Volume { .. }
             | Command::AdjustVolume { .. }
             | Command::Speed { .. }
             | Command::AdjustSpeed { .. }
@@ -72,6 +57,6 @@ impl Core {
             | Command::CancelProcessing { .. } => {}
             _ => bail!("Database maintenance is in progress; this operation was not executed"),
         }
-        Ok(false)
+        Ok(())
     }
 }

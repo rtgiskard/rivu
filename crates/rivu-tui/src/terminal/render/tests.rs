@@ -997,6 +997,51 @@ fn drawing_without_a_layout_commit_cannot_change_retention_or_navigation() {
 }
 
 #[test]
+fn larger_reported_size_requests_newly_visible_rows_before_drawing() {
+    let mut state = TuiSnapshot::default();
+    state.queue.total = 100;
+    Arc::make_mut(&mut state.configuration).query_batch_size = 2;
+    let mut tui = TuiState::new(state, Arc::new(Localizer::for_terminal("en-US")));
+    commit_layout(Rect::new(0, 0, 80, 8), &mut tui.ui);
+    load_queue(&mut tui.ui, &tui.snapshot);
+    assert!(tui.ui.prepare_query_request(&tui.snapshot).is_none());
+
+    commit_layout(Rect::new(0, 0, 80, 24), &mut tui.ui);
+    let (request, _) = tui.ui.prepare_query_request(&tui.snapshot).unwrap();
+    assert!(request.demand.offset < tui.ui.page_size);
+    assert!(tui.ui.queue.get(request.demand.offset).is_none());
+}
+
+#[test]
+fn same_frame_layout_tracks_selection_active_page_heading_and_overlay() {
+    let area = Rect::new(0, 0, 80, 24);
+    let mut ui = UiState::default();
+    commit_layout(area, &mut ui);
+    let rows = ui.page_size;
+    ui.queue.insert(0, 1, 100, vec![queue_row(0, 1000)]);
+    ui.queue.selection.select(Some(60));
+    commit_layout(area, &mut ui);
+    assert_eq!(ui.queue.selection.offset(), 61 - rows);
+    assert!(!ui.queue.pages.contains_key(&0));
+
+    ui.view = View::Tree(LibraryTree::default());
+    commit_layout(area, &mut ui);
+    let View::Tree(tree) = &mut ui.view else {
+        unreachable!()
+    };
+    assert_eq!(tree.entries.viewport_rows, rows);
+    tree.other_tracks = true;
+    commit_layout(area, &mut ui);
+    assert_eq!(ui.page_size, rows - 1);
+    ui.show_help = true;
+    commit_layout(area, &mut ui);
+    assert_eq!(ui.page_size, usize::from(area.height) - 2);
+    ui.show_help = false;
+    commit_layout(area, &mut ui);
+    assert_eq!(ui.page_size, rows - 1);
+}
+
+#[test]
 fn smaller_draw_frame_reflows_the_selection_after_a_larger_layout_commit() {
     let mut ui = UiState::default();
     let state = TuiSnapshot::default();
