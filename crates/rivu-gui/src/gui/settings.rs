@@ -698,6 +698,9 @@ pub(super) struct Settings {
     artwork_cache_report: Option<(u64, bool, ArtworkCacheReport)>,
     artwork_cache_error: Option<String>,
     devices: Arc<Vec<String>>,
+    devices_refreshed: bool,
+    refreshing_devices: bool,
+    device_refresh_error: Option<String>,
     ffmpeg_status: String,
     mpris_status: String,
     ui_scale: f32,
@@ -775,6 +778,9 @@ impl Settings {
             artwork_cache_report: None,
             artwork_cache_error: None,
             devices,
+            devices_refreshed: false,
+            refreshing_devices: false,
+            device_refresh_error: None,
             ffmpeg_status,
             mpris_status,
             ui_scale,
@@ -800,6 +806,38 @@ impl Settings {
         }
     }
 
+    fn refresh_devices(&mut self, cx: &mut Context<Self>) {
+        if self.refreshing_devices {
+            return;
+        }
+        self.refreshing_devices = true;
+        self.device_refresh_error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async { rivu_audio::devices() })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.refreshing_devices = false;
+                match result {
+                    Ok(devices) => {
+                        this.devices_refreshed = true;
+                        if *this.devices != devices {
+                            this.devices = Arc::new(devices);
+                            if this.dropdown_anchor == Measured::Device {
+                                this.dropdown.close();
+                            }
+                        }
+                    }
+                    Err(error) => this.device_refresh_error = Some(format!("{error:#}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn sync_runtime(
         &mut self,
         devices: &Arc<Vec<String>>,
@@ -809,7 +847,9 @@ impl Settings {
         ui_font_size_pt: u32,
         cx: &mut Context<Self>,
     ) {
-        let devices_changed = !Arc::ptr_eq(&self.devices, devices) && self.devices != *devices;
+        let devices_changed = !self.devices_refreshed
+            && !Arc::ptr_eq(&self.devices, devices)
+            && self.devices != *devices;
         let scale_changed = self.ui_scale != ui_scale || self.ui_font_size_pt != ui_font_size_pt;
         let changed = devices_changed
             || self.ffmpeg_status != ffmpeg_status
@@ -818,7 +858,9 @@ impl Settings {
         if !changed {
             return;
         }
-        self.devices = Arc::clone(devices);
+        if devices_changed {
+            self.devices = Arc::clone(devices);
+        }
         self.ffmpeg_status.clear();
         self.ffmpeg_status.push_str(ffmpeg_status);
         self.mpris_status.clear();

@@ -138,6 +138,7 @@ settings-artwork-disk-help = 仅管理磁盘文件；操作立即执行，放弃
 settings-cache-cleanup-warning = 清理可能影响封面显示；如有异常，请重启 Rivu（含后台服务）。
 settings-system-default = 系统默认
 settings-output-device = 输出设备
+settings-refresh-output-devices = 刷新输出设备
 settings-logging = 日志
 settings-log-level = 日志级别
 settings-write-logs-to-disk = 写入日志文件

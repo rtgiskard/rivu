@@ -383,45 +383,68 @@ impl Settings {
             .clone()
             .unwrap_or_else(|| self.tr("settings-system-default").to_string())
             .into();
+        let refresh = IconButton::new(
+            "refresh-output-devices",
+            "󰑐",
+            self.tr("settings-refresh-output-devices"),
+        )
+        .enabled(!self.refreshing_devices)
+        .build(
+            IconButtonStyle::Surface,
+            IconButtonDensity::Regular,
+            cx,
+            |this, _, cx| {
+                this.refresh_devices(cx);
+            },
+        );
+        let selector = self
+            .dropdown_button(
+                ChoiceSelect::new("output-device-selector", chosen_device),
+                self.tr("settings-output-device"),
+                Measured::Device,
+                cx,
+                |this, _, _| {
+                    let open = this.dropdown.is_open();
+                    if open {
+                        this.dropdown.close();
+                    } else {
+                        let selected = this
+                            .model
+                            .draft
+                            .output_device
+                            .as_ref()
+                            .and_then(|name| this.devices.iter().position(|device| device == name))
+                            .map_or(0, |index| index + 1);
+                        let items = std::iter::once(ChoiceItem::new(
+                            SettingChoice::Device(0),
+                            this.i18n.text("settings-system-default").to_owned(),
+                        ))
+                        .chain(this.devices.iter().enumerate().map(|(index, device)| {
+                            ChoiceItem::new(SettingChoice::Device(index + 1), device.clone())
+                        }))
+                        .collect();
+                        this.open_setting_dropdown(items, selected);
+                    }
+                },
+            )
+            .relative()
+            .min_w_0()
+            .flex_1()
+            .child(self.measurement(Measured::Device, cx));
         let device = column()
             .flex_shrink_0()
             .gap_1()
             .child(caption(palette(cx), self.tr("settings-output-device")))
-            .child(
-                self.dropdown_button(
-                    ChoiceSelect::new("output-device-selector", chosen_device),
-                    self.tr("settings-output-device"),
-                    Measured::Device,
+            .child(row().gap_2().items_center().child(selector).child(refresh))
+            .children(self.device_refresh_error.as_ref().map(|error| {
+                copyable_message(
+                    "copy-device-refresh-error",
+                    self.tr("shell-copy-message"),
+                    error.clone(),
                     cx,
-                    |this, _, _| {
-                        let open = this.dropdown.is_open();
-                        if open {
-                            this.dropdown.close();
-                        } else {
-                            let selected = this
-                                .model
-                                .draft
-                                .output_device
-                                .as_ref()
-                                .and_then(|name| {
-                                    this.devices.iter().position(|device| device == name)
-                                })
-                                .map_or(0, |index| index + 1);
-                            let items = std::iter::once(ChoiceItem::new(
-                                SettingChoice::Device(0),
-                                this.i18n.text("settings-system-default").to_owned(),
-                            ))
-                            .chain(this.devices.iter().enumerate().map(|(index, device)| {
-                                ChoiceItem::new(SettingChoice::Device(index + 1), device.clone())
-                            }))
-                            .collect();
-                            this.open_setting_dropdown(items, selected);
-                        }
-                    },
                 )
-                .relative()
-                .child(self.measurement(Measured::Device, cx)),
-            );
+                .text_color(rgb(palette(cx).error))
+            }));
         let ffmpeg = self.model.draft.ffmpeg_enabled;
         let remix = self.model.draft.pipewire_auto_mix;
         let playback = settings_card(

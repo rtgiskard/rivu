@@ -142,6 +142,7 @@ settings-artwork-disk-help = Disk files only. Actions run immediately; Discard d
 settings-cache-cleanup-warning = Cleanup may affect cover display. If needed, restart Rivu, including its background service.
 settings-system-default = System default
 settings-output-device = Output device
+settings-refresh-output-devices = Refresh output devices
 settings-logging = Logging
 settings-log-level = Log level
 settings-write-logs-to-disk = Write logs to disk

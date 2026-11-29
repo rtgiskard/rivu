@@ -5428,6 +5428,7 @@ dependencies = [
  "parking_lot 0.13.0",
  "rivu",
  "rivu-analysis",
+ "rivu-audio",
  "rivu-client",
  "rivu-dsp",
  "rivu-format",
