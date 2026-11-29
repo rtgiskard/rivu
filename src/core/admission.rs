@@ -817,7 +817,7 @@ mod tests {
             let mut recent = record.clone();
             recent.path = core.store.track(1).unwrap().unwrap().path;
             recent.media.title = "Updated recent".into();
-            core.store.mark_played(1, 7).unwrap();
+            core.queue_history_time(1, 7);
             let prepared =
                 library::ExternalAdmission::from_test_records(vec![record, recent], vec![0, 1]);
             install_panicking_saving(&mut core, move |saved| {

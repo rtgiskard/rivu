@@ -1126,7 +1126,7 @@ mod tests {
             let stats = if play_count {
                 core.store.increment_play_count(1).unwrap()
             } else {
-                core.store.mark_played(1, 42).unwrap()
+                core.store.mark_played(1, 42).unwrap().unwrap()
             };
             core.update_track_stats(1, stats).unwrap();
             core.publish();

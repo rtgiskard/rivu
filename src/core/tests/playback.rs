@@ -1763,7 +1763,7 @@ fn stop_ack_records_queued_start_and_snapshot_without_terminal_navigation() {
 }
 
 #[test]
-fn queued_start_rejection_fences_once_without_recursive_stop_or_count() {
+fn queued_start_with_failed_history_still_counts_confirmed_audio() {
     let (directory, mut core) = fixture_with_database(Some(10.0));
     pending(&mut core, 1);
     let generation = core.transport.generation;
@@ -1796,7 +1796,7 @@ fn queued_start_rejection_fences_once_without_recursive_stop_or_count() {
             })),
             Ok(())
         )
-        .is_err()
+        .is_ok()
     );
     assert_eq!(core.transport.generation, generation.wrapping_add(1));
     assert_eq!(core.state.playback.status, PlaybackStatus::Stopped);
@@ -1809,7 +1809,7 @@ fn queued_start_rejection_fences_once_without_recursive_stop_or_count() {
         core.audio_event(event).unwrap();
     }
     assert!(core.store.history(200).unwrap().is_empty());
-    assert_eq!(play_count(&core, 1), 0);
+    assert_eq!(play_count(&core, 1), 1);
 }
 
 #[test]
@@ -1870,18 +1870,58 @@ fn started_uses_valid_decoder_duration_or_keeps_known_metadata_duration() {
 }
 
 #[test]
-fn rejected_recent_update_stops_without_counting_the_start() {
+fn rejected_recent_update_preserves_playback_and_can_be_deleted() {
     let (directory, mut core) = fixture_with_database(Some(10.0));
     pending(&mut core, 1);
+    let stale = core.state.current_track.clone();
+    core.edit_track(1, Some("Before start".into()), None, None, None, None)
+        .unwrap();
+    core.set_favorite(&[1], true).unwrap();
+    core.set_play_count(1, 4).unwrap();
+    core.state.current_track = stale;
+    core.projections.current_track = true;
     let generation = core.transport.generation;
     let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
     connection.execute_batch("CREATE TRIGGER reject_start_activity BEFORE UPDATE OF last_played ON tracks BEGIN SELECT RAISE(ABORT,'activity rejected'); END;").unwrap();
-    assert!(started(&mut core, Some(10.0)).is_err());
-    assert_eq!(core.state.playback.status, PlaybackStatus::Stopped);
-    assert_ne!(core.transport.generation, generation);
-    assert!(core.transport.session.is_none());
+    started(&mut core, Some(10.0)).unwrap();
+    assert_eq!(core.state.playback.status, PlaybackStatus::Playing);
+    assert_eq!(core.transport.generation, generation);
+    assert_eq!(core.state.library.history[0].track_id, 1);
+    let entry = &core.state.library.history[0];
+    assert_eq!(
+        (entry.title.as_str(), entry.favorite, entry.play_count),
+        ("Before start", true, 4)
+    );
+    assert!(core.state.system.last_error.is_some());
     assert!(core.store.history(200).unwrap().is_empty());
-    assert_eq!(play_count(&core, 1), 0);
+    assert_eq!(play_count(&core, 1), 4);
+    core.edit_track(1, Some("New title".into()), None, None, None, None)
+        .unwrap();
+    assert_eq!(core.state.library.history[0].title, "New title");
+    connection
+        .execute("UPDATE tracks SET title=x'ff' WHERE id=1", [])
+        .unwrap();
+    core.store.invalidate_caches();
+    assert!(
+        core.replace_history(core.store.history(MAX_QUERY_ROWS).unwrap())
+            .is_err()
+    );
+    assert_eq!(core.state.library.history[0].title, "New title");
+    assert!(core.transport.history_pending);
+    connection
+        .execute("UPDATE tracks SET title='Recovered title' WHERE id=1", [])
+        .unwrap();
+    core.flush_deferred_playback().unwrap();
+    assert_eq!(core.state.library.history[0].title, "Recovered title");
+    assert!(!core.transport.history_pending);
+    core.remove_history(vec![1]).unwrap();
+    assert!(core.state.system.last_error.is_none());
+    connection
+        .execute_batch("DROP TRIGGER reject_start_activity")
+        .unwrap();
+    core.flush_deferred_playback().unwrap();
+    assert!(core.state.library.history.is_empty());
+    assert!(core.store.history(200).unwrap().is_empty());
 }
 
 #[test]
@@ -2152,7 +2192,6 @@ fn started_history_failure_keeps_admitted_playback_and_recovers_without_activity
     pending(&mut core, 1);
     core.transport.session.as_mut().unwrap().paused_at = Some(17);
     let generation = core.transport.generation;
-    let history = Arc::clone(&core.state.library.history);
     let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
     connection.execute_batch("CREATE TRIGGER reject_start_projection AFTER UPDATE OF last_played ON tracks WHEN NEW.id=1 BEGIN UPDATE tracks SET last_played='unreadable' WHERE id=4; END;").unwrap();
     started(&mut core, Some(10.0)).unwrap();
@@ -2162,7 +2201,7 @@ fn started_history_failure_keeps_admitted_playback_and_recovers_without_activity
     assert!(core.transport.retired.is_none());
     assert!(core.transport.history_pending);
     assert!(core.state.system.last_error.is_some());
-    assert!(Arc::ptr_eq(&history, &core.state.library.history));
+    assert_eq!(core.state.library.history[0].played_at, 17);
     assert_eq!(core.store.track(1).unwrap().unwrap().last_played, Some(17));
     progress(&mut core, 3.0, 3.0);
     assert_eq!(play_count(&core, 1), 1);
@@ -2194,7 +2233,8 @@ fn unchanged_activity_skips_history_but_failed_real_refresh_retries() {
     pending(&mut core, 1);
     core.transport.session.as_mut().unwrap().paused_at = Some(10);
     core.store.mark_played(1, 10).unwrap();
-    core.replace_history(core.store.history(MAX_QUERY_ROWS).unwrap());
+    core.replace_history(core.store.history(MAX_QUERY_ROWS).unwrap())
+        .unwrap();
     let history = Arc::clone(&core.state.library.history);
     let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
     // An unrelated unreadable history row proves no history SELECT occurs on
@@ -2209,7 +2249,7 @@ fn unchanged_activity_skips_history_but_failed_real_refresh_retries() {
     assert!(Arc::ptr_eq(&history, &core.state.library.history));
     assert!(!core.transport.history_pending);
 
-    core.transport.session.as_mut().unwrap().last_heard_at = Some(11);
+    core.queue_history_time(1, 11);
     core.transport.write_deferred = true;
     core.flush_deferred_playback().unwrap();
     assert_eq!(core.store.track(1).unwrap().unwrap().last_played, Some(11));
@@ -2245,7 +2285,6 @@ fn ordinary_stop_retains_failed_statistics_without_recounting_committed_plays() 
         core.transport.session.as_mut().unwrap().paused_at = Some(16);
         started(&mut core, Some(10.0)).unwrap();
         core.transport.session.as_mut().unwrap().paused_at = Some(17);
-        core.transport.session.as_mut().unwrap().last_heard_at = Some(17);
         let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
         connection.execute_batch(match failure {
             "activity" => "CREATE TRIGGER reject_stop_activity BEFORE UPDATE OF last_played ON tracks BEGIN SELECT RAISE(FAIL,'activity unavailable'); END;",
@@ -2263,17 +2302,17 @@ fn ordinary_stop_retains_failed_statistics_without_recounting_committed_plays() 
                 Ok(()),
             )
             .is_err()
+                == (failure == "count")
         );
         assert_eq!(core.transport.generation, generation.wrapping_add(1));
         assert_eq!(core.state.playback.status, PlaybackStatus::Stopped);
+        assert_eq!(core.state.library.history[0].played_at, 17);
         assert_eq!(
             core.state.playback.stopped_source_generation,
             Some(generation)
         );
         assert!(core.transport.session.is_none());
-        let retired = core.transport.retired.as_ref().unwrap();
-        assert_eq!(retired.stats.heard, 3.0);
-        assert_eq!(retired.stats.counted, failure != "count");
+        assert_eq!(core.transport.retired.is_some(), failure == "count");
         assert_eq!(play_count(&core, 1), u64::from(failure != "count"));
         if failure == "count" {
             // An independent activity commit is not skipped by the count failure.
@@ -2282,9 +2321,10 @@ fn ordinary_stop_retains_failed_statistics_without_recounting_committed_plays() 
         assert!(
             core.start_with_status(2, QueueHistory::Preserve, PlaybackStatus::Stopped)
                 .is_err()
+                == (failure == "count")
         );
         assert!(core.transport.session.is_none());
-        assert!(core.transport.retired.is_some());
+        assert_eq!(core.transport.retired.is_some(), failure == "count");
         core.command(Command::Volume { value: 0.37 }).unwrap();
         connection
             .execute_batch(match failure {
@@ -2324,6 +2364,7 @@ fn history_projection_failure_releases_closed_source_and_allows_next_track() {
         session.paused_at = Some(17);
         session.last_heard_at = Some(17);
         session.heard = 3.0;
+        core.queue_history_time(1, 17);
         let generation = core.transport.generation;
         let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
         connection.execute_batch("CREATE TRIGGER reject_stop_projection AFTER UPDATE OF last_played ON tracks WHEN NEW.id=1 BEGIN UPDATE tracks SET last_played='unreadable' WHERE id=4; END;").unwrap();
@@ -2354,10 +2395,7 @@ fn history_projection_failure_releases_closed_source_and_allows_next_track() {
             assert!(core.state.system.last_error.is_some());
         }
         assert_eq!(core.state.library.history.len(), history.len());
-        assert_eq!(
-            core.state.library.history[0].played_at,
-            history[0].played_at
-        );
+        assert_eq!(core.state.library.history[0].played_at, 17);
         assert_eq!(core.state.library.history[0].play_count, 1);
         assert_eq!(core.state.playback.status, PlaybackStatus::Playing);
         assert_eq!(core.state.queue.current_id, Some(2));
@@ -2449,8 +2487,8 @@ fn stop_snapshot_failure_still_saves_previously_confirmed_activity() {
     pending(&mut core, 1);
     core.transport.session.as_mut().unwrap().paused_at = Some(16);
     started(&mut core, Some(10.0)).unwrap();
+    core.transport.session.as_mut().unwrap().paused_at = Some(17);
     progress(&mut core, 3.0, 3.0);
-    core.transport.session.as_mut().unwrap().last_heard_at = Some(17);
     let error = core
         .finish_playback(Err(anyhow::anyhow!("Output stop unavailable")), Ok(()))
         .unwrap_err();
@@ -2476,6 +2514,7 @@ fn late_stop_snapshot_finishes_accounting_once_without_refencing_or_navigation()
         let session = core.transport.session.as_mut().unwrap();
         session.paused_at = Some(17);
         session.last_heard_at = Some(17);
+        core.queue_history_time(1, 17);
         assert!(
             core.finish_playback(Err(anyhow::anyhow!("stop deadline")), Ok(()))
                 .is_err()
@@ -2539,23 +2578,28 @@ fn late_stop_snapshot_finishes_accounting_once_without_refencing_or_navigation()
 fn late_started_and_progress_belong_to_the_unsettled_retired_source_only() {
     let (_directory, mut core) = fixture();
     pending(&mut core, 1);
+    core.transport.session.as_mut().unwrap().paused_at = Some(16);
     let source = core.transport.generation;
     let started = started_event(&core, Some(10.0));
+    let duplicate_started = started_event(&core, Some(10.0));
     assert!(
         core.finish_playback(Err(anyhow::anyhow!("stop deadline")), Ok(()))
             .is_err()
     );
     core.audio_event(started).unwrap();
+    core.transport.retired.as_mut().unwrap().stats.paused_at = Some(17);
     core.audio_event(AudioEvent::Progress {
         generation: source,
         seek_revision: 0,
-        position_seconds: 2.0,
-        listened_seconds: 2.0,
+        position_seconds: 2.01,
+        listened_seconds: 2.01,
     })
     .unwrap();
+    core.audio_event(duplicate_started).unwrap();
     assert_eq!(core.state.playback.position, 0.0);
     assert_eq!(core.state.playback.status, PlaybackStatus::Stopped);
     assert_eq!(play_count(&core, 1), 0);
+    assert_eq!(core.store.history(MAX_QUERY_ROWS).unwrap()[0].played_at, 16);
     // A repeated Stop can also return the cached final snapshot of the old source.
     core.finish_playback(
         Ok(Some(audio::AudioSnapshot {
@@ -2568,7 +2612,7 @@ fn late_started_and_progress_belong_to_the_unsettled_retired_source_only() {
     .unwrap();
     assert_eq!(play_count(&core, 1), 1);
     assert!(core.transport.retired.is_none());
-    assert_eq!(core.state.library.history[0].track_id, 1);
+    assert_eq!(core.state.library.history[0].played_at, 17);
 }
 
 #[test]

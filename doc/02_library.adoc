@@ -322,8 +322,9 @@ seek-free traversal from the beginning through natural EOF to supply a positive
 decoded duration; pauses do not invalidate this traversal. After a seek, duration
 remains unknown and no percentage-based count is added.
 
-A successful playback start creates or updates one recent entry per track,
-ordered newest first. Paused time and failed loads do not advance activity.
+A successful playback start publishes one recent entry per track, ordered newest
+first, before Core saves it to the database. Paused time and failed loads do not
+advance activity.
 History records the last playback activity, not necessarily a counted play;
 it is not a per-play log. Timestamps are Unix seconds in JSON.
 Recent entries reflect edited titles and current counts. Crossing the counting
@@ -333,12 +334,14 @@ placing it first among equal-second timestamps when newest-first.
 Core publishes up to 256 recent tracks; older `last_played` timestamps remain
 in the database even when they fall outside that published list.
 
-If saving final listening statistics fails, Rivu keeps the pending facts in memory
-and retries on playback transitions and orderly shutdown, without double-counting
-an already saved play. A new playback may be blocked by unsaved statistics;
-independent controls such as volume remain available. A failed Recent view refresh
-retains its own recovery work without blocking new playback or resaving confirmed
-statistics. Pending in-memory recovery does not survive process exit.
+If saving recent playback time fails, playback and track changes can continue.
+Rivu keeps up to 256 unsaved timestamps in memory, one per track. It retries
+when switching or stopping playback, after database maintenance, and during
+orderly shutdown. Removing a recent entry also
+cancels its pending write. A failed history read is retried independently.
+Unsaved play counts can still block a new playback. Retrying recent playback
+time does not count an already saved play again. Pending recovery does not survive
+process exit.
 
 `rivu library history --limit N` takes up to N rows from that published list
 (default 20), in both text and JSON.

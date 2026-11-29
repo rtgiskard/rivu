@@ -163,6 +163,40 @@ fn committed_history_removal_retains_session_suppression_when_refresh_fails() {
 }
 
 #[test]
+fn broad_track_removal_prunes_unsaved_history() {
+    let (directory, mut core) = fixture_with_database(Some(10.0));
+    let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+    connection
+        .execute_batch(
+            "WITH RECURSIVE ids(id) AS (VALUES(100) UNION ALL SELECT id+1 FROM ids WHERE id<355)
+         INSERT INTO tracks(id,path) SELECT id,'/extra/' || id FROM ids;
+         CREATE TRIGGER reject_history_save BEFORE UPDATE OF last_played ON tracks WHEN NEW.id=1
+         BEGIN SELECT RAISE(ABORT,'history unavailable'); END;",
+        )
+        .unwrap();
+    playing(&mut core, 2);
+    core.stop().unwrap();
+    playing(&mut core, 1);
+    core.stop().unwrap();
+    assert!(core.check_history_saved().is_err());
+    assert!(
+        core.state
+            .library
+            .history
+            .iter()
+            .any(|entry| entry.track_id == 1)
+    );
+    let track_ids = std::iter::once(1).chain(100..=355).collect();
+    core.command(Command::RemoveTracks { track_ids }).unwrap();
+    assert_eq!(
+        core.state.library.history.as_slice(),
+        core.store.history(MAX_QUERY_ROWS).unwrap()
+    );
+    assert_eq!(core.state.library.history[0].track_id, 2);
+    core.check_history_saved().unwrap();
+}
+
+#[test]
 fn history_removal_changes_only_selected_timestamps_and_preserves_projections() {
     let (_directory, mut core) = fixture();
     core.store.set_favorite(&[1], true).unwrap();
@@ -171,7 +205,8 @@ fn history_removal_changes_only_selected_timestamps_and_preserves_projections() 
         core.store.mark_played(id, id * 10).unwrap();
     }
     pending(&mut core, 1);
-    core.replace_history(core.store.history(MAX_QUERY_ROWS).unwrap());
+    core.replace_history(core.store.history(MAX_QUERY_ROWS).unwrap())
+        .unwrap();
     let mut first = core.track(1).unwrap();
     let mut second = core.track(2).unwrap();
     let fourth = core.track(4).unwrap();
@@ -301,6 +336,7 @@ fn removed_retired_history_discards_deferred_activity_but_counts_heard_audio() {
     started(&mut core, Some(10.0)).unwrap();
     let mut stats = core.transport.session.take().unwrap();
     stats.record_heard(3.0, 100);
+    core.queue_history_time(1, stats.last_heard_at.unwrap());
     core.transport.retired = Some(super::super::playback::RetiredPlayback {
         stats,
         pending_close: None,
@@ -579,8 +615,7 @@ fn committed_deletions_isolate_history_and_queue_read_failures() {
             };
             core.store.mark_played(2, 7).unwrap();
             core.state.library.history = Arc::new(core.store.history(MAX_QUERY_ROWS).unwrap());
-            let history = Arc::clone(&core.state.library.history);
-            assert_eq!(history[0].track_id, 2);
+            assert_eq!(core.state.library.history[0].track_id, 2);
             core.store.set_queue_current(Some(1)).unwrap();
             core.refresh_queue_tracks().unwrap();
             let current = Arc::clone(core.state.current_track.as_ref().unwrap());
@@ -639,7 +674,13 @@ fn committed_deletions_isolate_history_and_queue_read_failures() {
                 assert_eq!(core.transport.history, [1, 4, 5]);
                 assert_eq!(core.transport.history_cursor, 2);
             } else {
-                assert!(Arc::ptr_eq(&core.state.library.history, &history));
+                assert!(
+                    core.state
+                        .library
+                        .history
+                        .iter()
+                        .all(|entry| entry.track_id != 2)
+                );
                 assert_eq!(core.store.queue_ids().unwrap(), [1, 4, 5]);
                 assert_queue_saved(&core);
                 assert_eq!(core.state.current_track().unwrap().id, 1);
@@ -1324,7 +1365,8 @@ fn favorite_edits_reuse_unaffected_history_and_keep_published_snapshots_immutabl
     let (_directory, mut core) = fixture();
     core.store.mark_played(1, 7).unwrap();
     core.store.mark_played(4, 8).unwrap();
-    core.replace_history(core.store.history(MAX_QUERY_ROWS).unwrap());
+    core.replace_history(core.store.history(MAX_QUERY_ROWS).unwrap())
+        .unwrap();
     core.publish();
     let before = core.shared.read().library.history.clone();
     for command in [
@@ -1853,7 +1895,7 @@ fn current_metadata_edit_preflights_capacity_without_blocking_unrelated_facts() 
         favorite: true,
     })
     .unwrap();
-    let stats = core.store.mark_played(1, 7).unwrap();
+    let stats = core.store.mark_played(1, 7).unwrap().unwrap();
     core.update_track_stats(1, stats).unwrap();
     core.command(Command::EditTrack {
         track_id: 2,

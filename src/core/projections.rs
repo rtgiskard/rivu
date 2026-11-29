@@ -95,8 +95,8 @@ impl Core {
             }
         }
         if let Some(history) = prepared.history {
-            match history {
-                Ok(history) => self.replace_history(history),
+            match history.and_then(|rows| self.replace_history(rows)) {
+                Ok(()) => {}
                 Err(error) => errors
                     .push(error.context("Refreshing history failed; previous history retained")),
             }

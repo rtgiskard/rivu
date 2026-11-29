@@ -257,10 +257,10 @@ fn track_cache_invalidates_edits_favorites_statistics_and_deletes() {
     assert_eq!(store.track(id).unwrap().unwrap().last_played, Some(42));
     store.increment_play_count(id).unwrap();
     assert_eq!(store.track(id).unwrap().unwrap().play_count, 1);
-    let stats = store.mark_played(id, 42).unwrap();
+    let stats = store.mark_played(id, 42).unwrap().unwrap();
     assert_eq!(stats.play_count, 1);
     assert_eq!(stats.last_played, Some(42));
-    assert!(store.mark_played(id + 1, 42).is_err());
+    assert!(store.mark_played(id + 1, 42).unwrap().is_none());
 
     store.remove_tracks(&[id]).unwrap();
     assert!(store.track(id).unwrap().is_none());

@@ -12,6 +12,8 @@ pub(super) struct PlaybackOwner {
     pub(super) retired: Option<RetiredPlayback>,
     pub(super) write_deferred: bool,
     pub(super) history_pending: bool,
+    pending_history_writes: Vec<(i64, i64)>, // (track_id, played_at)
+    activity_error: Option<String>,
     pub(super) pending_navigation: Option<PlaybackStatus>,
     pub(super) projection_stale: bool,
     pub(super) selection_pending: bool,
@@ -38,14 +40,6 @@ impl PlaybackOwner {
         self.progress_seek_revision = 0;
         self.live_source = Some(self.generation);
         self.physically_closed_source = None;
-    }
-
-    fn reject_start(&mut self) {
-        // Listening was rejected before its first durable fact. Keep the live
-        // source context until physical retirement, but never let a queued
-        // Started or final cached snapshot revive this rejected session.
-        debug_assert!(self.session.as_ref().is_none_or(|session| !session.started));
-        self.session = None;
     }
 
     fn confirm_source_closed(&mut self, generation: u64) {
@@ -194,10 +188,6 @@ pub(super) struct PlaybackSession {
     pub(super) started: bool,
     pub(super) counted: bool,
     pub(super) last_heard_at: Option<i64>,
-    // A successful activity write owns this timestamp, independently of history projection.
-    pub(super) activity_committed_at: Option<i64>,
-    // Failed active writes are retried by a related producer event, not every business event.
-    pub(super) activity_pending: bool,
     pub(super) history_removed: bool,
     pub(super) paused_at: Option<i64>,
 }
@@ -232,11 +222,11 @@ impl PlaybackSession {
             return false;
         }
         self.heard = heard;
-        self.last_heard_at = Some(
+        let next = Some(
             self.last_heard_at
                 .map_or(heard_at, |previous| previous.max(heard_at)),
         );
-        true
+        std::mem::replace(&mut self.last_heard_at, next) != next
     }
 }
 pub(super) struct RetiredPlayback {
@@ -273,27 +263,14 @@ fn same_source_file(before: &std::fs::Metadata, after: &std::fs::Metadata) -> bo
 
 // Persistence takes the source's facts explicitly. Core owns publication and
 // navigation, neither of which may be borrowed by a retired source.
-fn accept_session_start(
-    store: &Store,
-    session: &mut PlaybackSession,
-    info: &MediaInfo,
-    deferred: bool,
-) -> Result<Option<crate::store::TrackStats>> {
-    if session.started {
-        return Ok(None);
-    }
+fn accept_session_start(session: &mut PlaybackSession, info: &MediaInfo) {
     let played_at = session.paused_at.map_or_else(now, |at| now().min(at));
-    let stats = if session.history_removed || deferred {
-        None
-    } else {
-        Some(store.mark_played(session.loaded_track.id, played_at)?)
-    };
-    // A failed initial write must not accept any listening facts.
     session.started = true;
     session.last_heard_at = Some(played_at);
-    session.activity_committed_at = stats.as_ref().map(|_| played_at);
     session.accept_duration(info.duration, true);
-    Ok(stats)
+    if let Some(bitrate) = info.bitrate_bps {
+        accept_session_bitrate(session, bitrate, info.bitrate_exact);
+    }
 }
 
 fn persist_session_count(
@@ -307,28 +284,6 @@ fn persist_session_count(
     let stats = store.increment_play_count(session.loaded_track.id)?;
     // Commit precedes publication: projection failure must never recount.
     session.counted = true;
-    Ok(Some(stats))
-}
-
-fn persist_session_activity(
-    store: &Store,
-    session: &mut PlaybackSession,
-) -> Result<Option<crate::store::TrackStats>> {
-    let at = session.last_heard_at.filter(|at| {
-        session.started
-            && !session.history_removed
-            && session
-                .activity_committed_at
-                .is_none_or(|committed| committed < *at)
-    });
-    let Some(at) = at else {
-        session.activity_pending = false;
-        return Ok(None);
-    };
-    session.activity_pending = true;
-    let stats = store.mark_played(session.loaded_track.id, at)?;
-    session.activity_committed_at = Some(at);
-    session.activity_pending = false;
     Ok(Some(stats))
 }
 
@@ -762,8 +717,6 @@ impl Core {
                 started: false,
                 counted: false,
                 last_heard_at: None,
-                activity_committed_at: None,
-                activity_pending: false,
                 history_removed: false,
                 paused_at: (status == PlaybackStatus::Paused).then(now),
             });
@@ -790,7 +743,6 @@ impl Core {
         Ok(())
     }
     pub(in crate::core) fn playback_started(&mut self, info: MediaInfo) -> Result<()> {
-        let deferred = self.database_maintenance_active();
         let Some(session) = self
             .transport
             .session
@@ -799,32 +751,11 @@ impl Core {
         else {
             return Ok(());
         };
-        let stats = match accept_session_start(&self.store, session, &info, deferred) {
-            Ok(stats) => stats,
-            Err(error) => {
-                self.transport.reject_start();
-                return Err(error);
-            }
-        };
-        let track_id = session.loaded_track.id;
+        accept_session_start(session, &info);
         self.state.playback.last_heard_at = session.last_heard_at;
         self.state.playback.duration = session.duration;
-        if let Some(bitrate) = info.bitrate_bps {
-            accept_session_bitrate(session, bitrate, info.bitrate_exact);
-        }
-        let bitrate = persist_session_bitrate(&self.store, session, deferred);
-        self.transport.write_deferred |= deferred;
-        if let Some(stats) = stats {
-            self.transport.history_pending |= stats.changed;
-            self.project_playback_stats(track_id, stats);
-            self.refresh_playback_history();
-        }
-        let result = self.count_play();
-        // Bitrate publication is independent of statistics projection failures.
-        if let Some((bitrate, exact)) = bitrate {
-            self.publish_playback_bitrate(track_id, bitrate, exact);
-        }
-        result
+        let history = session_history_time(session);
+        self.finish_playback_start(history)
     }
     pub(in crate::core) fn playback_progress(
         &mut self,
@@ -839,14 +770,11 @@ impl Core {
             }
             if session.accept_progress(heard) {
                 self.state.playback.last_heard_at = session.last_heard_at;
+                if let Some((id, at)) = session_history_time(session) {
+                    self.queue_history_time(id, at);
+                }
             }
-            if session.activity_pending {
-                // A producer event grants one recovery attempt. Unrelated business
-                // events cannot turn a failed activity write into an endless loop.
-                self.flush_deferred_playback()?;
-            } else {
-                self.count_play()?;
-            }
+            self.count_play()?;
         }
         Ok(())
     }
@@ -859,47 +787,45 @@ impl Core {
         else {
             return;
         };
-        if retired
+        let changed = retired
             .stats
-            .record_confirmed_heard(snapshot.listened_seconds)
-        {
-            self.state.playback.last_heard_at = retired.stats.last_heard_at;
-        }
+            .record_confirmed_heard(snapshot.listened_seconds);
         retired.pending_close = None;
+        if changed {
+            self.state.playback.last_heard_at = retired.stats.last_heard_at;
+            if let Some((id, at)) = session_history_time(&retired.stats) {
+                self.queue_history_time(id, at);
+                self.update_stopped_history_time(id, at);
+            }
+        }
         self.transport.write_deferred = true;
     }
 
     fn retired_audio_event(&mut self, event: AudioEvent) -> Result<()> {
-        let deferred = self.database_maintenance_active();
         let retired = self
             .transport
             .retired
             .as_mut()
             .expect("retired producer was checked");
         let session = &mut retired.stats;
-        let stats = match event {
+        match event {
             AudioEvent::Started { info, .. } if !session.started => {
-                let stats = match accept_session_start(&self.store, session, &info, deferred) {
-                    Ok(stats) => stats,
-                    Err(error) => {
-                        // Initial durable admission failed; later events cannot revive it.
-                        self.transport.retired = None;
-                        return Err(error);
-                    }
-                };
+                accept_session_start(session, &info);
                 self.state.playback.last_heard_at = session.last_heard_at;
-                if let Some(bitrate) = info.bitrate_bps {
-                    accept_session_bitrate(session, bitrate, info.bitrate_exact);
-                }
-                stats
+                let history = session_history_time(session);
+                self.finish_playback_start(history)
             }
             AudioEvent::Progress {
                 listened_seconds, ..
             } => {
                 if session.accept_progress(listened_seconds) {
                     self.state.playback.last_heard_at = session.last_heard_at;
+                    if let Some((id, at)) = session_history_time(session) {
+                        self.queue_history_time(id, at);
+                        self.update_stopped_history_time(id, at);
+                    }
                 }
-                None
+                Ok(())
             }
             AudioEvent::Ended {
                 completed_duration,
@@ -907,22 +833,11 @@ impl Core {
                 ..
             } => {
                 accept_session_end(session, completed_duration, bitrate_bps);
-                None
+                self.transport.write_deferred = true;
+                self.flush_deferred_playback()
             }
-            _ => None,
-        };
-        let track_id = session.loaded_track.id;
-        let bitrate = persist_session_bitrate(&self.store, session, deferred);
-        self.transport.write_deferred = true;
-        if let Some(stats) = stats {
-            self.transport.history_pending |= stats.changed;
-            self.project_playback_stats(track_id, stats);
+            _ => Ok(()),
         }
-        if let Some((bitrate, exact)) = bitrate {
-            self.publish_playback_bitrate(track_id, bitrate, exact);
-        }
-        // Retired events never publish duration/position or run transport controls.
-        self.flush_deferred_playback()
     }
 
     pub(in crate::core) fn retiring_audio_event(
@@ -1047,10 +962,16 @@ impl Core {
             // their activity timestamp cannot cross the pause boundary.
             if playback.record_confirmed_heard(snapshot.listened_seconds) {
                 self.state.playback.last_heard_at = playback.last_heard_at;
+                if let Some((id, at)) = session_history_time(playback) {
+                    self.queue_history_time(id, at);
+                }
             }
         }
         if let Some(stats) = self.transport.session.take() {
             debug_assert!(self.transport.retired.is_none());
+            if let Some((id, at)) = session_history_time(&stats) {
+                self.update_stopped_history_time(id, at);
+            }
             self.transport.retired = Some(RetiredPlayback {
                 stats,
                 pending_close,
@@ -1494,12 +1415,188 @@ impl Core {
         Ok(())
     }
 
+    fn finish_playback_start(&mut self, activity: Option<(i64, i64)>) -> Result<()> {
+        self.transport.write_deferred = true;
+        let can_save = !self.database_maintenance_active();
+        if let Some((track_id, played_at)) = activity {
+            self.queue_history_time(track_id, played_at);
+            let entry = match self
+                .state
+                .current_track()
+                .filter(|track| track.id == track_id && !self.projections.current_track)
+            {
+                Some(track) => Ok(Some(history_entry(track, played_at))),
+                None => self
+                    .store
+                    .track(track_id)
+                    .map(|track| track.map(|track| history_entry(&track, played_at))),
+            };
+            match entry {
+                Ok(Some(entry)) => {
+                    insert_history_entry(&mut self.state.library.history, entry);
+                    self.publish();
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    self.transport.history_pending = true;
+                    self.state.system.last_error = Some(format!(
+                        "Reading playback history metadata failed: {error:#}"
+                    ));
+                }
+            }
+            if can_save {
+                self.flush_pending_history(Some(track_id));
+            }
+        }
+        if can_save {
+            self.flush_playback_statistics()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn forget_pending_history(&mut self, ids: &[i64]) -> bool {
+        self.forget_history_where(|id| ids.contains(&id))
+    }
+
+    pub(super) fn forget_history_where(&mut self, removed: impl Fn(i64) -> bool) -> bool {
+        self.transport
+            .pending_history_writes
+            .retain(|&(id, _)| !removed(id));
+        self.clear_resolved_history_error();
+        if self
+            .state
+            .library
+            .history
+            .iter()
+            .any(|entry| removed(entry.track_id))
+        {
+            Arc::make_mut(&mut self.state.library.history).retain(|entry| !removed(entry.track_id));
+            return true;
+        }
+        false
+    }
+
+    fn update_stopped_history_time(&mut self, id: i64, at: i64) {
+        let history = &mut self.state.library.history;
+        if let Some(index) = history
+            .iter()
+            .position(|row| row.track_id == id && row.played_at != at)
+        {
+            let history = Arc::make_mut(history);
+            let mut entry = history.remove(index);
+            entry.played_at = at;
+            insert_ordered_history(history, entry);
+        }
+    }
+
+    pub(super) fn queue_history_time(&mut self, id: i64, at: i64) {
+        let pending = &mut self.transport.pending_history_writes;
+        if let Some((last_id, played_at)) = pending.last_mut()
+            && *last_id == id
+        {
+            *played_at = at;
+            return;
+        }
+        pending.retain(|&(track, _)| track != id);
+        if pending.len() == MAX_QUERY_ROWS {
+            pending.remove(0);
+        }
+        pending.push((id, at));
+    }
+
+    fn flush_pending_history(&mut self, only_track: Option<i64>) {
+        let mut i = 0;
+        while i < self.transport.pending_history_writes.len() {
+            let (id, played_at) = self.transport.pending_history_writes[i];
+            if only_track.is_some_and(|track| track != id) {
+                i += 1;
+                continue;
+            }
+            match self.store.mark_played(id, played_at) {
+                Ok(stats) => {
+                    self.transport.pending_history_writes.remove(i);
+                    if let Some(stats) = stats {
+                        self.transport.history_pending |= stats.changed;
+                        self.project_playback_stats(id, stats);
+                    } else {
+                        self.forget_pending_history(&[id]);
+                        self.transport.history_pending = true;
+                    }
+                }
+                Err(error) => {
+                    self.report_activity_error(&error);
+                    if matches!(
+                        error
+                            .downcast_ref::<rusqlite::Error>()
+                            .and_then(rusqlite::Error::sqlite_error_code),
+                        Some(
+                            rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                        )
+                    ) {
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            if only_track.is_some() {
+                break;
+            }
+        }
+    }
+
+    fn report_activity_error(&mut self, error: &anyhow::Error) {
+        let message = format!("Saving recent playback failed: {error:#}");
+        self.state.system.last_error = Some(message.clone());
+        self.transport.activity_error = Some(message);
+    }
+
+    pub(super) fn has_pending_history_writes(&self) -> bool {
+        !self.transport.pending_history_writes.is_empty()
+    }
+
+    pub(super) fn prune_removed_history(&mut self) -> Result<()> {
+        let mut ids: Vec<_> = self
+            .transport
+            .pending_history_writes
+            .iter()
+            .map(|&(id, _)| id)
+            .chain(
+                self.state
+                    .library
+                    .history
+                    .iter()
+                    .map(|entry| entry.track_id),
+            )
+            .collect();
+        if !ids.is_empty() {
+            ids.sort_unstable();
+            ids.dedup();
+            let removed = self.store.absent_track_ids(&ids)?;
+            self.transport.history_pending |= self.forget_pending_history(&removed);
+        }
+        Ok(())
+    }
+
+    pub(super) fn history_save_error_visible(&self) -> bool {
+        !self.transport.pending_history_writes.is_empty()
+            && self
+                .transport
+                .activity_error
+                .as_ref()
+                .is_some_and(|error| self.state.system.last_error.as_ref() == Some(error))
+    }
+
     pub(in crate::core) fn replace_history(
         &mut self,
-        history: Vec<rivu_protocol::model::HistoryEntry>,
-    ) {
+        mut history: Vec<rivu_protocol::model::HistoryEntry>,
+    ) -> Result<()> {
+        self.transport.history_pending = true;
+        for &(id, played_at) in &self.transport.pending_history_writes {
+            merge_history_time(&self.store, &mut history, id, played_at)?;
+        }
         self.state.library.history = Arc::new(history);
         self.transport.history_pending = false;
+        Ok(())
     }
 
     fn project_playback_stats(&mut self, track_id: i64, stats: crate::store::TrackStats) {
@@ -1512,11 +1609,15 @@ impl Core {
             if let Some(attempted) = &mut self.projections.request_attempts {
                 attempted.history = true;
             }
-            match self.store.history(MAX_QUERY_ROWS) {
-                Ok(history) => self.replace_history(history),
+            match self
+                .store
+                .history(MAX_QUERY_ROWS)
+                .and_then(|rows| self.replace_history(rows))
+            {
+                Ok(()) => {}
                 Err(error) => {
                     self.state.system.last_error = Some(format!(
-                        "Playback activity committed, but refreshing history failed; previous history retained: {error:#}"
+                        "Refreshing playback history failed; previous history retained: {error:#}"
                     ));
                 }
             }
@@ -1528,12 +1629,24 @@ impl Core {
         if self.database_maintenance_active() {
             return Ok(());
         }
+        self.flush_pending_history(None);
+        self.flush_playback_statistics()
+    }
+
+    fn flush_playback_statistics(&mut self) -> Result<()> {
         let threshold = self.preferences.settings().play_count_threshold_percent;
+        let source_closed = self
+            .transport
+            .retired
+            .as_ref()
+            .is_some_and(|retired| retired.pending_close.is_none());
         let pending = std::mem::take(&mut self.transport.write_deferred)
             || self.transport.retired.is_some()
-            || self.transport.session.as_ref().is_some_and(|session| {
-                session.activity_pending || session.count_pending(threshold)
-            });
+            || self
+                .transport
+                .session
+                .as_ref()
+                .is_some_and(|session| session.count_pending(threshold));
         let result = if pending {
             debug_assert!(self.transport.retired.is_none() || self.transport.session.is_none());
             let session = self
@@ -1547,36 +1660,23 @@ impl Core {
                 // Independent writes both run before publication. A committed
                 // count is already fenced even if activity or projection fails.
                 let count = persist_session_count(&self.store, session, threshold);
-                let activity = persist_session_activity(&self.store, session);
                 let bitrate = persist_session_bitrate(&self.store, session, false);
                 let count = count.map(|stats| {
                     if let Some(stats) = stats {
                         self.project_playback_stats(track_id, stats);
                     }
                 });
-                let activity = activity.map(|stats| {
-                    if let Some(stats) = stats {
-                        self.transport.history_pending |= stats.changed;
-                        self.project_playback_stats(track_id, stats);
-                    }
-                });
                 if let Some((bitrate, exact)) = bitrate {
                     self.publish_playback_bitrate(track_id, bitrate, exact);
                 }
-                count.and(activity)
+                count
             } else {
                 Ok(())
             }
         } else {
             Ok(())
         };
-        if result.is_ok()
-            && self
-                .transport
-                .retired
-                .as_ref()
-                .is_some_and(|retired| retired.pending_close.is_none())
-        {
+        if source_closed && result.is_ok() {
             self.transport.retired = None;
         }
         if result.is_err() {
@@ -1601,6 +1701,98 @@ impl Core {
         // Publish view failures after navigation, whose successful Load clears
         // prior errors. Projection recovery never changes the producer outcome.
         self.refresh_playback_history();
+        self.clear_resolved_history_error();
         result
+    }
+
+    fn clear_resolved_history_error(&mut self) {
+        if self.transport.pending_history_writes.is_empty()
+            && let Some(error) = self.transport.activity_error.take()
+            && self.state.system.last_error.as_ref() == Some(&error)
+        {
+            self.state.system.last_error = None;
+        }
+    }
+
+    pub(super) fn check_history_saved(&self) -> Result<()> {
+        if !self.transport.pending_history_writes.is_empty() {
+            anyhow::bail!(
+                "{}",
+                self.transport
+                    .activity_error
+                    .as_deref()
+                    .unwrap_or("Recent playback could not be saved")
+            );
+        }
+        Ok(())
+    }
+}
+
+fn session_history_time(session: &PlaybackSession) -> Option<(i64, i64)> {
+    if !session.started || session.history_removed {
+        return None;
+    }
+    Some((session.loaded_track.id, session.last_heard_at?))
+}
+
+fn merge_history_time(
+    store: &Store,
+    history: &mut Vec<rivu_protocol::model::HistoryEntry>,
+    track_id: i64,
+    played_at: i64,
+) -> Result<()> {
+    let entry = if let Some(index) = history.iter().position(|entry| entry.track_id == track_id) {
+        if history[index].played_at == played_at {
+            return Ok(());
+        }
+        let mut entry = history.remove(index);
+        entry.played_at = played_at;
+        entry
+    } else if let Some(track) = store.track(track_id)? {
+        history_entry(&track, played_at)
+    } else {
+        return Ok(());
+    };
+    insert_ordered_history(history, entry);
+    Ok(())
+}
+
+fn history_entry(track: &Track, played_at: i64) -> rivu_protocol::model::HistoryEntry {
+    rivu_protocol::model::HistoryEntry {
+        track_id: track.id,
+        title: track.title.clone(),
+        play_count: track.play_count,
+        played_at,
+        favorite: track.favorite,
+    }
+}
+
+fn insert_history_entry(
+    history: &mut Arc<Vec<rivu_protocol::model::HistoryEntry>>,
+    entry: rivu_protocol::model::HistoryEntry,
+) {
+    if let Some(index) = history
+        .iter()
+        .position(|row| row.track_id == entry.track_id)
+    {
+        if history[index] == entry {
+            return;
+        }
+        Arc::make_mut(history).remove(index);
+    }
+    insert_ordered_history(Arc::make_mut(history), entry);
+}
+
+fn insert_ordered_history(
+    history: &mut Vec<rivu_protocol::model::HistoryEntry>,
+    entry: rivu_protocol::model::HistoryEntry,
+) {
+    let key = (entry.played_at, entry.track_id);
+    let index = history.partition_point(|existing| (existing.played_at, existing.track_id) > key);
+    if index < MAX_QUERY_ROWS {
+        if history.len() == MAX_QUERY_ROWS {
+            history.pop();
+        }
+        history.insert(index, entry);
     }
 }

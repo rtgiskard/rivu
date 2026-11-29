@@ -231,7 +231,6 @@ impl Core {
         };
         self.accept_catalog_facts(impacts, Some(&[track_id]), impact.playlists.as_deref());
         if impact.library || refresh_pending_current_track {
-            self.transport.history_pending |= impacts.history;
             let current = if refresh_pending_current_track {
                 self.refresh_current_track()
             } else {
@@ -273,7 +272,7 @@ impl Core {
         }
         // Keep the selection on failure; only a committed cascade clears it.
         let impact = self.store.remove_prepared_tracks(removal)?;
-        self.finish_track_removal(impact)
+        self.finish_track_removal(impact, Some(&track_ids))
     }
 
     pub(in crate::core) fn remove_history(&mut self, mut track_ids: Vec<i64>) -> Result<()> {
@@ -295,7 +294,8 @@ impl Core {
                 playback.history_removed = true;
             }
         }
-        if changed {
+        let removed = self.forget_pending_history(&track_ids);
+        if changed || removed {
             self.state
                 .library
                 .change_metadata(Some(&track_ids), Some(&[]));
@@ -313,7 +313,7 @@ impl Core {
             let history = self.store.history(MAX_QUERY_ROWS).context(
                 "History removal committed, but refreshing history failed; previous history retained",
             )?;
-            self.replace_history(history);
+            self.replace_history(history)?;
         }
         Ok(())
     }
@@ -400,12 +400,16 @@ impl Core {
         // A stopped decoder does not imply the database deletion succeeded.
         let impact = self.store.remove_missing_tracks()?;
         if impact.removed != 0 {
-            self.finish_track_removal(impact)?;
+            self.finish_track_removal(impact, None)?;
         }
         Ok(())
     }
 
-    fn finish_track_removal(&mut self, impact: crate::store::TrackRemovalImpact) -> Result<()> {
+    fn finish_track_removal(
+        &mut self,
+        impact: crate::store::TrackRemovalImpact,
+        explicit_ids: Option<&[i64]>,
+    ) -> Result<()> {
         let impacts = crate::store::CatalogChanges {
             changed: true,
             library: true,
@@ -420,12 +424,21 @@ impl Core {
         // Metadata scopes are bounded independently of playlist entry tokens:
         // every affected playlist still receives its structural invalidation.
         let tracks = impact.tracks.as_deref();
+        let history_cleanup = if let Some(ids) = explicit_ids {
+            self.transport.history_pending |=
+                self.forget_history_where(|id| ids.binary_search(&id).is_ok());
+            Ok(())
+        } else if let Some(ids) = tracks {
+            self.transport.history_pending |= self.forget_pending_history(ids);
+            Ok(())
+        } else {
+            self.prune_removed_history()
+        };
         let playlists = (tracks.is_some_and(|ids| {
             ids.len().saturating_add(impact.playlists.len())
                 <= rivu_protocol::model::MAX_METADATA_SCOPES
         }))
         .then_some(impact.playlists.as_slice());
-        self.transport.history_pending |= impact.history;
         self.accept_catalog_facts(impacts, tracks, playlists);
         let playlists = self.invalidate_playlist_members(&impact.playlists);
         let catalog = self.refresh_catalog_projections();
@@ -436,7 +449,7 @@ impl Core {
         } else {
             Ok(())
         };
-        let errors: Vec<_> = [playlists, catalog, queue]
+        let errors: Vec<_> = [history_cleanup, playlists, catalog, queue]
             .into_iter()
             .filter_map(Result::err)
             .collect();

@@ -454,7 +454,8 @@ fn failed_synchronous_reads_wait_for_new_demand_even_when_the_domain_was_already
         for previously_dirty in [false, true] {
             let (directory, mut core) = fixture();
             core.store.mark_played(1, 42).unwrap();
-            core.replace_history(core.store.history(MAX_QUERY_ROWS).unwrap());
+            core.replace_history(core.store.history(MAX_QUERY_ROWS).unwrap())
+                .unwrap();
             let previous = Arc::clone(&core.state.library.history);
             core.transport.history_pending = previously_dirty;
             // History removal leaves this unrelated domain untouched. It must
@@ -484,7 +485,11 @@ fn failed_synchronous_reads_wait_for_new_demand_even_when_the_domain_was_already
             assert_eq!(ack.status(), AckStatus::Failed);
             assert!(ack.error().unwrap().contains("committed"));
             assert!(core.transport.history_pending);
-            assert!(Arc::ptr_eq(&core.state.library.history, &previous));
+            if entry == "catalog" {
+                assert!(Arc::ptr_eq(&core.state.library.history, &previous));
+            } else {
+                assert!(core.state.library.history.is_empty());
+            }
             assert!(core.projections.request_attempts.is_none());
             if entry == "catalog" {
                 assert_eq!(
@@ -1084,7 +1089,7 @@ fn accepted_shutdown_reports_stop_failure_without_rejecting_the_request() {
     progress(&mut core, 3.0, 3.0);
     let session = core.transport.session.as_mut().unwrap();
     session.paused_at = Some(17);
-    session.last_heard_at = Some(17);
+    core.queue_history_time(1, 17);
     let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
     connection
         .execute_batch(

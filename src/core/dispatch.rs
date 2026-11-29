@@ -230,6 +230,7 @@ impl Core {
     /// Synchronous SQLite work and its state transition share one owner.
     /// Traversal/export/hash/probe/scan-save/VACUUM remain independent jobs.
     pub(super) fn business_event(&mut self, event: BusinessEvent) -> bool {
+        let maintenance_active = self.database_maintenance_active();
         match event {
             BusinessEvent::Request(request) => self.dispatch_request(request),
             BusinessEvent::Audio(event) => {
@@ -308,7 +309,9 @@ impl Core {
             }
         }
         if !self.database_maintenance_active()
-            && (self.transport.write_deferred || self.transport.pending_navigation.is_some())
+            && (self.transport.write_deferred
+                || self.transport.pending_navigation.is_some()
+                || (maintenance_active && self.has_pending_history_writes()))
         {
             if let Err(error) = self.flush_deferred_playback() {
                 self.state.system.last_error =
@@ -598,6 +601,7 @@ impl Core {
             .flush_deferred_playback()
             .context("Saving deferred playback statistics");
         let playback = self.stop().context("Saving play count");
+        let history = self.check_history_saved();
         // Retry only an admitted runtime selection; an uninitialized projection
         // is not an intent to clear the database's saved occurrence.
         let queue = self.persist_queue_current().context("Saving queue");
@@ -605,7 +609,7 @@ impl Core {
             .flush_config()
             .map(|_| ())
             .context("Saving configuration");
-        let errors: Vec<_> = [deferred, playback, queue, config]
+        let errors: Vec<_> = [deferred, playback, history, queue, config]
             .into_iter()
             .filter_map(|result| result.err().map(|error| format!("{error:#}")))
             .collect();

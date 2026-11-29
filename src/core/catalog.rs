@@ -334,7 +334,6 @@ impl Core {
         &mut self,
         impacts: crate::store::CatalogChanges,
     ) {
-        self.transport.history_pending |= impacts.dependencies(false).refresh_history;
         self.accept_catalog_facts(impacts, None, None);
     }
 
@@ -350,6 +349,8 @@ impl Core {
             self.store.invalidate_catalog_caches(impacts, false);
         }
         let dependencies = impacts.dependencies(false);
+        self.transport.history_pending |=
+            dependencies.refresh_history || (impacts.library && self.has_pending_history_writes());
         self.projections.track_total |= dependencies.refresh_track_total;
         if dependencies.queue_structure_revision {
             self.advance_queue_structure();

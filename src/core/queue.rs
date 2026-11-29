@@ -100,8 +100,7 @@ impl Core {
         self.state.playback.audio_output = None;
         self.transport.output_prior_underruns = 0;
         self.transport.output_prior_missing_seconds = 0.0;
-        // Admitting audio does not resolve a pending History projection failure.
-        if !self.transport.history_pending {
+        if !self.transport.history_pending && !self.history_save_error_visible() {
             self.state.system.last_error = None;
         }
         self.transport.select_occurrence(queue_id, history);

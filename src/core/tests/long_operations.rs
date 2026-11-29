@@ -52,6 +52,30 @@ fn finish_saving(core: &mut Core, lock: rusqlite::Connection) {
 }
 
 #[test]
+fn scan_completion_flushes_history_without_deferred_statistics() {
+    let (_directory, mut core, lock) = saving_with_write_lock();
+    core.queue_history_time(1, 17);
+    assert!(!core.transport.write_deferred);
+    finish_saving(&mut core, lock);
+    assert_eq!(core.store.track(1).unwrap().unwrap().last_played, Some(17));
+}
+
+#[test]
+fn scan_renames_recent_entry_while_history_write_fails() {
+    let (_directory, mut core, lock) = saving_with_write_lock();
+    started(&mut core, Some(10.0)).unwrap();
+    assert_eq!(core.state.library.history[0].title, "Track 1");
+    lock.execute_batch("CREATE TRIGGER reject_activity BEFORE UPDATE OF last_played ON tracks BEGIN SELECT RAISE(FAIL,'activity unavailable'); END; COMMIT").unwrap();
+    drain_scan(&mut core, |core, event| {
+        assert!(core.business_event(dispatch::BusinessEvent::Scan(event)));
+    });
+    let track = core.store.track(1).unwrap().unwrap();
+    assert!(track.last_played.is_none());
+    assert_ne!(track.title, "Track 1");
+    assert_eq!(core.state.library.history[0].title, track.title);
+}
+
+#[test]
 fn processing_cancellation_remains_available_while_scan_holds_saving_phase() {
     let (_directory, mut core, lock) = saving_with_write_lock_and_processing(true);
     assert!(core.database_maintenance_active());
@@ -297,7 +321,7 @@ fn stop_after_saving_eof_cancels_navigation_without_reopening_the_source() {
 }
 
 #[test]
-fn failed_deferred_activity_preserves_controls_and_guards_producer_replacement() {
+fn failed_deferred_activity_allows_replacement_and_recovers() {
     let (directory, mut core, lock) = saving_with_write_lock();
     let _audio = recording_audio(&mut core);
     write_pcm(&directory.path().join("2.wav"));
@@ -308,51 +332,35 @@ fn failed_deferred_activity_preserves_controls_and_guards_producer_replacement()
     drain_scan(&mut core, Core::scan_event);
     let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
     connection.execute_batch("CREATE TRIGGER reject_activity BEFORE UPDATE OF last_played ON tracks BEGIN SELECT RAISE(FAIL,'activity unavailable'); END").unwrap();
-    assert!(core.flush_deferred_playback().is_err());
-    assert!(core.transport.retired.is_some());
-    assert!(!core.transport.write_deferred);
+    core.flush_deferred_playback().unwrap();
     assert_eq!(play_count(&core, 1), 1);
     assert!(core.store.track(1).unwrap().unwrap().last_played.is_none());
-    core.command(Command::Volume { value: 0.4 }).unwrap();
-    core.command(Command::Repeat {
-        mode: RepeatMode::All,
-    })
-    .unwrap();
-    core.state.system.last_error = Some("previous failure".into());
-    core.command(Command::DismissError).unwrap();
-    assert_eq!(core.preferences.live().volume, 0.4);
-    assert_eq!(core.preferences.live().repeat, RepeatMode::All);
-    assert!(core.state.system.last_error.is_none());
-    assert!(core.transport.retired.is_some());
-    assert!(core.command(Command::PlayQueue { queue_id: 2 }).is_err());
-    assert_eq!(core.state.queue.current_id, Some(1));
-    assert!(core.transport.session.is_none());
+    core.command(Command::PlayQueue { queue_id: 2 }).unwrap();
+    assert_eq!(core.state.queue.current_id, Some(2));
     assert!(
-        core.command(Command::RemoveTracks { track_ids: vec![1] })
-            .is_err()
+        core.state
+            .system
+            .last_error
+            .as_deref()
+            .unwrap()
+            .contains("activity unavailable")
     );
-    assert!(core.store.track(1).unwrap().is_some());
-    core.command(Command::Scan {
-        paths: vec![directory.path().join("1.wav")],
-        force: true,
-    })
-    .unwrap();
-    drain_scan(&mut core, Core::scan_event);
-    let failed_scan = core.scan_results.back().unwrap();
-    assert_eq!(failed_scan.progress.phase, ScanPhase::Failed);
-    assert!(!failed_scan.library_committed);
-    assert!(core.transport.retired.is_some());
+    core.set_play_count(1, 7).unwrap();
+    core.replace_history(core.store.history(MAX_QUERY_ROWS).unwrap())
+        .unwrap();
+    let entry = &core.state.library.history[0];
+    assert_eq!((entry.track_id, entry.play_count), (1, 7));
     connection
         .execute_batch("DROP TRIGGER reject_activity")
         .unwrap();
-    core.command(Command::PlayQueue { queue_id: 2 }).unwrap();
-    assert!(core.transport.retired.is_none());
-    assert_eq!(play_count(&core, 1), 1);
+    core.flush_deferred_playback().unwrap();
+    assert!(core.state.system.last_error.is_none());
+    assert_eq!(play_count(&core, 1), 7);
     assert!(core.store.track(1).unwrap().unwrap().last_played.is_some());
 }
 
 #[test]
-fn failed_active_deferred_writes_recover_on_progress_without_replaying_commits() {
+fn failed_deferred_writes_recover_without_replaying_commits() {
     for failure in ["activity", "count"] {
         let (directory, mut core, lock) = saving_with_write_lock();
         let _audio = recording_audio(&mut core);
@@ -367,7 +375,7 @@ fn failed_active_deferred_writes_recover_on_progress_without_replaying_commits()
             "count" => "CREATE TRIGGER reject_deferred_write BEFORE UPDATE OF play_count ON tracks BEGIN SELECT RAISE(ABORT,'count unavailable'); END;",
             _ => unreachable!(),
         }).unwrap();
-        assert!(core.flush_deferred_playback().is_err());
+        assert_eq!(core.flush_deferred_playback().is_err(), failure == "count");
         assert!(!core.transport.write_deferred);
         assert!(core.transport.retired.is_none());
         assert_eq!(core.state.playback.status, PlaybackStatus::Playing);
@@ -381,6 +389,10 @@ fn failed_active_deferred_writes_recover_on_progress_without_replaying_commits()
             .execute_batch("DROP TRIGGER reject_deferred_write;")
             .unwrap();
         progress(&mut core, 4.0, 4.0);
+        if failure == "activity" {
+            assert!(core.store.track(1).unwrap().unwrap().last_played.is_none());
+        }
+        core.flush_deferred_playback().unwrap();
         assert_eq!(play_count(&core, 1), 1);
         assert_eq!(core.store.track(1).unwrap().unwrap().last_played, Some(17));
         assert!(core.transport.session.as_ref().unwrap().counted);
@@ -413,6 +425,8 @@ fn deferred_eof_history_failure_releases_source_and_preserves_navigation() {
     write_pcm(&directory.path().join("2.wav"));
     core.transport.session.as_mut().unwrap().paused_at = Some(17);
     started(&mut core, Some(10.0)).unwrap();
+    assert_eq!(core.state.library.history[0].played_at, 17);
+    assert!(core.store.track(1).unwrap().unwrap().last_played.is_none());
     progress(&mut core, 3.0, 3.0);
     core.audio_event(AudioEvent::Ended {
         generation: core.transport.generation,
@@ -427,14 +441,14 @@ fn deferred_eof_history_failure_releases_source_and_preserves_navigation() {
     );
     lock.execute_batch("ROLLBACK").unwrap();
     drain_scan(&mut core, Core::scan_event);
-    let history = Arc::clone(&core.state.library.history);
     let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
     connection.execute_batch("CREATE TRIGGER reject_deferred_projection AFTER UPDATE OF last_played ON tracks WHEN NEW.id=1 BEGIN UPDATE tracks SET last_played='unreadable' WHERE id=4; END;").unwrap();
     core.flush_deferred_playback().unwrap();
     assert!(core.transport.retired.is_none());
     assert!(core.transport.history_pending);
     assert!(core.state.system.last_error.is_some());
-    assert!(Arc::ptr_eq(&history, &core.state.library.history));
+    assert_eq!(core.state.library.history[0].played_at, 17);
+    assert_eq!(core.state.library.history[0].play_count, 1);
     assert_eq!(core.transport.pending_navigation, None);
     assert_eq!(core.state.queue.current_id, Some(2));
     assert_eq!(core.state.playback.status, PlaybackStatus::Playing);

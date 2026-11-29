@@ -518,7 +518,7 @@ impl Core {
         self.state.library.playlist_total = self.store.playlist_count()?;
         self.projections.playlist_total = false;
         self.recover_playlist_tokens()?;
-        self.replace_history(self.store.history(MAX_QUERY_ROWS)?);
+        self.replace_history(self.store.history(MAX_QUERY_ROWS)?)?;
         self.refresh_queue_tracks()?;
         self.publish();
         Ok(())

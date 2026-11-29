@@ -1544,6 +1544,16 @@ impl Store {
             duplicate_groups,
         })
     }
+    pub(crate) fn absent_track_ids(&self, ids: &[i64]) -> Result<Vec<i64>> {
+        let mut query = self.conn.prepare_cached(
+            "SELECT value FROM json_each(?1) AS candidate
+             WHERE NOT EXISTS (SELECT 1 FROM tracks WHERE tracks.id=candidate.value)",
+        )?;
+        Ok(query
+            .query_map([serde_json::to_string(ids)?], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     pub(crate) fn remove_history(&self, ids: &[i64]) -> Result<bool> {
         if ids.is_empty() {
             return Ok(false);
@@ -1567,20 +1577,22 @@ impl Store {
         Ok(changed)
     }
 
-    pub fn mark_played(&self, track: i64, at: i64) -> Result<super::TrackStats> {
+    pub fn mark_played(&self, track: i64, at: i64) -> Result<Option<super::TrackStats>> {
         let tx = self.conn.unchecked_transaction()?;
-        let (mut stats, changed) = match tx.query_row(
+        let (stats, changed) = match tx.query_row(
             "UPDATE tracks SET last_played=?1 WHERE id=?2 AND last_played IS NOT ?1 RETURNING play_count,last_played",
             params![at, track], super::TrackStats::from_row,
         ).optional()? {
-            Some(stats) => (stats, true),
+            Some(stats) => (Some(stats), true),
             None => (tx.query_row("SELECT play_count,last_played FROM tracks WHERE id=?1", [track], super::TrackStats::from_row)
-                .optional()?.with_context(|| format!("track {track} does not exist"))?, false),
+                .optional()?, false),
         };
-        stats.changed = changed;
         tx.commit()?;
-        self.cache_track_stats(track, stats);
-        Ok(stats)
+        Ok(stats.map(|mut stats| {
+            stats.changed = changed;
+            self.cache_track_stats(track, stats);
+            stats
+        }))
     }
     pub fn set_play_count(&self, track: i64, play_count: u64) -> Result<super::TrackStats> {
         let play_count =
@@ -2379,11 +2391,11 @@ mod request_tests {
              (3,'/plain/three.wav','',NULL);",
         )?;
         store.enqueue_tracks(&[3])?;
-        let first = store.mark_played(1, 42)?;
+        let first = store.mark_played(1, 42)?.unwrap();
         assert!(first.changed && !first.queue);
-        let noop = store.mark_played(1, 42)?;
+        let noop = store.mark_played(1, 42)?.unwrap();
         assert!(!noop.changed && !noop.queue);
-        let member = store.mark_played(2, 42)?;
+        let member = store.mark_played(2, 42)?.unwrap();
         assert!(member.changed && !member.queue);
         let album_count = store.increment_play_count(2)?;
         assert!(album_count.changed && !album_count.queue);

@@ -1113,7 +1113,7 @@ mod tests {
         );
         assert!(store.set_favorite(&[1], true)?.queue);
         assert!(store.increment_play_count(1)?.queue);
-        assert!(!store.mark_played(1, 123)?.queue);
+        assert!(!store.mark_played(1, 123)?.unwrap().queue);
         assert!(
             !store
                 .edit_track(1, Some("Title"), None, None, None, None)?
