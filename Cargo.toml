@@ -3,7 +3,7 @@ members = ["crates/rivu-ui", "crates/rivu-format", "crates/rivu-utils", "crates/
 resolver = "3"
 
 [workspace.package]
-version = "0.2.28"
+version = "0.2.40"
 
 [workspace.dependencies]
 gpui = { git = "https://github.com/zed-industries/zed", rev = "df48a139ce9c292738b523252c12f044697e673f", default-features = false }
@@ -104,7 +104,7 @@ symphonia-format-riff = { path = "vendor/symphonia-format-riff" }
 
 # Pinned GPUI extensions maintained together in the independent renderer repository.
 [patch."https://github.com/zed-industries/zed"]
-gpui = { git = "https://github.com/rtgiskard/gpui-wgpu", rev = "cfd4fc47a1c4eadfdffc4820333d9dc85da12cc2" }
-gpui_wgpu = { git = "https://github.com/rtgiskard/gpui-wgpu", rev = "cfd4fc47a1c4eadfdffc4820333d9dc85da12cc2" }
-gpui_linux = { git = "https://github.com/rtgiskard/gpui-wgpu", rev = "cfd4fc47a1c4eadfdffc4820333d9dc85da12cc2" }
-gpui_platform = { git = "https://github.com/rtgiskard/gpui-wgpu", rev = "cfd4fc47a1c4eadfdffc4820333d9dc85da12cc2" }
+gpui = { git = "https://github.com/rtgiskard/gpui-wgpu", rev = "2efc47788fda6eeb9148ed082a3589372f1c4c0c" }
+gpui_wgpu = { git = "https://github.com/rtgiskard/gpui-wgpu", rev = "2efc47788fda6eeb9148ed082a3589372f1c4c0c" }
+gpui_linux = { git = "https://github.com/rtgiskard/gpui-wgpu", rev = "2efc47788fda6eeb9148ed082a3589372f1c4c0c" }
+gpui_platform = { git = "https://github.com/rtgiskard/gpui-wgpu", rev = "2efc47788fda6eeb9148ed082a3589372f1c4c0c" }
