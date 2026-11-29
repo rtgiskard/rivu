@@ -201,7 +201,7 @@ fn filtered_queue_actions_use_occurrences_and_refresh_uses_filtered_offsets() {
     assert_eq!(tui.ui.queue.total, 2);
     let lookup = tui.ui.query_request(&next).unwrap();
     assert!(
-        matches!(lookup.demand.query(), Query::QueueEntryLocations { query: Some(query), queue_ids } if query == "duplicate" && queue_ids == vec![202])
+        matches!(lookup.demand.query(), Query::QueueEntryLocations { query: Some(query), queue_ids } if query == "duplicate" && queue_ids.as_slice() == [202])
     );
     duplicate.position = 16;
     duplicate.offset = 0;
@@ -236,7 +236,7 @@ fn filtered_queue_actions_use_occurrences_and_refresh_uses_filtered_offsets() {
     let clear = tui.ui.query_request(&next).unwrap();
     assert!(matches!(
         clear.demand.query(),
-        Query::QueueEntryLocations { query: None, queue_ids } if queue_ids == vec![202]
+        Query::QueueEntryLocations { query: None, queue_ids } if queue_ids.as_slice() == [202]
     ));
 }
 
@@ -263,7 +263,7 @@ fn playlist_query_and_occurrence_lookup_keep_playlist_scope_and_filtered_offset(
     tui.apply_snapshot(next.clone());
     let lookup = tui.ui.query_request(&next).unwrap();
     assert!(
-        matches!(lookup.demand.query(), Query::PlaylistEntryLocations { playlist_id: 1, query: Some(query), entry_ids } if query == "song" && entry_ids == vec![1])
+        matches!(lookup.demand.query(), Query::PlaylistEntryLocations { playlist_id: 1, query: Some(query), entry_ids } if query == "song" && entry_ids.as_slice() == [1])
     );
     assert!(tui.ui.apply_query(
         &next,
@@ -610,7 +610,7 @@ fn playlist_metadata_filter_changes_relocate_the_selected_occurrence_before_refi
         let stale = tui.ui.query_request(&next).unwrap();
         assert_eq!(
             stale.demand.query(),
-            Query::PlaylistEntryLocations {
+            &Query::PlaylistEntryLocations {
                 playlist_id: 1,
                 query: Some("song".into()),
                 entry_ids: vec![1],
@@ -792,7 +792,7 @@ fn queue_search_changes_and_tab_clear_preserve_duplicate_occurrence() {
     replace_query(&mut ui, &state, "second");
     let lookup = ui.query_request(&state).unwrap();
     assert!(
-        matches!(lookup.demand.query(), Query::QueueEntryLocations { queue_ids, query: Some(query) } if query == "second" && queue_ids == vec![1001])
+        matches!(lookup.demand.query(), Query::QueueEntryLocations { queue_ids, query: Some(query) } if query == "second" && queue_ids.as_slice() == [1001])
     );
     let mut selected = queue_row(17, 1001);
     selected.offset = 5;
@@ -825,7 +825,7 @@ fn queue_search_changes_and_tab_clear_preserve_duplicate_occurrence() {
     key(&mut ui, &state, KeyCode::BackTab);
     let clear = ui.query_request(&state).unwrap();
     assert!(
-        matches!(clear.demand.query(), Query::QueueEntryLocations { queue_ids, query: None } if queue_ids == vec![1001])
+        matches!(clear.demand.query(), Query::QueueEntryLocations { queue_ids, query: None } if queue_ids.as_slice() == [1001])
     );
     assert!(!ui.apply_query(
         &state,
@@ -856,7 +856,7 @@ fn playlist_search_changes_and_tab_clear_preserve_duplicate_entry() {
     replace_query(&mut ui, &state, "second");
     let lookup = ui.query_request(&state).unwrap();
     assert!(
-        matches!(lookup.demand.query(), Query::PlaylistEntryLocations { entry_ids, .. } if entry_ids == vec![1])
+        matches!(lookup.demand.query(), Query::PlaylistEntryLocations { entry_ids, .. } if entry_ids.as_slice() == [1])
     );
     let location = PlaylistEntryLocationBatch {
         playlist_id: 1,
@@ -896,7 +896,7 @@ fn playlist_search_changes_and_tab_clear_preserve_duplicate_entry() {
     key(&mut ui, &state, KeyCode::BackTab);
     let clear = ui.query_request(&state).unwrap();
     assert!(
-        matches!(clear.demand.query(), Query::PlaylistEntryLocations { entry_ids, query: None, .. } if entry_ids == vec![1])
+        matches!(clear.demand.query(), Query::PlaylistEntryLocations { entry_ids, query: None, .. } if entry_ids.as_slice() == [1])
     );
 }
 

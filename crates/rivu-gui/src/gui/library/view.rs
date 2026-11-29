@@ -697,7 +697,7 @@ impl Library {
                     IconButtonStyle::Surface,
                     IconButtonDensity::Regular,
                     cx,
-                    |this, window, cx| this.locate_playing_library(window, cx),
+                    |this, _, cx| this.begin_library_locate(cx),
                 ),
             )
             .child(
@@ -819,9 +819,7 @@ impl Library {
                                 ("library-clear-filters-locate", panel_id),
                                 self.tr("gl-locate-clear-filters"),
                                 cx,
-                                |this, window, cx| {
-                                    this.clear_filters_and_locate_library(window, cx)
-                                },
+                                |this, _, cx| this.clear_filters_and_locate_library(cx),
                             ))
                         }),
                 );

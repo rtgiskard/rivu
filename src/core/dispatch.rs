@@ -775,15 +775,10 @@ impl Core {
                 result: Err(QueryError::Cancelled),
             };
         }
-        self.read_query(query)
+        self.query_response(query)
     }
 
-    #[cfg(test)]
     pub(in crate::core) fn query_response(&self, query: &Query) -> QueryResponse {
-        self.read_query(query)
-    }
-
-    fn read_query(&self, query: &Query) -> QueryResponse {
         query_worker::read_snapshot(
             &self.store,
             &self.state,

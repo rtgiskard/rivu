@@ -929,10 +929,9 @@ mod tests {
     #[cfg(feature = "test-support")]
     #[test]
     fn queue_listing_rejects_a_content_edit_before_the_first_batch() {
-        use rivu::test_support::{
-            catalog::seed_playlist_targets, frontend::FrontendFixture, ipc::socket_test_directory,
-        };
+        use rivu::test_support::{catalog::seed_playlist_targets, frontend::FrontendFixture};
         use rivu_protocol::model::{Command, Query};
+        use rivu_utils::test_support::socket_test_directory;
 
         let directory = socket_test_directory();
         let path = directory.path();

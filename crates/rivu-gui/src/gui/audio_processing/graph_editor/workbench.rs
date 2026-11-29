@@ -153,7 +153,7 @@ impl AudioProcessing {
         .into_any_element()
     }
 
-    pub(super) fn graph_workspace(
+    pub(in crate::gui::audio_processing) fn graph_workspace(
         &mut self,
         panel: u64,
         window: &mut Window,

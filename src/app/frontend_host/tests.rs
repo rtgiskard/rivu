@@ -1,7 +1,4 @@
-use crate::test_support::{
-    frontend::{FrontendFixture, save_config},
-    ipc::socket_test_directory,
-};
+use crate::test_support::frontend::{FrontendFixture, save_config};
 use futures_lite::{
     future,
     io::{AsyncReadExt, AsyncWriteExt},
@@ -11,6 +8,7 @@ use rivu_protocol::{
     transport::{Elapsed, encode_response_frame_into, read_request_frame, timeout},
     wire::{HelloResponse, PROTOCOL_VERSION, ResponseTag, WireRequest, WireResponse, wire_state},
 };
+use rivu_utils::test_support::socket_test_directory;
 use std::{
     cell::Cell,
     os::unix::net::UnixListener,

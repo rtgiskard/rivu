@@ -612,7 +612,7 @@ fn analysis_control_rejects_a_different_core_instance_with_a_valid_shared_window
     if rivu_utils::test_support::run_in_subprocess(Duration::from_secs(15)) {
         return;
     }
-    let directory = rivu::test_support::ipc::socket_test_directory();
+    let directory = rivu_utils::test_support::socket_test_directory();
     let window = SharedPcmWindow::new().unwrap();
     let path = window.share_path();
     let listener =

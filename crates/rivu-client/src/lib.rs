@@ -354,14 +354,9 @@ impl ClientSession {
         self.exchange_query(read, ResponseWait::Bounded(query_wait_timeout()))
     }
 
-    /// Wait for physical query completion without a transport response deadline.
-    /// Logical UI timeouts must retain this call until reply or disconnect.
-    pub fn query_retained(&mut self, query: Query) -> Result<QueryResponse> {
-        self.query_retained_until(query, std::future::pending())
-    }
-
-    /// Cancel this read when its owner retires, then wait for the physical reply.
-    /// Session shutdown still disconnects immediately and never replays a request.
+    /// Wait for the reply without a transport response deadline. If the owner
+    /// retires after submission, send cancellation and keep draining the reply.
+    /// Session shutdown disconnects immediately and never replays a request.
     pub fn query_retained_until(
         &mut self,
         query: Query,
@@ -586,6 +581,7 @@ mod tests {
         wire::CommandReceipt,
         wire::{HelloResponse, wire_state},
     };
+    use rivu_utils::test_support::socket_test_directory;
     use std::sync::{Condvar, Mutex};
 
     mod session;
@@ -645,12 +641,6 @@ mod tests {
             })
             .await
         }
-    }
-
-    fn socket_test_directory() -> rivu_utils::test_support::SocketTestDirectory {
-        let cache =
-            std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).join(".cache");
-        rivu_utils::test_support::SocketTestDirectory::new_in(&cache)
     }
 
     fn isolate_socket_test() -> bool {

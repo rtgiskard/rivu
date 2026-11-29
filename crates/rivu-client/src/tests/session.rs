@@ -1,6 +1,7 @@
 use super::*;
 use rivu_protocol::test_support::{read_test_query, reply_test_query};
 use rivu_protocol::wire::PROTOCOL_VERSION;
+use std::future::pending;
 
 fn playlist_test_response(total: usize) -> QueryResponse {
     QueryResponse {
@@ -406,11 +407,13 @@ fn retained_query_uses_physical_request_and_returns_actual_reply() {
             }),
         );
     });
-    let mut session = client_session(directory.path());
-    assert!(
-        matches!(session.query_retained(Query::LibraryStats).unwrap().result,
-        Err(rivu_protocol::response::QueryError::Message(message)) if message == "actual owner result")
-    );
+    let response = client_session(directory.path())
+        .query_retained_until(Query::LibraryStats, pending())
+        .unwrap();
+    assert!(matches!(
+        response.result,
+        Err(rivu_protocol::response::QueryError::Message(message)) if message == "actual owner result"
+    ));
     server.join().unwrap();
 }
 
@@ -427,7 +430,8 @@ fn cancelling_retained_query_disconnects_its_physical_session() {
         UnixListener::bind_addr(&rivu_protocol::wire::address(directory.path()).unwrap()).unwrap();
     let mut session = client_session(directory.path());
     let stop = session.cancellation();
-    let client = std::thread::spawn(move || session.query_retained(Query::LibraryStats));
+    let client =
+        std::thread::spawn(move || session.query_retained_until(Query::LibraryStats, pending()));
     let mut stream = listener.accept().unwrap().0;
     complete_test_handshake(&mut stream);
     assert!(matches!(

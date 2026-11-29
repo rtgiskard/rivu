@@ -186,10 +186,6 @@ impl SpeedStage {
         self.next = speed;
     }
 
-    fn active(&self) -> bool {
-        self.speed != PlaybackSpeed::NORMAL
-    }
-
     /// Begin a new segment at the requested speed. A stretcher created by an
     /// earlier segment is reset and reused. On failure the current segment,
     /// including its speed, is left unchanged.
@@ -213,7 +209,7 @@ impl SpeedStage {
         self.useful = 0;
         self.finished = false;
         self.skip = 0;
-        if let Some(stretch) = self.stretch.as_ref().filter(|_| self.active()) {
+        if let Some(stretch) = self.stretch.as_ref().filter(|_| self.stretching()) {
             unsafe { rivu_stretch_reset(stretch.raw.as_ptr()) };
             self.skip = stretch.output_latency + self.span(0, stretch.input_latency as u64);
         }
@@ -228,7 +224,7 @@ impl SpeedStage {
     /// Whether this segment stretches. Its admitted audio is then captured as
     /// heard through the `tap` of `push` and `finish`, not as source PCM.
     pub(super) fn stretching(&self) -> bool {
-        self.active()
+        self.speed != PlaybackSpeed::NORMAL
     }
 
     /// Return source frames consumed; debit `output_left` by output frames admitted.
@@ -240,7 +236,7 @@ impl SpeedStage {
         output_left: &mut usize,
         observe: &mut impl FnMut(SpeedEvent<'_>),
     ) -> usize {
-        if !self.active() {
+        if !self.stretching() {
             let frames = (input.len() / self.channels).min(*output_left);
             let admitted = output.push(&input[..frames * self.channels]);
             *output_left -= admitted;
@@ -275,7 +271,7 @@ impl SpeedStage {
         output_left: &mut usize,
         observe: &mut impl FnMut(SpeedEvent<'_>),
     ) -> bool {
-        if !self.active() {
+        if !self.stretching() {
             return true;
         }
         if !self.finished {
@@ -302,7 +298,7 @@ impl SpeedStage {
 
     /// No stretched audio remains to be admitted.
     pub(super) fn idle(&self) -> bool {
-        !self.active() || (self.finished && self.pending.is_empty())
+        !self.stretching() || (self.finished && self.pending.is_empty())
     }
 
     /// Output frames that play `frames` source frames after `start`.

@@ -1034,7 +1034,7 @@ impl Core {
         self.processing_source(&result.track, result.stamp)?;
         if let Some((_, destination)) = &result.pending_export {
             ensure!(
-                self.processing.export_destination(destination)? == *destination,
+                rivu_processing::export_destination(destination)? == *destination,
                 "Export destination parent changed after admission"
             );
         }

@@ -9,12 +9,6 @@ pub(super) const MONO: &[audio::Channel] = &[audio::Channel::FrontCenter];
 pub(super) const STEREO: &[audio::Channel] =
     &[audio::Channel::FrontLeft, audio::Channel::FrontRight];
 
-// Call once at test entry, outside any loop: bound setup/probe as well as I/O
-// and reaping. A watchdog in the Python worker cannot cover all of these.
-pub(super) fn in_test_parent() -> bool {
-    rivu_utils::test_support::run_in_subprocess(std::time::Duration::from_secs(30))
-}
-
 #[derive(Clone, Copy)]
 pub(super) enum Worker {
     Wet(&'static str),

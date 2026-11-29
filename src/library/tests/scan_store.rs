@@ -540,7 +540,7 @@ fn replaygain_rescan_reloads_file_tags_after_database_edits_with_current_queue()
             assert!(rescanned.errors.is_empty(), "{:?}", rescanned.errors);
             store.apply_scan(&rescanned)?;
             assert_eq!(store.track(id)?.unwrap().replaygain_track_gain, file_gain);
-            assert_eq!(store.queue_state()?.current_id, Some(entry));
+            assert_eq!(store.queue_projection()?.current_id, Some(entry));
         }
     }
     Ok(())

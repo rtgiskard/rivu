@@ -237,16 +237,8 @@ pub(super) fn node_label(kind: &GraphNodeKind) -> &'static str {
     }
 }
 
-fn input_count(kind: &GraphNodeKind) -> usize {
-    kind.inputs()
-}
-
-fn output_count(kind: &GraphNodeKind) -> usize {
-    kind.outputs()
-}
-
 fn node_height(kind: &GraphNodeKind) -> f32 {
-    HEADER + PORT_ROW * input_count(kind).max(output_count(kind)) as f32 + 12.
+    HEADER + PORT_ROW * kind.inputs().max(kind.outputs()) as f32 + 12.
 }
 
 impl AudioProcessing {
@@ -399,7 +391,7 @@ impl AudioProcessing {
             .nodes
             .iter()
             .find(|node| Some(node.id) == self.graph_editor.selected)
-            && usize::from(self.graph_editor.target_port) >= output_count(&node.kind)
+            && usize::from(self.graph_editor.target_port) >= node.kind.outputs()
         {
             self.graph_editor.target_port = 0;
         }
@@ -408,7 +400,7 @@ impl AudioProcessing {
                 .nodes
                 .iter()
                 .find(|node| node.id == port.node)
-                .is_none_or(|node| usize::from(port.port) >= output_count(&node.kind))
+                .is_none_or(|node| usize::from(port.port) >= node.kind.outputs())
         }) {
             self.graph_editor.connecting = None;
         }
@@ -1116,9 +1108,9 @@ impl AudioProcessing {
                 );
             for output in [false, true] {
                 let count = if output {
-                    output_count(&node.kind)
+                    node.kind.outputs()
                 } else {
-                    input_count(&node.kind)
+                    node.kind.inputs()
                 };
                 for port in 0..count {
                     let endpoint = GraphPort {
@@ -1411,15 +1403,6 @@ impl AudioProcessing {
             },
             cx,
         );
-    }
-
-    pub(super) fn routing_graph_view(
-        &mut self,
-        panel: u64,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        self.graph_workspace(panel, window, cx)
     }
 }
 

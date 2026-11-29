@@ -1515,11 +1515,11 @@ mod tests {
         if rivu_utils::test_support::run_in_subprocess(Duration::from_secs(20)) {
             return;
         }
-        use rivu::test_support::ipc::socket_test_directory;
         use rivu_protocol::{
             test_support::{read_test_request, write_test_response},
             wire::{HelloResponse, WireRequest, WireResponse, wire_state},
         };
+        use rivu_utils::test_support::socket_test_directory;
         use std::os::unix::net::UnixListener;
 
         let (_directory, runtime) = fixture();
@@ -1863,12 +1863,12 @@ mod tests {
             return;
         }
         use futures::FutureExt;
-        use rivu::test_support::ipc::socket_test_directory;
         use rivu_protocol::{
             response::ViewResponse,
             test_support::{complete_test_handshake, read_test_request, reply_test_query},
             wire::{WireQuery, WireRequest},
         };
+        use rivu_utils::test_support::socket_test_directory;
         use std::os::unix::net::UnixListener;
 
         let (_fixture_directory, runtime) = fixture();

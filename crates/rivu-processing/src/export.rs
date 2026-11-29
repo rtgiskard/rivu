@@ -10,7 +10,8 @@ use std::{
     sync::atomic::AtomicBool,
 };
 
-pub(super) fn export_destination(destination: &Path) -> Result<PathBuf> {
+/// Validate an absolute, unused export path and resolve its parent directory.
+pub fn export_destination(destination: &Path) -> Result<PathBuf> {
     ensure!(
         destination.is_absolute(),
         "Export destination must be an absolute path"
@@ -33,16 +34,6 @@ pub(super) fn export_destination(destination: &Path) -> Result<PathBuf> {
             .file_name()
             .context("Export destination has no file name")?,
     ))
-}
-
-#[cfg(test)]
-pub(super) fn prepare_export(
-    source: &audio::PcmAudio,
-    destination: &Path,
-    cancel: &AtomicBool,
-    progress: impl FnMut(u64, u64),
-) -> Result<(tempfile::NamedTempFile, PathBuf)> {
-    prepare_encoded_export(source, destination, None, cancel, progress)
 }
 
 pub(super) fn prepare_encoded_export(
@@ -200,17 +191,6 @@ impl ExportWriter<'_> {
         check_cancel(self.cancel)?;
         self.sink.finish()
     }
-}
-
-#[cfg(test)]
-pub(super) fn prepare_streaming_export(
-    sample_rate: u32,
-    layout: &[audio::Channel],
-    destination: &Path,
-    cancel: &AtomicBool,
-    produce: impl FnOnce(&mut ExportWriter<'_>) -> Result<()>,
-) -> Result<(tempfile::NamedTempFile, PathBuf)> {
-    prepare_streaming_encoded_export(sample_rate, layout, destination, None, cancel, produce)
 }
 
 pub(super) fn prepare_streaming_encoded_export(
@@ -446,10 +426,11 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let destination = directory.path().join("stream.wav");
         let cancel = AtomicBool::new(false);
-        let (temporary, canonical) = prepare_streaming_export(
+        let (temporary, canonical) = prepare_streaming_encoded_export(
             48_000,
             &[TopRearRight, FrontRight, FrontLeft],
             &destination,
+            None,
             &cancel,
             |writer| {
                 writer.write_frames(&[])?;
@@ -487,37 +468,63 @@ mod tests {
         let layout = [FrontLeft, FrontRight];
         for samples in [&[0.0][..], &[0.0, f32::NAN], &[f32::INFINITY, 0.0]] {
             assert!(
-                prepare_streaming_export(48_000, &layout, &destination, &cancel, |writer| {
-                    writer.write_frames(samples)
-                })
+                prepare_streaming_encoded_export(
+                    48_000,
+                    &layout,
+                    &destination,
+                    None,
+                    &cancel,
+                    |writer| { writer.write_frames(samples) },
+                )
                 .is_err()
             );
             assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
         }
         // A producer cannot accidentally hide a failed write and publish its prefix.
         assert!(
-            prepare_streaming_export(48_000, &layout, &destination, &cancel, |writer| {
-                writer.write_frames(&[0.0, 0.0])?;
-                assert!(writer.write_frames(&[f32::NAN, 0.0]).is_err());
-                Ok(())
-            })
+            prepare_streaming_encoded_export(
+                48_000,
+                &layout,
+                &destination,
+                None,
+                &cancel,
+                |writer| {
+                    writer.write_frames(&[0.0, 0.0])?;
+                    assert!(writer.write_frames(&[f32::NAN, 0.0]).is_err());
+                    Ok(())
+                },
+            )
             .is_err()
         );
         assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
         assert!(
-            prepare_streaming_export(48_000, &layout, &destination, &cancel, |writer| {
-                writer.write_frames(&[0.0, 0.0])?;
-                bail!("deterministic producer failure")
-            })
+            prepare_streaming_encoded_export(
+                48_000,
+                &layout,
+                &destination,
+                None,
+                &cancel,
+                |writer| {
+                    writer.write_frames(&[0.0, 0.0])?;
+                    bail!("deterministic producer failure")
+                },
+            )
             .is_err()
         );
         assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
         assert!(
-            prepare_streaming_export(48_000, &layout, &destination, &cancel, |writer| {
-                writer.write_frames(&[0.0, 0.0])?;
-                cancel.store(true, Ordering::Release);
-                Ok(())
-            })
+            prepare_streaming_encoded_export(
+                48_000,
+                &layout,
+                &destination,
+                None,
+                &cancel,
+                |writer| {
+                    writer.write_frames(&[0.0, 0.0])?;
+                    cancel.store(true, Ordering::Release);
+                    Ok(())
+                },
+            )
             .is_err()
         );
         assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
@@ -536,12 +543,11 @@ mod tests {
             (48_000, &[FrontLeft, FrontLeft]),
             (u32::MAX, &[FrontLeft, FrontRight]),
         ] {
-            assert!(
-                prepare_streaming_export(rate, layout, &destination, &cancel, |_| {
+            let result =
+                prepare_streaming_encoded_export(rate, layout, &destination, None, &cancel, |_| {
                     panic!("invalid stream reached producer")
-                })
-                .is_err()
-            );
+                });
+            assert!(result.is_err());
             assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
         }
     }

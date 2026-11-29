@@ -112,11 +112,6 @@ fn queue_identity(row: &rusqlite::Row<'_>, rank: Option<usize>) -> rusqlite::Res
 }
 
 impl Store {
-    #[cfg(test)]
-    pub fn queue_state(&self) -> Result<QueueState> {
-        self.queue_projection()
-    }
-
     /// Committed queue facts; Core owns and attaches the revision tokens.
     pub(crate) fn queue_projection(&self) -> Result<QueueState> {
         Ok(self.conn.prepare_cached("SELECT current_queue_entry_id,(SELECT position FROM playlist_entries WHERE playlist_id=0 AND id=current_queue_entry_id),(SELECT COALESCE(MAX(position)+1,0) FROM playlist_entries WHERE playlist_id=0) FROM rivu_meta WHERE singleton=1")?.query_row([], |row| Ok(QueueState {
@@ -865,7 +860,7 @@ mod tests {
                     .enumerate()
                     .all(|(position, row)| row.position == position)
             );
-            let after = store.queue_state()?;
+            let after = store.queue_projection()?;
             assert_eq!(after.current_id, Some(original[2]));
             assert_eq!(
                 after.current_position,
@@ -880,7 +875,7 @@ mod tests {
         let store = fixture()?;
         store.enqueue_tracks(&[4])?;
         store.insert_queue_sources(&["/music".into(), "/music".into()], &[3, 1, 3], None, 0)?;
-        let state = store.queue_state()?;
+        let state = store.queue_projection()?;
         let order = store.queue_ids()?;
         assert_eq!(
             store
@@ -906,7 +901,7 @@ mod tests {
             store.insert_queue_sources(&["/absent".into()], &[], None, 0)?,
             0
         );
-        assert_eq!(store.queue_state()?, state);
+        assert_eq!(store.queue_projection()?, state);
         assert_eq!(store.queue_ids()?, order);
         Ok(())
     }
@@ -917,7 +912,7 @@ mod tests {
         store.enqueue_tracks(&[1, 2, 2])?;
         let order = store.queue_ids()?;
         store.set_queue_current(Some(order[2]))?;
-        let before = store.queue_state()?;
+        let before = store.queue_projection()?;
         store.conn.execute_batch("CREATE TEMP TRIGGER reject_insertion BEFORE INSERT ON playlist_entries WHEN new.playlist_id=0 AND new.track_id=3 BEGIN SELECT RAISE(ABORT,'reject entry'); END;")?;
         assert!(store.insert_queue_tracks(&[3, 3], 1).is_err());
         assert!(
@@ -926,7 +921,7 @@ mod tests {
                 .is_err()
         );
         assert_eq!(store.queue_ids()?, order);
-        assert_eq!(store.queue_state()?, before);
+        assert_eq!(store.queue_projection()?, before);
         store.conn.execute_batch("DROP TRIGGER reject_insertion;")?;
         assert_eq!(store.insert_queue_tracks(&[3], 1)?, 1);
         Ok(())
@@ -935,7 +930,7 @@ mod tests {
     #[test]
     fn structural_changes_return_effects_but_noops_do_not() -> Result<()> {
         let store = fixture()?;
-        let before = store.queue_state()?;
+        let before = store.queue_projection()?;
         assert!(!store.enqueue_tracks(&[])?);
         assert!(!store.enqueue_sources(&[], &[], None)?);
         assert!(!store.enqueue_sources(&["/absent".into()], &[], None)?);
@@ -944,18 +939,18 @@ mod tests {
         assert!(!store.remove_queue_entries(&[])?);
         assert!(!store.clear_queue()?);
         assert!(!store.deduplicate_queue()?);
-        assert_eq!(store.queue_state()?, before);
+        assert_eq!(store.queue_projection()?, before);
 
         assert!(store.enqueue_tracks(&[1, 2, 3])?);
         let ids = store.queue_ids()?;
         store.set_queue_current(Some(ids[1]))?;
-        let before = store.queue_state()?;
+        let before = store.queue_projection()?;
         assert!(!store.move_queue_entries(&[ids[1]], 1)?);
         assert!(!store.reorder_queue(&ids)?);
         assert!(!store.move_queue_entries(&[ids[1], ids[2]], 1)?);
         assert!(!store.remove_queue_entries(&[])?);
         assert!(!store.deduplicate_queue()?);
-        assert_eq!(store.queue_state()?, before);
+        assert_eq!(store.queue_projection()?, before);
 
         assert!(store.move_queue_entries(&[ids[0]], 2)?);
         assert_eq!(store.queue_ids()?, [ids[1], ids[2], ids[0]]);
@@ -966,12 +961,12 @@ mod tests {
         assert!(store.enqueue_tracks(&[2])?);
         assert!(store.deduplicate_queue()?);
         assert_compact(&store)?;
-        assert_eq!(store.queue_state()?.current_id, Some(ids[1]));
+        assert_eq!(store.queue_projection()?.current_id, Some(ids[1]));
         let playlist = store.create_playlist("Replacement")?;
         store.add_playlist(playlist, &[1, 3])?;
         store.replace_queue_from_playlist(playlist)?;
         assert_compact(&store)?;
-        assert_eq!(store.queue_state()?.current_id, None);
+        assert_eq!(store.queue_projection()?.current_id, None);
         assert!(store.clear_queue()?);
         assert!(!store.clear_queue()?);
         Ok(())
@@ -989,7 +984,7 @@ mod tests {
         let saved = store.playlist_entries_page(playlist, None, 0, 10)?;
 
         assert!(store.clear_queue()?);
-        let state = store.queue_state()?;
+        let state = store.queue_projection()?;
         assert_eq!(state.total, 0);
         assert_eq!(state.current_id, None);
         assert_eq!(state.current_position, None);
@@ -1007,7 +1002,7 @@ mod tests {
         store.enqueue_tracks(&vec![1; count])?;
         let ids = store.queue_ids()?;
         store.set_queue_current(Some(ids[0]))?;
-        let before = store.queue_state()?;
+        let before = store.queue_projection()?;
         store.conn.execute_batch(&format!(
             "CREATE TEMP TABLE clear_count(value INTEGER NOT NULL);
              INSERT INTO clear_count VALUES(0);
@@ -1021,12 +1016,12 @@ mod tests {
 
         assert!(store.clear_queue().is_err());
         assert_eq!(store.queue_ids()?, ids);
-        assert_eq!(store.queue_state()?, before);
+        assert_eq!(store.queue_projection()?, before);
         store
             .conn
             .execute_batch("DROP TRIGGER reject_later_clear;")?;
         assert!(store.clear_queue()?);
-        assert_eq!(store.queue_state()?.current_id, None);
+        assert_eq!(store.queue_projection()?.current_id, None);
         Ok(())
     }
 
@@ -1037,7 +1032,7 @@ mod tests {
         let ids = store.queue_ids()?;
         let current = *ids.last().unwrap();
         store.set_queue_current(Some(current))?;
-        let before = store.queue_state()?;
+        let before = store.queue_projection()?;
         store.conn.execute_batch(&format!(
             "CREATE TEMP TRIGGER reject_first_occurrence BEFORE DELETE ON playlist_entries
              WHEN old.id={} BEGIN SELECT RAISE(ABORT,'injected dedup failure'); END;",
@@ -1046,15 +1041,15 @@ mod tests {
 
         assert!(store.deduplicate_queue().is_err());
         assert_eq!(store.queue_ids()?, ids);
-        assert_eq!(store.queue_state()?, before);
+        assert_eq!(store.queue_projection()?, before);
 
         store
             .conn
             .execute_batch("DROP TRIGGER reject_first_occurrence")?;
         assert!(store.deduplicate_queue()?);
         assert_eq!(store.queue_ids()?, [current]);
-        assert_eq!(store.queue_state()?.current_id, Some(current));
-        assert_eq!(store.queue_state()?.current_position, Some(0));
+        assert_eq!(store.queue_projection()?.current_id, Some(current));
+        assert_eq!(store.queue_projection()?.current_position, Some(0));
         Ok(())
     }
 
@@ -1064,7 +1059,7 @@ mod tests {
         store.enqueue_tracks(&vec![1; 2 * CLEAR_BATCH_SIZE + 3])?;
         let ids = store.queue_ids()?;
         store.set_queue_current(Some(ids[CLEAR_BATCH_SIZE + 1]))?;
-        let before = store.queue_state()?;
+        let before = store.queue_projection()?;
         let playlist = store.create_playlist("Replacement")?;
         store.add_playlist(playlist, &[2, 3])?;
         store.conn.execute(
@@ -1082,17 +1077,17 @@ mod tests {
 
         assert!(store.replace_queue_from_playlist(playlist).is_err());
         assert_eq!(store.queue_ids()?, ids);
-        assert_eq!(store.queue_state()?, before);
+        assert_eq!(store.queue_projection()?, before);
         assert!(store.replace_queue_with_album(&album).is_err());
         assert_eq!(store.queue_ids()?, ids);
-        assert_eq!(store.queue_state()?, before);
+        assert_eq!(store.queue_projection()?, before);
 
         store
             .conn
             .execute_batch("DROP TRIGGER reject_replacement_insert;")?;
         store.replace_queue_with_album(&album)?;
-        assert_eq!(store.queue_state()?.total, 2);
-        assert_eq!(store.queue_state()?.current_id, None);
+        assert_eq!(store.queue_projection()?.total, 2);
+        assert_eq!(store.queue_projection()?.current_id, None);
         assert!(
             store
                 .queue_ids()?
@@ -1136,17 +1131,17 @@ mod tests {
         store.enqueue_tracks(&[1, 2, 1, 3, 1, 2])?;
         let ids = store.queue_ids()?;
         store.set_queue_current(Some(ids[3]))?;
-        let before = store.queue_state()?;
+        let before = store.queue_projection()?;
         let removal = store.prepare_track_removal(&[4])?;
         assert!(!store.remove_prepared_tracks(removal)?.queue);
         assert!(!store.remove_missing_tracks()?.queue);
-        assert_eq!(store.queue_state()?, before);
+        assert_eq!(store.queue_projection()?, before);
         let removal = store.prepare_track_removal(&[1])?;
         assert!(store.remove_prepared_tracks(removal)?.queue);
         assert_compact(&store)?;
         assert_eq!(store.queue_ids()?, [ids[1], ids[3], ids[5]]);
-        assert_eq!(store.queue_state()?.current_id, Some(ids[3]));
-        assert_eq!(store.queue_state()?.current_position, Some(1));
+        assert_eq!(store.queue_projection()?.current_id, Some(ids[3]));
+        assert_eq!(store.queue_projection()?.current_position, Some(1));
         assert_eq!(store.queue_location(ids[3])?, Some((3, 1)));
         assert_eq!(store.queue_projection()?.total, 3);
         store
@@ -1155,7 +1150,7 @@ mod tests {
         assert!(store.remove_missing_tracks()?.queue);
         assert_compact(&store)?;
         assert_eq!(store.queue_ids()?, [ids[1], ids[5]]);
-        assert_eq!(store.queue_state()?.current_id, None);
+        assert_eq!(store.queue_projection()?.current_id, None);
         Ok(())
     }
 
@@ -1165,7 +1160,7 @@ mod tests {
         store.enqueue_tracks(&[1, 2, 1, 3])?;
         let ids = store.queue_ids()?;
         store.set_queue_current(Some(ids[2]))?;
-        let before = store.queue_state()?;
+        let before = store.queue_projection()?;
         let rows = store.queue_page(None, 0, 10)?;
         assert!(
             store
@@ -1174,7 +1169,7 @@ mod tests {
         );
         assert!(store.remove_queue_entries(&[ids[0], 999]).is_err());
         assert!(store.enqueue_tracks(&[1, 999]).is_err());
-        assert_eq!(store.queue_state()?, before);
+        assert_eq!(store.queue_projection()?, before);
         assert_eq!(store.queue_page(None, 0, 10)?, rows);
         let playlist = store.create_playlist("Replacement")?;
         store.add_playlist(playlist, &[2, 3])?;
@@ -1197,7 +1192,7 @@ mod tests {
         assert!(store.clear_queue().is_err());
         assert!(store.replace_queue_from_playlist(playlist).is_err());
         assert!(store.remove_tracks(&[1]).is_err());
-        assert_eq!(store.queue_state()?, before);
+        assert_eq!(store.queue_projection()?, before);
         assert_eq!(store.queue_page(None, 0, 10)?, rows);
         assert!(store.track(1)?.is_some());
         store
@@ -1205,7 +1200,7 @@ mod tests {
             .execute("UPDATE tracks SET missing=1 WHERE id=1", [])?;
         let rows = store.queue_page(None, 0, 10)?;
         assert!(store.remove_missing_tracks().is_err());
-        assert_eq!(store.queue_state()?, before);
+        assert_eq!(store.queue_projection()?, before);
         assert_eq!(store.queue_page(None, 0, 10)?, rows);
         assert!(store.track(1)?.is_some());
         Ok(())

@@ -2048,7 +2048,7 @@ mod request_tests {
         store.enqueue_tracks(&[1, 1])?;
         let queue = store.queue_ids()?;
         store.set_queue_current(Some(queue[1]))?;
-        let state = store.queue_state()?;
+        let state = store.queue_projection()?;
         let playlist = store.create_playlist_with_tracks("Retained", &[1, 1])?;
         let before = store.track(1)?.unwrap();
         let tags = rivu_format::tags::TagValues {
@@ -2092,7 +2092,7 @@ mod request_tests {
         assert_eq!(after.cue, before.cue);
         assert_eq!(after.path, before.path);
         assert_eq!(store.queue_ids()?, queue);
-        assert_eq!(store.queue_state()?, state);
+        assert_eq!(store.queue_projection()?, state);
         assert_eq!(store.playlist_track_ids(playlist, 10)?, [1, 1]);
         assert_eq!(store.sync_track_tags(1, &tags)?, TrackEditImpact::default());
         assert!(store.sync_track_tags(999, &tags).is_err());
@@ -2118,7 +2118,7 @@ mod request_tests {
         )?;
         assert!(store.sync_track_tags(1, &tags).is_err());
         assert_eq!(store.track(1)?.unwrap(), cleared_track);
-        assert_eq!(store.queue_state()?, state);
+        assert_eq!(store.queue_projection()?, state);
         Ok(())
     }
 
@@ -2520,7 +2520,7 @@ mod request_tests {
             let tree = store.directory_page(path, None, None, None, 0, 10)?;
             assert_eq!(tree.total, 1);
             assert!(matches!(&tree.rows[..], [DirectoryRow::Track(row)] if row.id == included));
-            let queue_before = store.queue_state()?.total;
+            let queue_before = store.queue_projection()?.total;
             store.enqueue_sources(
                 &[path.to_path_buf(), path.to_path_buf()],
                 &[included, included],

@@ -887,10 +887,7 @@ impl Waveform {
         }
         self.cancel_pending();
         self.revision = None;
-        let mut plot = self.plot.borrow_mut();
-        plot.retain_panels(|_| false);
-        plot.columns = HashMap::new();
-        drop(plot);
+        self.plot.borrow_mut().columns = HashMap::new();
         *self.interaction.borrow_mut() = WaveformInteraction::default();
         let _ = self.set_seek_enabled(false);
     }

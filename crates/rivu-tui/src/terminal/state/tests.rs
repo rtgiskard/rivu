@@ -872,7 +872,7 @@ fn details_pin_search_target_reject_late_reads_and_restore_source() {
         &old,
         Ok(QueryResult {
             revisions: state.query_revisions(None).for_query(
-                &old.demand.query(),
+                old.demand.query(),
                 &state.library.playlist_entry_revisions,
                 &state.library.metadata_revisions
             ),
@@ -917,7 +917,7 @@ fn details_pin_search_target_reject_late_reads_and_restore_source() {
         &current,
         Ok(QueryResult {
             revisions: state.query_revisions(None).for_query(
-                &current.demand.query(),
+                current.demand.query(),
                 &state.library.playlist_entry_revisions,
                 &state.library.metadata_revisions
             ),
@@ -1327,7 +1327,7 @@ fn queue_mutations_relocate_selected_occurrence_and_clamp_deleted_selection() {
     let request = tui.ui.query_request(&state).unwrap();
     assert_eq!(request.demand.kind(), ReadKind::QueueSelection(1008));
     assert!(
-        matches!(request.demand.query(), Query::QueueEntryLocations { queue_ids, query: None } if queue_ids == vec![1008])
+        matches!(request.demand.query(), Query::QueueEntryLocations { queue_ids, query: None } if queue_ids.as_slice() == [1008])
     );
     let relocated = result(
         &request,
@@ -3425,7 +3425,7 @@ fn bitrate_details_reject_late_reads_and_preserve_scroll_during_retry() {
     let old = tui.ui.query_request(&tui.snapshot).unwrap();
     let delayed = QueryResult {
         revisions: tui.snapshot.query_revisions(None).for_query(
-            &old.demand.query(),
+            old.demand.query(),
             &tui.snapshot.library.playlist_entry_revisions,
             &tui.snapshot.library.metadata_revisions,
         ),
@@ -3455,7 +3455,7 @@ fn bitrate_details_reject_late_reads_and_preserve_scroll_during_retry() {
         &current,
         Ok(QueryResult {
             revisions: next.query_revisions(None).for_query(
-                &current.demand.query(),
+                current.demand.query(),
                 &next.library.playlist_entry_revisions,
                 &next.library.metadata_revisions,
             ),
@@ -3548,7 +3548,7 @@ fn external_playlist_rename_refreshes_active_and_cached_titles_without_reloading
         assert_eq!(stale.demand.kind(), ReadKind::PlaylistSummary(1));
         assert_eq!(
             stale.demand.query(),
-            Query::PlaylistSummary { playlist_id: 1 }
+            &Query::PlaylistSummary { playlist_id: 1 }
         );
         next.library.playlist_revision += 1;
         tui.apply_snapshot(next.clone());

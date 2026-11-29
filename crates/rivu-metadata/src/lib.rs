@@ -271,14 +271,6 @@ fn recover_id3_text(tag: &mut lofty::id3::v2::Id3v2Tag, encoding: TagEncoding) -
 /// first accepted result. Empty pictures and pictures exceeding `limit` after
 /// parsing are skipped. Unsupported containers return no artwork.
 pub fn read_artwork<T>(
-    file: File,
-    limit: usize,
-    select: impl FnMut(&[u8]) -> Option<T>,
-) -> Result<Option<T>> {
-    read_regular_artwork(&RegularFile::from_file(file)?, limit, select)
-}
-
-fn read_regular_artwork<T>(
     file: &RegularFile,
     limit: usize,
     mut select: impl FnMut(&[u8]) -> Option<T>,

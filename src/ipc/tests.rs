@@ -1,13 +1,13 @@
 use super::*;
 use crate::app::AppHandle;
 use crate::config::ConfigPersistence;
-use crate::test_support::ipc::socket_test_directory;
 use rivu_client::client_session;
 use rivu_protocol::{AppCommand, transport::*, wire::*};
 use rivu_protocol::{
     model::{Command, Query, TaskTarget},
     response::{QueryResponse, StateSections},
 };
+use rivu_utils::test_support::socket_test_directory;
 
 fn read_response(stream: &mut std::os::unix::net::UnixStream) -> WireResponse {
     use std::io::Read;

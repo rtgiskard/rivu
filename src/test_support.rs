@@ -1,6 +1,5 @@
 pub mod catalog;
 pub mod frontend;
-pub mod ipc;
 
 // Mono PCM with exactly 100 samples per CD frame, preserving CUE boundaries.
 #[cfg(test)]

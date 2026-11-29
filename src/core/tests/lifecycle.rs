@@ -1043,7 +1043,7 @@ fn failed_initial_load_preserves_saved_selection_through_recovery_and_shutdown()
         );
         drop(core);
         let store = Store::open(&directory.path().join("library.db")).unwrap();
-        assert_eq!(store.queue_state().unwrap().current_id, Some(3));
+        assert_eq!(store.queue_projection().unwrap().current_id, Some(3));
     }
 }
 
@@ -1065,7 +1065,7 @@ fn shutdown_retries_a_failed_runtime_selection_save() {
             .is_err()
     );
     assert_eq!(core.state.queue.current_id, Some(3));
-    assert_eq!(core.store.queue_state().unwrap().current_id, Some(1));
+    assert_eq!(core.store.queue_projection().unwrap().current_id, Some(1));
     connection
         .execute_batch("DROP TRIGGER reject_queue_selection")
         .unwrap();
@@ -1076,7 +1076,7 @@ fn shutdown_retries_a_failed_runtime_selection_save() {
     );
     let core = worker.join().unwrap();
     assert!(control.take_error().is_none());
-    assert_eq!(core.store.queue_state().unwrap().current_id, Some(3));
+    assert_eq!(core.store.queue_projection().unwrap().current_id, Some(3));
 }
 
 #[test]

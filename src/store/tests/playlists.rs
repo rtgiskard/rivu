@@ -258,7 +258,7 @@ fn catalog_order_is_authoritative_filtered_and_persistent() {
         .unwrap();
     let entries = playlist_entries(&store, a);
     let queue = store.queue_page(None, 0, 20).unwrap();
-    let state = store.queue_state().unwrap();
+    let state = store.queue_projection().unwrap();
 
     assert!(store.move_playlist(c, Some(a), false).unwrap());
     assert_eq!(store.playlist_ids().unwrap(), [c, a, hidden, b]);
@@ -284,14 +284,14 @@ fn catalog_order_is_authoritative_filtered_and_persistent() {
     }
     assert_eq!(playlist_entries(&store, a), entries);
     assert_eq!(store.queue_page(None, 0, 20).unwrap(), queue);
-    assert_eq!(store.queue_state().unwrap(), state);
+    assert_eq!(store.queue_projection().unwrap(), state);
     drop(store);
 
     let store = Store::open(&directory.path().join("library.db")).unwrap();
     assert_eq!(store.playlist_ids().unwrap(), [c, a, hidden, b]);
     assert_eq!(playlist_entries(&store, a), entries);
     assert_eq!(store.queue_page(None, 0, 20).unwrap(), queue);
-    assert_eq!(store.queue_state().unwrap(), state);
+    assert_eq!(store.queue_projection().unwrap(), state);
     store.rename_playlist(c, "Renamed").unwrap();
     store.delete_playlist(hidden).unwrap();
     let empty = store.create_playlist("Append empty").unwrap();

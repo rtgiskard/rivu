@@ -7,7 +7,8 @@ use std::{
 };
 
 /// Directory identity, not spelling: aliases and bind mounts share one address.
-/// Keep these bytes stable across protocol and application versions.
+/// Keep these bytes stable across versions. Neither UID nor protocol version
+/// may split ownership of the same directory.
 pub fn data_directory_address(data_dir: &Path) -> Result<std::os::unix::net::SocketAddr> {
     let metadata = fs::metadata(data_dir).context("Reading IPC data directory identity")?;
     ensure!(metadata.is_dir(), "IPC data path is not a directory");

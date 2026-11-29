@@ -71,11 +71,7 @@ impl FileIdentity {
 }
 
 fn require_source_absent(path: &Path) -> Result<()> {
-    check_source_absent(std::fs::symlink_metadata(path))
-}
-
-fn check_source_absent(metadata: std::io::Result<Metadata>) -> Result<()> {
-    match metadata {
+    match std::fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error).context("Checking old file absence"),
         Ok(_) => bail!("Old file path exists again; relocation refused"),

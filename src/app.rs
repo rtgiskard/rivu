@@ -387,6 +387,7 @@ impl Drop for ShutdownSignals {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rivu_utils::test_support::{SocketTestDirectory, socket_test_directory};
 
     // CLOEXEC sockets can still be inherited between another test's fork and
     // exec. An isolated harness process makes reacquisition test App's cleanup,
@@ -395,8 +396,8 @@ mod tests {
         rivu_utils::test_support::run_in_subprocess(std::time::Duration::from_secs(20))
     }
 
-    fn runtime_fixture() -> (crate::test_support::ipc::SocketTestDirectory, CoreRuntime) {
-        let directory = crate::test_support::ipc::socket_test_directory();
+    fn runtime_fixture() -> (SocketTestDirectory, CoreRuntime) {
+        let directory = socket_test_directory();
         let config = directory.path().join("config.toml");
         crate::config::Config {
             media_read_buffer_mib: 1,
@@ -416,7 +417,7 @@ mod tests {
         }
         use std::{ffi::OsString, os::unix::ffi::OsStringExt};
 
-        let directory = crate::test_support::ipc::socket_test_directory();
+        let directory = socket_test_directory();
         let data_dir = directory.path().join("data");
         let config = directory
             .path()
@@ -452,11 +453,8 @@ mod tests {
         App::start(data_dir.to_owned(), config_path, Vec::new())
     }
 
-    fn running_service() -> (
-        crate::test_support::ipc::SocketTestDirectory,
-        thread::JoinHandle<Result<()>>,
-    ) {
-        let directory = crate::test_support::ipc::socket_test_directory();
+    fn running_service() -> (SocketTestDirectory, thread::JoinHandle<Result<()>>) {
+        let directory = socket_test_directory();
         let data_dir = directory.path().to_path_buf();
         let (ready, started) = bounded(1);
         let worker = thread::spawn(move || {
@@ -483,7 +481,7 @@ mod tests {
             return;
         }
         for fail_save in [false, true] {
-            let directory = crate::test_support::ipc::socket_test_directory();
+            let directory = socket_test_directory();
             let path = directory.path();
             let app = start_service(path).unwrap();
             if fail_save {
@@ -566,7 +564,7 @@ mod tests {
 
     #[test]
     fn duplicate_start_does_not_touch_runtime_storage_or_configuration() {
-        let directory = crate::test_support::ipc::socket_test_directory();
+        let directory = socket_test_directory();
         let owner = ipc::SocketOwner::acquire(directory.path()).unwrap();
         let config = directory.path().join("config.toml");
         std::fs::write(&config, b"invalid config intentionally").unwrap();
@@ -590,7 +588,7 @@ mod tests {
         if run_socket_retirement_test_in_child() {
             return;
         }
-        let directory = crate::test_support::ipc::socket_test_directory();
+        let directory = socket_test_directory();
         let config = directory.path().join("config.toml");
         std::fs::write(&config, b"invalid config intentionally").unwrap();
         assert!(App::start(directory.path().to_owned(), config.clone(), Vec::new()).is_err());
@@ -726,7 +724,7 @@ mod lifetime_tests {
     #[cfg(feature = "gui")]
     #[test]
     fn ipc_activation_ack_admits_intent_without_a_desktop_launcher() {
-        let directory = crate::test_support::ipc::socket_test_directory();
+        let directory = rivu_utils::test_support::socket_test_directory();
         let owner = ipc::SocketOwner::acquire(directory.path()).unwrap();
         let mut runtime =
             CoreRuntime::start(directory.path(), &directory.path().join("config.toml")).unwrap();

@@ -33,10 +33,6 @@ static INSTANCE_COUNTER: AtomicUsize = AtomicUsize::new(1);
 type IconPixmap = (i32, i32, Vec<u8>);
 type Cancellation = Shared<oneshot::Receiver<()>>;
 
-fn sni_status() -> &'static str {
-    "Active"
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct TrayMenuState {
     playing: bool,
@@ -372,7 +368,7 @@ impl StatusNotifierItem {
 
     #[zbus(property(emits_changed_signal = "const"))]
     fn status(&self) -> &'static str {
-        sni_status()
+        "Active"
     }
 
     #[zbus(property(emits_changed_signal = "const"))]

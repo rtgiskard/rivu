@@ -962,9 +962,9 @@ impl AudioProcessing {
                 content = content.child(self.graph_typed_control(panel, binding, cx));
             }
         }
-        if output_count(&node.kind) > 1 {
+        if node.kind.outputs() > 1 {
             let mut ports = row().flex_wrap().gap_1();
-            for port in 0..output_count(&node.kind) {
+            for port in 0..node.kind.outputs() {
                 let target = target.clone();
                 ports = ports.child(
                     crate::gui::appearance::material::button(

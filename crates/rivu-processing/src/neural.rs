@@ -705,10 +705,14 @@ mod subprocess_fixture;
 
 #[cfg(test)]
 mod tests {
-    use super::subprocess_fixture::{Fixture, MONO, STEREO, Worker, in_test_parent};
+    use super::subprocess_fixture::{Fixture, MONO, STEREO, Worker};
     use super::*;
     use ModelOutputRetention::{BothStems, Speech, Vocals};
+    use rivu_utils::test_support::run_in_subprocess;
     use std::io::Cursor;
+
+    // Bound setup and probing as well as I/O and worker reaping.
+    const SUBPROCESS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
     #[test]
     fn readiness_cancellation_is_sticky_before_and_during_wait() {
@@ -925,7 +929,7 @@ mod tests {
 
     #[test]
     fn subprocess_success_preserves_pcm_and_maps_stems() {
-        if in_test_parent() {
+        if run_in_subprocess(SUBPROCESS_TIMEOUT) {
             return;
         }
         Fixture::new(Worker::Wet("success"), BothStems, STEREO, 8201).assert_success();
@@ -933,7 +937,7 @@ mod tests {
 
     #[test]
     fn subprocess_dry_reuses_input_storage_without_pcm_roundtrip() {
-        if in_test_parent() {
+        if run_in_subprocess(SUBPROCESS_TIMEOUT) {
             return;
         }
         for layout in [MONO, STEREO] {
@@ -943,7 +947,7 @@ mod tests {
 
     #[test]
     fn subprocess_dry_requires_valid_completion_and_successful_exit() {
-        if in_test_parent() {
+        if run_in_subprocess(SUBPROCESS_TIMEOUT) {
             return;
         }
         for (worker, expected) in [
@@ -964,7 +968,7 @@ mod tests {
 
     #[test]
     fn subprocess_failure_after_pcm_discards_unpublished_output() {
-        if in_test_parent() {
+        if run_in_subprocess(SUBPROCESS_TIMEOUT) {
             return;
         }
         Fixture::new(Worker::Wet("failure-after-pcm"), Speech, MONO, 8201)
@@ -974,7 +978,7 @@ mod tests {
     #[cfg(not(feature = "onnx"))]
     #[test]
     fn disabled_onnx_rejects_native_manifest_without_python_fallback() {
-        if in_test_parent() {
+        if run_in_subprocess(SUBPROCESS_TIMEOUT) {
             return;
         }
         let error = Fixture::new(Worker::NativeManifest, Speech, MONO, 1).rejection();
@@ -984,7 +988,7 @@ mod tests {
     #[cfg(feature = "onnx")]
     #[test]
     fn enabled_onnx_rejects_invalid_native_manifest_without_python_fallback() {
-        if in_test_parent() {
+        if run_in_subprocess(SUBPROCESS_TIMEOUT) {
             return;
         }
         let error = Fixture::new(Worker::NativeManifest, Speech, MONO, 1).rejection();
@@ -1178,7 +1182,7 @@ mod tests {
 
     #[test]
     fn subprocess_complete_then_nonzero_exit_is_failure() {
-        if in_test_parent() {
+        if run_in_subprocess(SUBPROCESS_TIMEOUT) {
             return;
         }
         Fixture::new(Worker::Wet("complete-then-nonzero"), Speech, MONO, 8201)
@@ -1187,7 +1191,7 @@ mod tests {
 
     #[test]
     fn subprocess_multi_window_duplex_backpressure_preserves_pcm() {
-        if in_test_parent() {
+        if run_in_subprocess(SUBPROCESS_TIMEOUT) {
             return;
         }
         // More than the Linux maximum default pipe capacity in both directions;
@@ -1198,7 +1202,7 @@ mod tests {
     #[test]
     fn neural_rejects_wrong_speakers_and_reversed_stereo_without_starting_worker() {
         use audio::Channel::*;
-        if in_test_parent() {
+        if run_in_subprocess(SUBPROCESS_TIMEOUT) {
             return;
         }
         for (retain, layout) in [
@@ -1214,7 +1218,7 @@ mod tests {
 
     #[test]
     fn subprocess_retains_only_requested_stems_with_a_single_stem_budget() {
-        if in_test_parent() {
+        if run_in_subprocess(SUBPROCESS_TIMEOUT) {
             return;
         }
         for retain in [Vocals, ModelOutputRetention::Accompaniment, BothStems] {
@@ -1224,7 +1228,7 @@ mod tests {
 
     #[test]
     fn subprocess_validates_discarded_stem_and_completion() {
-        if in_test_parent() {
+        if run_in_subprocess(SUBPROCESS_TIMEOUT) {
             return;
         }
         for (worker, expected) in [

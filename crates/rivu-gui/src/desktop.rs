@@ -583,7 +583,7 @@ impl Drop for Desktop {
 mod tests {
     use super::*;
     use gpui::AppContext;
-    use rivu::test_support::ipc::socket_test_directory;
+    use rivu_utils::test_support::socket_test_directory;
 
     #[test]
     fn activation_coalesces_and_shutdown_retires_desktop() {

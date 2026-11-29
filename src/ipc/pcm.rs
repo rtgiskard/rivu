@@ -402,7 +402,7 @@ mod tests {
 
     #[test]
     fn subscription_acknowledges_revision_and_frontier_while_another_client_keeps_capture() {
-        let directory = crate::test_support::ipc::socket_test_directory();
+        let directory = rivu_utils::test_support::socket_test_directory();
         let (handle, _queries) = CoreHandle::test_query_port();
         let server = PcmServer::start(directory.path(), handle.clone(), 7).unwrap();
         let mut local = Client::connect(directory.path());
@@ -508,7 +508,7 @@ mod tests {
         if rivu_utils::test_support::run_in_subprocess(Duration::from_secs(15)) {
             return;
         }
-        let directory = crate::test_support::ipc::socket_test_directory();
+        let directory = rivu_utils::test_support::socket_test_directory();
         let (handle, _queries) = CoreHandle::test_query_port();
         let server = PcmServer::start(directory.path(), handle, 7).unwrap();
         let mut observer = Client::connect(directory.path());

@@ -1,8 +1,8 @@
 //! Settings page composition; session transitions and control text remain with the owner.
 use super::{
     Field, Measured, SettingChoice, Settings, SettingsEvent, SettingsPage, SpectrumLayoutMode,
-    VisualPage, ffmpeg_hint, model::Target, settings_card, settings_group, spectrum_style_label,
-    visual_switch, visualization_palette_label,
+    VisualPage, ffmpeg_hint, model::Target, settings_card, spectrum_style_label, visual_switch,
+    visualization_palette_label,
 };
 use crate::gui::artwork_panel::ARTWORK_STYLES;
 use crate::gui::visualization::AUDIO_VISUALIZER_STYLES;
@@ -21,7 +21,7 @@ use rivu_presentation::theme::Theme;
 use rivu_ui::ChoiceSelect;
 use rivu_ui::{
     ChoiceItem, FormField, IconButton, IconButtonDensity, IconButtonStyle, StatusKind, button,
-    caption, column, copyable_message, disabled_control, input_aligned_control, row,
+    caption, column, copyable_message, disabled_control, input_aligned_control, row, section_group,
     status_message, text_tooltip, theme::palette, two_column,
 };
 
@@ -967,7 +967,7 @@ impl Settings {
         let rotating = self.model.draft.artwork_mode == ArtworkMode::Rotating;
         column()
             .gap_3()
-            .child(settings_group(
+            .child(section_group(
                 colors,
                 self.tr(if matches!(self.model.target(), Target::Artwork(_)) {
                     "settings-this-panel"
@@ -982,7 +982,7 @@ impl Settings {
                         .pr_2(),
                 ),
             ))
-            .child(settings_group(
+            .child(section_group(
                 colors,
                 self.tr("settings-animation"),
                 column()

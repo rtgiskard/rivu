@@ -27,6 +27,8 @@ mod render;
 #[cfg(test)]
 mod tests;
 
+pub use export::export_destination;
+
 const MAX_SOURCE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const MEMORY_LIMIT: u64 = 512 * 1024 * 1024;
 pub const WORKER_REQUEST_VERSION: u64 = 4;
@@ -942,10 +944,7 @@ impl Service {
             !self.sender.is_closed(),
             "Processing service is shutting down"
         );
-        let export_path = export_path
-            .as_deref()
-            .map(|destination| self.export_destination(destination))
-            .transpose()?;
+        let export_path = export_path.as_deref().map(export_destination).transpose()?;
         config.validate_settings()?;
         let graph = config.processing_graph.validated()?;
         let graph_order = target
@@ -1193,10 +1192,6 @@ impl Service {
             reclaimer.shutdown();
         }
     }
-    pub fn export_destination(&self, destination: &Path) -> Result<PathBuf> {
-        export::export_destination(destination)
-    }
-
     #[cfg(any(test, feature = "test-support"))]
     pub fn memory_bytes(&self) -> u64 {
         self.budget.used_bytes()

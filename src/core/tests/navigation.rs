@@ -1183,7 +1183,7 @@ fn stopped_navigation_write_failure_preserves_new_occurrence_until_dedup_can_com
     assert_eq!(core.state.queue.current_position, Some(2));
     assert_eq!(core.state.current_track().unwrap().id, 2);
     assert_eq!(core.state.playback.status, PlaybackStatus::Stopped);
-    assert_eq!(core.store.queue_state().unwrap().current_id, Some(2));
+    assert_eq!(core.store.queue_projection().unwrap().current_id, Some(2));
     assert!(core.command(Command::DeduplicateQueue).is_err());
     assert_eq!(core.state.queue.current_id, Some(3));
     assert_eq!(core.store.queue_ids().unwrap(), [1, 2, 3, 4, 5]);
@@ -1261,7 +1261,7 @@ fn authoritative_queue_replacement_supersedes_unsaved_old_selection() {
 fn accepted_load_survives_selection_save_failure_and_late_projection() {
     let (directory, mut core) = navigation_fixture(PlaybackStatus::Playing);
     let old_source = core.transport.generation;
-    let old_selection = core.store.queue_state().unwrap().current_id;
+    let old_selection = core.store.queue_projection().unwrap().current_id;
     let delayed = core.read_queue_projection();
     let commands = recording_audio(&mut core);
     let port = audio_port(&mut core);
@@ -1273,7 +1273,10 @@ fn accepted_load_survives_selection_save_failure_and_late_projection() {
     assert_eq!(core.state.playback.status, PlaybackStatus::Playing);
     assert!(core.transport.selection_pending);
     assert_eq!(core.transport.session.as_ref().unwrap().loaded_track.id, 2);
-    assert_eq!(core.store.queue_state().unwrap().current_id, old_selection);
+    assert_eq!(
+        core.store.queue_projection().unwrap().current_id,
+        old_selection
+    );
     assert!(matches!(
         recorded_audio(&port, &commands).as_slice(),
         [

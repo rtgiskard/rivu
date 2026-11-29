@@ -17,17 +17,23 @@ pub struct SocketTestDirectory {
     _identity: std::fs::File,
 }
 
-impl SocketTestDirectory {
-    pub fn new_in(parent: &Path) -> Self {
-        std::fs::create_dir_all(parent).unwrap();
-        let directory = tempfile::tempdir_in(parent).unwrap();
-        let identity = std::fs::File::open(directory.path()).unwrap();
-        Self {
-            directory,
-            _identity: identity,
-        }
+pub fn socket_test_directory() -> SocketTestDirectory {
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    let cache = workspace.join(".cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let directory = tempfile::tempdir_in(&cache).unwrap();
+    let identity = std::fs::File::open(directory.path()).unwrap();
+    SocketTestDirectory {
+        directory,
+        _identity: identity,
     }
+}
 
+impl SocketTestDirectory {
     pub fn path(&self) -> &Path {
         self.directory.path()
     }

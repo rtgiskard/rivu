@@ -451,7 +451,7 @@ fn verification_rescans_invalidate_library_stats_only_when_size_changes() {
     let (store, mut scan, id) = queued(record());
     let track = store.track(id).unwrap().unwrap();
     let page = store.queue_page(None, 0, 10).unwrap();
-    let state = store.queue_state().unwrap();
+    let state = store.queue_projection().unwrap();
     for mtime_only in [true, false] {
         if mtime_only {
             std::sync::Arc::make_mut(&mut scan.records[0]).modified_ns += 1;
@@ -472,7 +472,7 @@ fn verification_rescans_invalidate_library_stats_only_when_size_changes() {
             mtime_only
         );
         assert_eq!(store.track(id).unwrap().unwrap(), track);
-        assert_eq!(store.queue_state().unwrap(), state);
+        assert_eq!(store.queue_projection().unwrap(), state);
         assert_eq!(store.queue_page(None, 0, 10).unwrap(), page);
         let member = store
             .duplicate_members_page(
@@ -597,11 +597,11 @@ fn identical_rescans_keep_queue_content_stable() {
     store.increment_play_count(id).unwrap();
     let page = store.queue_page(None, 0, 10).unwrap();
     store.set_queue_current(Some(page.rows[0].id)).unwrap();
-    let state = store.queue_state().unwrap();
+    let state = store.queue_projection().unwrap();
     let track = store.track(id).unwrap().unwrap();
     for _ in 0..2 {
         assert_eq!(store.apply_scan(&scan).unwrap(), CatalogChanges::default());
-        assert_eq!(store.queue_state().unwrap(), state);
+        assert_eq!(store.queue_projection().unwrap(), state);
         assert_eq!(store.queue_page(None, 0, 10).unwrap(), page);
         assert_eq!(store.track(id).unwrap().unwrap(), track);
     }
@@ -611,7 +611,7 @@ fn identical_rescans_keep_queue_content_stable() {
 fn changed_scan_metadata_invalidates_queue_without_losing_entry_identity() {
     let (store, mut scan, id) = queued(record());
     let before = store.queue_page(None, 0, 10).unwrap().rows.remove(0);
-    let state = store.queue_state().unwrap();
+    let state = store.queue_projection().unwrap();
     std::sync::Arc::make_mut(&mut scan.records[0]).media.title = "Changed title".into();
     std::sync::Arc::make_mut(&mut scan.records[0]).media.artist = "Changed artist".into();
     std::sync::Arc::make_mut(&mut scan.records[0]).media.album = "Changed album".into();
@@ -627,7 +627,7 @@ fn changed_scan_metadata_invalidates_queue_without_losing_entry_identity() {
             ..CatalogChanges::default()
         }
     );
-    assert_eq!(store.queue_state().unwrap(), state);
+    assert_eq!(store.queue_projection().unwrap(), state);
     let after = store.queue_page(None, 0, 10).unwrap().rows.remove(0);
     assert_eq!(
         (after.id, after.track.id, after.position),
@@ -637,9 +637,9 @@ fn changed_scan_metadata_invalidates_queue_without_losing_entry_identity() {
     assert_eq!(after.track.artist, "Changed artist");
     assert_eq!(after.track.album, "Changed album");
     assert_eq!(after.track.codec, "flac");
-    let state = store.queue_state().unwrap();
+    let state = store.queue_projection().unwrap();
     assert_eq!(store.apply_scan(&scan).unwrap(), CatalogChanges::default());
-    assert_eq!(store.queue_state().unwrap(), state);
+    assert_eq!(store.queue_projection().unwrap(), state);
     assert_eq!(store.queue_page(None, 0, 10).unwrap().rows[0], after);
 }
 
@@ -747,7 +747,7 @@ fn rescans_replace_edited_tags_and_invalidate_display_without_changing_queue_ide
         )
         .unwrap();
     let page = store.queue_page(None, 0, 10).unwrap();
-    let state = store.queue_state().unwrap();
+    let state = store.queue_projection().unwrap();
     store.track(id).unwrap();
     std::sync::Arc::make_mut(&mut scan.records[0]).media.title = "New raw title".into();
     std::sync::Arc::make_mut(&mut scan.records[0]).media.artist = "New raw artist".into();
@@ -773,7 +773,7 @@ fn rescans_replace_edited_tags_and_invalidate_display_without_changing_queue_ide
         }
     );
     assert!(!store.track_cache.borrow().entries.contains_key(&id));
-    assert_eq!(store.queue_state().unwrap(), state);
+    assert_eq!(store.queue_projection().unwrap(), state);
     let refreshed_page = store.queue_page(None, 0, 10).unwrap();
     assert_ne!(refreshed_page, page);
     assert_eq!(refreshed_page.rows[0].id, page.rows[0].id);
@@ -795,7 +795,7 @@ fn equal_and_repeated_tag_edits_keep_queue_values_stable_until_rescan() {
     let (store, mut scan, id) = queued(record());
     let track = store.track(id).unwrap().unwrap();
     let page = store.queue_page(None, 0, 10).unwrap();
-    let state = store.queue_state().unwrap();
+    let state = store.queue_projection().unwrap();
     for (title, artist, album) in [
         (Some("Title"), None, None),
         (None, Some("Artist"), None),
@@ -810,7 +810,7 @@ fn equal_and_repeated_tag_edits_keep_queue_values_stable_until_rescan() {
                 crate::store::TrackEditImpact::default()
             );
             assert_eq!(store.track(id).unwrap().unwrap(), track);
-            assert_eq!(store.queue_state().unwrap(), state);
+            assert_eq!(store.queue_projection().unwrap(), state);
             assert_eq!(store.queue_page(None, 0, 10).unwrap(), page);
         }
     }
@@ -819,7 +819,7 @@ fn equal_and_repeated_tag_edits_keep_queue_values_stable_until_rescan() {
     std::sync::Arc::make_mut(&mut scan.records[0]).media.artist = "Changed raw artist".into();
     std::sync::Arc::make_mut(&mut scan.records[0]).media.album = "Changed raw album".into();
     store.apply_scan(&scan).unwrap();
-    assert_eq!(store.queue_state().unwrap(), state);
+    assert_eq!(store.queue_projection().unwrap(), state);
     assert_ne!(store.queue_page(None, 0, 10).unwrap(), page);
 }
 
@@ -835,14 +835,14 @@ fn displayed_tag_edits_invalidate_queue_including_empty_strings() {
         (None, None, Some("")),
     ] {
         let before = store.queue_page(None, 0, 10).unwrap().rows.remove(0);
-        let state = store.queue_state().unwrap();
+        let state = store.queue_projection().unwrap();
         assert!(
             store
                 .edit_track(id, title, artist, album, None, None)
                 .unwrap()
                 .queue
         );
-        assert_eq!(store.queue_state().unwrap(), state);
+        assert_eq!(store.queue_projection().unwrap(), state);
         let after = store.queue_page(None, 0, 10).unwrap().rows.remove(0);
         assert_eq!(
             (after.id, after.track.id, after.position),
@@ -851,11 +851,11 @@ fn displayed_tag_edits_invalidate_queue_including_empty_strings() {
         assert_eq!(after.track.title, title.unwrap_or(&before.track.title));
         assert_eq!(after.track.artist, artist.unwrap_or(&before.track.artist));
         assert_eq!(after.track.album, album.unwrap_or(&before.track.album));
-        let state = store.queue_state().unwrap();
+        let state = store.queue_projection().unwrap();
         store
             .edit_track(id, title, artist, album, None, None)
             .unwrap();
-        assert_eq!(store.queue_state().unwrap(), state);
+        assert_eq!(store.queue_projection().unwrap(), state);
         assert_eq!(store.queue_page(None, 0, 10).unwrap().rows[0], after);
     }
 }
@@ -864,7 +864,7 @@ fn displayed_tag_edits_invalidate_queue_including_empty_strings() {
 fn missing_transitions_invalidate_once_and_recovery_preserves_queue_entry() {
     let (store, scan, id) = queued(record());
     let page = store.queue_page(None, 0, 10).unwrap();
-    let initial = store.queue_state().unwrap();
+    let initial = store.queue_projection().unwrap();
     let missing = ScanResult {
         roots: scan.roots.clone(),
         ..ScanResult::default()
@@ -879,7 +879,7 @@ fn missing_transitions_invalidate_once_and_recovery_preserves_queue_entry() {
         ..CatalogChanges::default()
     };
     assert_eq!(store.apply_scan(&missing).unwrap(), expected);
-    let state = store.queue_state().unwrap();
+    let state = store.queue_projection().unwrap();
     assert_eq!(state, initial);
     let row = store.queue_page(None, 0, 10).unwrap().rows.remove(0);
     assert_eq!(row.id, page.rows[0].id);
@@ -889,14 +889,14 @@ fn missing_transitions_invalidate_once_and_recovery_preserves_queue_entry() {
         store.apply_scan(&missing).unwrap(),
         CatalogChanges::default()
     );
-    assert_eq!(store.queue_state().unwrap(), state);
+    assert_eq!(store.queue_projection().unwrap(), state);
     assert_eq!(store.queue_page(None, 0, 10).unwrap().rows[0], row);
     assert_eq!(store.apply_scan(&scan).unwrap(), expected);
-    let recovered = store.queue_state().unwrap();
+    let recovered = store.queue_projection().unwrap();
     assert_eq!(recovered, state);
     assert_eq!(store.queue_page(None, 0, 10).unwrap(), page);
     assert_eq!(store.apply_scan(&scan).unwrap(), CatalogChanges::default());
-    assert_eq!(store.queue_state().unwrap(), recovered);
+    assert_eq!(store.queue_projection().unwrap(), recovered);
     assert_eq!(store.queue_page(None, 0, 10).unwrap(), page);
 }
 
@@ -904,7 +904,7 @@ fn missing_transitions_invalidate_once_and_recovery_preserves_queue_entry() {
 fn optional_scan_metadata_clears_and_restores_queue_values() {
     let (store, mut scan, id) = queued(record());
     let original = scan.records[0].clone();
-    let state = store.queue_state().unwrap();
+    let state = store.queue_projection().unwrap();
     std::sync::Arc::make_mut(&mut scan.records[0])
         .media
         .duration = None;
@@ -913,18 +913,18 @@ fn optional_scan_metadata_clears_and_restores_queue_values() {
         .bitrate_bps = None;
     std::sync::Arc::make_mut(&mut scan.records[0]).fingerprint = None;
     assert!(store.apply_scan(&scan).unwrap().queue_row_values);
-    let cleared = store.queue_state().unwrap();
+    let cleared = store.queue_projection().unwrap();
     assert_eq!(cleared, state);
     let row = store.queue_page(None, 0, 10).unwrap().rows.remove(0);
     assert_eq!(row.track.duration, None);
     assert_eq!(row.track.bitrate_bps, None);
     assert_eq!(store.track(id).unwrap().unwrap().fingerprint, None);
     store.apply_scan(&scan).unwrap();
-    assert_eq!(store.queue_state().unwrap(), cleared);
+    assert_eq!(store.queue_projection().unwrap(), cleared);
     assert_eq!(store.queue_page(None, 0, 10).unwrap().rows[0], row);
     scan.records[0] = original;
     assert!(store.apply_scan(&scan).unwrap().queue_row_values);
-    assert_eq!(store.queue_state().unwrap(), cleared);
+    assert_eq!(store.queue_projection().unwrap(), cleared);
     let row = store.queue_page(None, 0, 10).unwrap().rows.remove(0);
     assert_eq!(row.track.duration, Some(60.0));
     assert_eq!(row.track.bitrate_bps, Some(1_536_000));
@@ -949,7 +949,7 @@ fn scan_metadata_outside_queue_rows_refreshes_without_queue_invalidation() {
         ..ScanResult::default()
     });
     let page = store.queue_page(None, 0, 10).unwrap();
-    let state = store.queue_state().unwrap();
+    let state = store.queue_projection().unwrap();
     let source = std::sync::Arc::make_mut(&mut scan.segments[0].source);
     source.fingerprint = None;
     source.size += 1;
@@ -979,7 +979,7 @@ fn scan_metadata_outside_queue_rows_refreshes_without_queue_invalidation() {
             ..CatalogChanges::default()
         }
     );
-    assert_eq!(store.queue_state().unwrap(), state);
+    assert_eq!(store.queue_projection().unwrap(), state);
     assert_eq!(store.queue_page(None, 0, 10).unwrap(), page);
     let track = store.track(id).unwrap().unwrap();
     assert_eq!(track.path, scan.segments[0].source.path);
@@ -1016,7 +1016,7 @@ fn scan_metadata_outside_queue_rows_refreshes_without_queue_invalidation() {
             .media
             .is_some()
     );
-    assert_eq!(store.queue_state().unwrap(), state);
+    assert_eq!(store.queue_projection().unwrap(), state);
     assert_eq!(store.queue_page(None, 0, 10).unwrap(), page);
 }
 
@@ -1030,7 +1030,7 @@ fn cue_source_rename_invalidates_queue_rows_without_changing_occurrences_or_curr
     store.enqueue_tracks(&[id]).unwrap();
     let mut expected = store.queue_page(None, 0, 10).unwrap();
     store.set_queue_current(Some(expected.rows[1].id)).unwrap();
-    let before = store.queue_state().unwrap();
+    let before = store.queue_projection().unwrap();
     std::sync::Arc::make_mut(&mut scan.segments[0].source).path = "/music/renamed.wav".into();
     assert_eq!(
         store.apply_scan(&scan).unwrap(),
@@ -1044,7 +1044,7 @@ fn cue_source_rename_invalidates_queue_rows_without_changing_occurrences_or_curr
             ..CatalogChanges::default()
         }
     );
-    let after = store.queue_state().unwrap();
+    let after = store.queue_projection().unwrap();
     assert_eq!(
         (after.total, after.current_id, after.current_position),
         (before.total, before.current_id, before.current_position)
@@ -1058,7 +1058,7 @@ fn cue_source_rename_invalidates_queue_rows_without_changing_occurrences_or_curr
         scan.segments[0].source.path
     );
     assert_eq!(store.apply_scan(&scan).unwrap(), CatalogChanges::default());
-    assert_eq!(store.queue_state().unwrap(), after);
+    assert_eq!(store.queue_projection().unwrap(), after);
     assert_eq!(store.queue_page(None, 0, 10).unwrap(), expected);
 }
 
@@ -1071,12 +1071,12 @@ fn unqueued_metadata_changes_do_not_invalidate_queue() {
     scan.records.push(std::sync::Arc::new(other));
     store.apply_scan(&scan).unwrap();
     let page = store.queue_page(None, 0, 10).unwrap();
-    let state = store.queue_state().unwrap();
+    let state = store.queue_projection().unwrap();
     std::sync::Arc::make_mut(&mut scan.records[1]).media.title = "Unqueued title".into();
     store.apply_scan(&scan).unwrap();
     let id = store.require_file_id(&scan.records[1].path);
     assert_eq!(store.track(id).unwrap().unwrap().title, "Unqueued title");
-    assert_eq!(store.queue_state().unwrap(), state);
+    assert_eq!(store.queue_projection().unwrap(), state);
     assert_eq!(store.queue_page(None, 0, 10).unwrap(), page);
 }
 
@@ -1288,7 +1288,7 @@ fn uncertain_global_candidate_and_failed_scan_preserve_existing_identity() {
     assert_eq!(store.track(id).unwrap().unwrap(), before);
     let new_id = store.require_file_id(&replacement.path);
     assert_ne!(id, new_id);
-    let queue = store.queue_state().unwrap();
+    let queue = store.queue_projection().unwrap();
     store
         .conn
         .execute_batch(
@@ -1310,7 +1310,7 @@ fn uncertain_global_candidate_and_failed_scan_preserve_existing_identity() {
         replacement.media.title
     );
     assert_eq!(store.track(id).unwrap().unwrap(), before);
-    assert_eq!(store.queue_state().unwrap(), queue);
+    assert_eq!(store.queue_projection().unwrap(), queue);
 }
 
 #[test]
@@ -1647,7 +1647,7 @@ fn other_check_preserves_registered_cue_identity_and_user_state_across_absence()
     };
     let entries = occurrences();
     store.set_queue_current(Some(entries[2].0)).unwrap();
-    let queue = store.queue_state().unwrap();
+    let queue = store.queue_projection().unwrap();
     let playlist = store
         .create_playlist_with_tracks("Retained", &[cue_id, id, cue_id])
         .unwrap();
@@ -1666,7 +1666,7 @@ fn other_check_preserves_registered_cue_identity_and_user_state_across_absence()
     assert!(store.track(cue_id).unwrap().unwrap().missing);
     assert!(absent.records.is_empty());
     assert!(absent.segments.is_empty());
-    let missing_queue = store.queue_state().unwrap();
+    let missing_queue = store.queue_projection().unwrap();
     assert_eq!(occurrences(), entries);
     assert_eq!(
         (
@@ -1744,7 +1744,7 @@ fn other_check_preserves_registered_cue_identity_and_user_state_across_absence()
     assert_eq!(whole.title, source.media.title);
     assert_eq!(whole.duration, source.media.duration);
     assert!(whole.cue.is_none());
-    let restored_queue = store.queue_state().unwrap();
+    let restored_queue = store.queue_projection().unwrap();
     assert_eq!(occurrences(), entries);
     assert_eq!(
         (

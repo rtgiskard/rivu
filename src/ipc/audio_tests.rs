@@ -66,7 +66,7 @@ fn track(path: std::path::PathBuf) -> Track {
 
 #[test]
 fn finite_pcm_preserves_cue_relative_positions_and_lossless_requested_ranges() {
-    let directory = crate::test_support::ipc::socket_test_directory();
+    let directory = rivu_utils::test_support::socket_test_directory();
     let path = directory.path().join("source.wav");
     rivu_audio::test_support::write_float_wav(
         &path,
@@ -160,7 +160,7 @@ fn finite_stream_rejects_wrong_authority_and_unbound_connections() {
     if rivu_utils::test_support::run_in_subprocess(Duration::from_secs(15)) {
         return;
     }
-    let directory = crate::test_support::ipc::socket_test_directory();
+    let directory = rivu_utils::test_support::socket_test_directory();
     let (handle, queries) = CoreHandle::test_query_port();
     let (_tasks, service) = audio_service(directory.path(), handle);
     async_io::block_on(timeout(Duration::from_secs(5), async {
@@ -195,7 +195,7 @@ fn idle_connections_release_admission_slots_before_hello_and_before_read() {
     if rivu_utils::test_support::run_in_subprocess(IO_TIMEOUT * 3 + Duration::from_secs(10)) {
         return;
     }
-    let directory = crate::test_support::ipc::socket_test_directory();
+    let directory = rivu_utils::test_support::socket_test_directory();
     let (handle, queries) = CoreHandle::test_query_port();
     let (_tasks, service) = audio_service(directory.path(), handle);
     async_io::block_on(timeout(IO_TIMEOUT * 3, async {
@@ -360,7 +360,7 @@ fn cancellation_retires_a_backpressured_renderer_before_service_shutdown_returns
     if rivu_utils::test_support::run_in_subprocess(Duration::from_secs(15)) {
         return;
     }
-    let directory = crate::test_support::ipc::socket_test_directory();
+    let directory = rivu_utils::test_support::socket_test_directory();
     let path = directory.path().join("long.wav");
     rivu_audio::test_support::write_float_wav(&path, 1, 8_000, std::iter::repeat_n(0.25, 800_000))
         .unwrap();

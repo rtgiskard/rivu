@@ -1127,6 +1127,8 @@ pub(super) struct ReadCoordinator {
 }
 
 impl ReadCoordinator {
+    // Retire the submission. Each view keeps its own failed demand until its
+    // identity or selected freshness changes, or an explicit retry clears it.
     fn retire(&mut self) {
         self.requested = None;
         self.tracker.cancel();
@@ -1140,9 +1142,7 @@ impl ReadCoordinator {
         // A new page demand is a new submission even when protocol identity
         // deliberately excludes its offset and limit (including A-B-A).
         self.tracker.cancel();
-        let submission = self
-            .tracker
-            .submit(demand.protocol_query(), demand.revisions(state));
+        let submission = self.tracker.submit(demand.query(), demand.revisions(state));
         let request = QueryRequest {
             demand: Arc::new(demand),
             submission,
@@ -1591,16 +1591,10 @@ impl UiState {
         }
     }
 
-    // Snapshot invalidation retires a submission, not failures of independent demands.
-    // Their identity and selected freshness decide when they become eligible again.
-    fn retire_query(&mut self) {
-        self.reads.retire();
-    }
-
     // Entry navigation retires submissions and retries entry reads, but cannot
     // reopen an unchanged failed playlist-title demand.
     fn cancel_query(&mut self) {
-        self.retire_query();
+        self.reads.retire();
         if self.details_active {
             self.details.failed_request = None;
         } else {

@@ -854,11 +854,6 @@ impl Output {
     pub(super) fn heard(&self) -> f64 {
         self.heard_frames() as f64 / self.rate as f64
     }
-    #[cfg(test)]
-    pub(super) fn position(&self) -> f64 {
-        // The source cursor advances only as scheduled PCM becomes audible.
-        self.heard()
-    }
     pub(super) fn pause(&self, paused: bool) {
         if self.shared.paused.load(Ordering::Acquire) == paused {
             return;
@@ -3148,7 +3143,6 @@ mod pcm_tests {
                 pcm.heard_frame.store(next_epoch_frames, Ordering::Release);
                 assert_eq!(output.close(), heard);
                 assert_eq!(output.heard(), heard);
-                assert_eq!(output.position(), heard);
                 assert_eq!(output.drained(), drained);
                 assert_eq!(output.refill_delay(true), refill_delay);
             }
@@ -3227,12 +3221,12 @@ mod pcm_tests {
         assert_eq!(data, source[..4]);
         output.pause(true);
         callback.render(&mut data, timestamp(21, 41));
-        assert_eq!(output.position(), 0.001);
+        assert_eq!(output.heard(), 0.001);
         assert_eq!(callback.consumer.occupied_len(), 12);
         assert!(!output.shared.pause_settled.load(Ordering::Acquire));
         output.pause(true);
         callback.render(&mut data, timestamp(22, 42));
-        assert_eq!(output.position(), 0.002);
+        assert_eq!(output.heard(), 0.002);
         assert!(output.shared.pause_settled.load(Ordering::Acquire));
         assert!(callback.clock.pending.is_empty());
         output.pause(true);
@@ -3251,11 +3245,10 @@ mod pcm_tests {
         output.pause(false);
         callback.render(&mut data, timestamp(20_000, 20_020));
         assert_eq!(data, source[4..8]);
-        assert_eq!(output.position(), 0.002);
+        assert_eq!(output.heard(), 0.002);
         assert_eq!(callback.consumer.occupied_len(), 8);
         output.pause(true);
         callback.render(&mut data, timestamp(20_022, 20_042));
-        assert_eq!(output.position(), 0.004);
         assert_eq!(output.heard(), 0.004);
         assert_eq!(callback.consumer.occupied_len(), 8);
         assert!(output.shared.pause_settled.load(Ordering::Acquire));
@@ -3523,7 +3516,6 @@ mod pcm_tests {
             assert!(silence.iter().all(|sample| *sample == 0.0));
             assert!(output.drained());
             assert_eq!(output.heard(), 0.019);
-            assert_eq!(output.position(), 0.019);
         }
     }
 }

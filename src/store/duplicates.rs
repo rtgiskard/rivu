@@ -433,7 +433,7 @@ mod tests {
              INSERT INTO playlist_entries(playlist_id,track_id,position) VALUES(1,1,0);",
         )?;
         store.keep_independent(2)?;
-        let before = store.queue_state()?;
+        let before = store.queue_projection()?;
         let groups = store.duplicate_groups_page(0, usize::MAX)?;
         assert_eq!(groups.total, 1);
         assert_eq!(groups.rows[0].total_members, 2);
@@ -452,7 +452,7 @@ mod tests {
         assert!(members.rows[1].independent);
         assert!(store.duplicate_groups_page(1, 10)?.rows.is_empty());
         assert!(store.duplicate_groups_page(0, 0)?.rows.is_empty());
-        assert_eq!(store.queue_state()?, before);
+        assert_eq!(store.queue_projection()?, before);
         assert_eq!(store.track_count()?, 6);
 
         for index in 0..rivu_protocol::model::MAX_QUERY_ROWS + 3 {
@@ -514,7 +514,7 @@ mod tests {
         store.set_favorite(&[1], true)?;
         store.increment_play_count(1)?;
         store.mark_played(1, 123)?;
-        let queue = store.queue_state()?;
+        let queue = store.queue_projection()?;
         let before = store.track(1)?.unwrap();
         let target = store.track(2)?.unwrap();
         store.commit_relocation(&prepared)?;
@@ -543,7 +543,7 @@ mod tests {
         assert_eq!(retained.disc_number, before.disc_number);
         assert!(store.track(2)?.is_none());
         assert_eq!(store.queue_ids()?, ids);
-        assert_eq!(store.queue_state()?.current_id, queue.current_id);
+        assert_eq!(store.queue_projection()?.current_id, queue.current_id);
         assert_eq!(
             store
                 .conn
@@ -635,7 +635,7 @@ mod tests {
     {
         let store = fixture()?;
         store.enqueue_tracks(&[1])?;
-        let before = store.queue_state()?;
+        let before = store.queue_projection()?;
         let source = store.track(1)?.unwrap();
         let target = store.track(2)?.unwrap();
         let prepared = store.prepare_relocation(1, 2)?;
@@ -646,7 +646,7 @@ mod tests {
         assert!(store.commit_relocation(&prepared).is_err());
         assert_eq!(store.track(1)?.unwrap(), source);
         assert_eq!(store.track(2)?.unwrap(), target);
-        assert_eq!(store.queue_state()?, before);
+        assert_eq!(store.queue_projection()?, before);
         store.conn.execute_batch("DROP TRIGGER reject_relocation")?;
         store.commit_relocation(&prepared)?;
         assert!(store.track(2)?.is_none());

@@ -1,4 +1,4 @@
-use super::*;
+use super::{projections::PreparedProjections, *};
 use anyhow::{bail, ensure};
 
 pub(super) struct ScanFinished {
@@ -165,9 +165,6 @@ impl ScanCommits {
     }
 }
 
-/// Prepared projections are independent of authoritative transaction evidence.
-type ScanProjections = projections::PreparedProjections;
-
 pub(super) struct ScanSaved {
     id: u64,
     progress: ScanProgress,
@@ -175,7 +172,8 @@ pub(super) struct ScanSaved {
     summary: String,
     scan_errors: Option<String>,
     error: Option<anyhow::Error>,
-    projections: ScanProjections,
+    /// Prepared projections are independent of authoritative transaction evidence.
+    projections: PreparedProjections,
     observed_track_id: Option<i64>,
 }
 
@@ -219,7 +217,7 @@ fn save_scan(
             summary: String::new(),
             scan_errors: None,
             error: None,
-            projections: ScanProjections::default(),
+            projections: PreparedProjections::default(),
             observed_track_id: None,
         }),
     };
@@ -408,7 +406,7 @@ impl Core {
     }
 
     pub(in crate::core) fn refresh_catalog_projections(&mut self) -> Result<()> {
-        self.accept_prepared_projections(ScanProjections::read(
+        self.accept_prepared_projections(PreparedProjections::read(
             &self.store,
             self.projection_demand(),
         ))
@@ -918,7 +916,7 @@ impl Core {
                 error: Some(anyhow::anyhow!(
                     "Scan saving completion failed ({joined:?}); database changes may already be committed; inspect the library before retrying"
                 )),
-                projections: ScanProjections::default(),
+                projections: PreparedProjections::default(),
                 observed_track_id: None,
             });
             let _ = deliver_scan_event(&sender, ScanEvent::Saved(saved)).await;
@@ -1093,7 +1091,7 @@ mod tests {
         assert_eq!(
             Store::open(&database)
                 .unwrap()
-                .queue_state()
+                .queue_projection()
                 .unwrap()
                 .current_id,
             Some(current)
@@ -1146,7 +1144,7 @@ mod tests {
                     summary: String::new(),
                     scan_errors: None,
                     error: None,
-                    projections: ScanProjections::default(),
+                    projections: PreparedProjections::default(),
                     observed_track_id: None,
                 }),
             };
@@ -1216,7 +1214,7 @@ mod tests {
                 summary: String::new(),
                 scan_errors: None,
                 error: None,
-                projections: ScanProjections {
+                projections: PreparedProjections {
                     library_total: Some(Ok(999)),
                     history: Some(Ok(Vec::new())),
                     playlist_total: Some(Ok(999)),
@@ -1270,7 +1268,7 @@ mod tests {
                         summary: String::new(),
                         scan_errors: None,
                         error: None,
-                        projections: ScanProjections::default(),
+                        projections: PreparedProjections::default(),
                         observed_track_id: None,
                     }),
                 };
@@ -1350,7 +1348,7 @@ mod tests {
                 summary: "Found 1 audio files".into(),
                 scan_errors: None,
                 error: None,
-                projections: ScanProjections::default(),
+                projections: PreparedProjections::default(),
                 observed_track_id: None,
             });
             assert_eq!(

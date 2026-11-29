@@ -18,10 +18,6 @@ fn command(data: &Path, config: &Path) -> Command {
     command
 }
 
-fn invoke(data: &Path, config: &Path) -> std::process::Output {
-    command(data, config).output().unwrap()
-}
-
 fn assert_terminal_safe(bytes: &[u8]) -> String {
     let text = String::from_utf8(bytes.to_vec()).unwrap();
     assert!(
@@ -44,7 +40,7 @@ fn success_resources_are_escaped_without_rewriting_files_or_creating_backups() {
     database::create_current(&connection).unwrap();
     drop(connection);
 
-    let output = invoke(&data, &config);
+    let output = command(&data, &config).output().unwrap();
     assert!(output.status.success(), "{:?}", output);
     let stdout = assert_terminal_safe(&output.stdout);
     assert!(stdout.contains(&format!("{ESCAPED}.toml")), "{stdout}");
@@ -73,7 +69,7 @@ fn unsupported_format_errors_escape_hostile_paths_without_changes() {
         .unwrap();
     drop(connection);
 
-    let output = invoke(&data, &config);
+    let output = command(&data, &config).output().unwrap();
     assert_eq!(output.status.code(), Some(2));
     let stderr = assert_terminal_safe(&output.stderr);
     assert!(stderr.contains(ESCAPED), "{stderr}");

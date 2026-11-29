@@ -194,17 +194,17 @@ fn other_bulk_sources_union_with_directories_and_ids_without_duplicate_members()
         store.playlist_track_ids(playlist, 100).unwrap(),
         [1, 2, 3, 4, 5, 6, 7]
     );
-    let before = store.queue_state().unwrap();
+    let before = store.queue_projection().unwrap();
     assert!(
         store
             .insert_queue_sources(&[], &[], Some(&[]), before.total + 1)
             .is_err()
     );
-    assert_eq!(store.queue_state().unwrap(), before);
+    assert_eq!(store.queue_projection().unwrap(), before);
     store
         .insert_queue_sources(&[], &[], Some(&["/".into()]), before.total)
         .unwrap();
-    assert_eq!(store.queue_state().unwrap(), before);
+    assert_eq!(store.queue_projection().unwrap(), before);
     let other = store.create_playlist("Subset").unwrap();
     assert!(
         store

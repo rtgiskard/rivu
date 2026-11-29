@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use async_io::Async;
+pub use rivu_format::ownership::data_directory_address as address;
 use std::{
     os::{
         fd::{AsFd, AsRawFd},
@@ -8,12 +9,6 @@ use std::{
     },
     path::Path,
 };
-
-/// Directory identity, not spelling: aliases and bind mounts share one address.
-/// No UID or protocol version in the name: neither may split directory ownership.
-pub fn address(data_dir: &Path) -> Result<std::os::unix::net::SocketAddr> {
-    rivu_format::ownership::data_directory_address(data_dir)
-}
 
 /// Derive a service address from the Core directory identity and a protocol suffix.
 pub fn service_address(data_dir: &Path, suffix: &[u8]) -> Result<std::os::unix::net::SocketAddr> {

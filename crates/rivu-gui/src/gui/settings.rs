@@ -509,20 +509,12 @@ fn visual_switch(
     )
 }
 
-fn settings_group(
-    theme: &'static Palette,
-    title: impl IntoElement,
-    content: impl IntoElement,
-) -> Div {
-    section_group(theme, title, content)
-}
-
 fn settings_card(
     theme: &'static Palette,
     title: impl IntoElement,
     content: impl IntoElement,
 ) -> Div {
-    settings_group(theme, title, content)
+    section_group(theme, title, content)
         .border_1()
         .border_color(rgb(theme.structure_border))
         .rounded(rems(5. / 16.))

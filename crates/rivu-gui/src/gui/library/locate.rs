@@ -103,15 +103,7 @@ impl Request {
 }
 
 impl Library {
-    pub(in crate::gui) fn locate_playing_library(
-        &mut self,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.begin_library_locate(cx);
-    }
-
-    fn begin_library_locate(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn begin_library_locate(&mut self, cx: &mut Context<Self>) {
         let Some(track) = self.state.current_track() else {
             return;
         };
@@ -315,11 +307,7 @@ impl Library {
         cx.notify();
     }
 
-    pub(in crate::gui) fn clear_filters_and_locate_library(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn clear_filters_and_locate_library(&mut self, cx: &mut Context<Self>) {
         let target = self.library.locate.notice.as_ref().map(|(id, _)| *id);
         if target != self.state.current_track().map(|track| track.id) || target.is_none() {
             self.library.locate.notice = None;
@@ -333,7 +321,7 @@ impl Library {
         }
         self.library.clear_locate_filters();
         self.request_directory_page(TreeBranch::default(), 0, cx);
-        self.locate_playing_library(window, cx);
+        self.begin_library_locate(cx);
     }
 
     pub(in crate::gui) fn finish_library_locate_render(

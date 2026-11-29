@@ -336,13 +336,13 @@ fn runtime() -> Result<&'static Runtime> {
     LOAD_COMPLETED.0.close();
     result.as_ref().map_err(|error| anyhow::anyhow!("{error}"))
 }
-pub(super) fn ensure_loaded() -> Result<()> {
+pub fn ensure_loaded() -> Result<()> {
     runtime().map(|_| ())
 }
-pub(super) fn is_loaded() -> bool {
+pub fn is_loaded() -> bool {
     matches!(LazyLock::get(&RUNTIME), Some(Ok(_)))
 }
-pub(super) async fn load_completed() {
+pub async fn load_completed() {
     let _ = LOAD_COMPLETED.1.recv().await;
 }
 #[cfg(test)]
@@ -350,7 +350,7 @@ pub(super) fn load_attempted() -> bool {
     // get() stays nonblocking and returns None until initialization is published.
     LazyLock::get(&RUNTIME).is_some()
 }
-pub(super) fn availability() -> Result<String> {
+pub fn availability() -> Result<String> {
     let rt = match LazyLock::get(&RUNTIME) {
         None => return Ok("not loaded".to_owned()),
         Some(Ok(rt)) => rt,

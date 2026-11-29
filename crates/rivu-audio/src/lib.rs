@@ -38,19 +38,19 @@ mod ffmpeg {
     use rivu_utils::regular_file::RegularFile;
     use std::{path::Path, sync::atomic::AtomicBool};
 
-    pub(super) fn availability() -> Result<String> {
+    pub fn availability() -> Result<String> {
         bail!("FFmpeg extension is not compiled; rebuild with --features ffmpeg")
     }
 
-    pub(super) fn ensure_loaded() -> Result<()> {
+    pub fn ensure_loaded() -> Result<()> {
         availability().map(|_| ())
     }
 
-    pub(super) fn is_loaded() -> bool {
+    pub fn is_loaded() -> bool {
         false
     }
 
-    pub(super) async fn load_completed() {
+    pub async fn load_completed() {
         std::future::pending::<()>().await;
     }
 
@@ -190,25 +190,17 @@ pub use source::{
 };
 
 /// Read the published runtime status without starting or waiting for a load.
-pub fn ffmpeg_status() -> anyhow::Result<String> {
-    ffmpeg::availability()
-}
+pub use ffmpeg::availability as ffmpeg_status;
 
 /// Load the FFmpeg extension if needed and check whether it is available.
-pub fn ensure_ffmpeg_loaded() -> anyhow::Result<()> {
-    ffmpeg::ensure_loaded()
-}
+pub use ffmpeg::ensure_loaded as ensure_ffmpeg_loaded;
 
 /// Check whether FFmpeg is ready for WAVE inspection without starting a load.
-pub fn ffmpeg_is_loaded() -> bool {
-    ffmpeg::is_loaded()
-}
+pub use ffmpeg::is_loaded as ffmpeg_is_loaded;
 
 /// Wait for the process-wide explicit load to publish success or failure.
 /// Does not start loading; without FFmpeg support this remains pending.
-pub async fn ffmpeg_load_completed() {
-    ffmpeg::load_completed().await;
-}
+pub use ffmpeg::load_completed as ffmpeg_load_completed;
 
 /// Immutable click-time description of the actual source and active processing.
 /// A persisted processing graph is intentionally not consulted by a scan.

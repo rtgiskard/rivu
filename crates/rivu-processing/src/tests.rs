@@ -1,4 +1,4 @@
-use super::export::prepare_export;
+use super::export::prepare_encoded_export;
 use super::render::ProgressReporter;
 use super::*;
 use rivu_audio::test_support::write_float_wav;
@@ -2144,7 +2144,8 @@ fn explicit_wav_export_is_atomic_and_no_clobber() {
     let pcm = service.results()[0].outputs.vocals.as_ref().unwrap();
     let destination = directory.path().join("export.wav");
     let (temporary, canonical) =
-        prepare_export(pcm, &destination, &AtomicBool::new(false), |_, _| {}).unwrap();
+        prepare_encoded_export(pcm, &destination, None, &AtomicBool::new(false), |_, _| {})
+            .unwrap();
     assert!(!destination.exists());
     temporary.persist_noclobber(canonical).unwrap();
     let mut reader = hound::WavReader::open(&destination).unwrap();
@@ -2156,14 +2157,19 @@ fn explicit_wav_export_is_atomic_and_no_clobber() {
         .collect::<std::result::Result<_, _>>()
         .unwrap();
     assert_eq!(decoded, PCM);
-    assert!(prepare_export(pcm, &destination, &AtomicBool::new(false), |_, _| {}).is_err());
+    assert!(
+        prepare_encoded_export(pcm, &destination, None, &AtomicBool::new(false), |_, _| {})
+            .is_err()
+    );
     let cancelled = directory.path().join("cancelled.wav");
-    assert!(prepare_export(pcm, &cancelled, &AtomicBool::new(true), |_, _| {}).is_err());
+    assert!(
+        prepare_encoded_export(pcm, &cancelled, None, &AtomicBool::new(true), |_, _| {}).is_err()
+    );
     assert!(!cancelled.exists());
     let before = fs::read_dir(directory.path()).unwrap().count();
     let cancel = AtomicBool::new(false);
     let mut wrote_frames = false;
-    prepare_export(pcm, &cancelled, &cancel, |done, _| {
+    prepare_encoded_export(pcm, &cancelled, None, &cancel, |done, _| {
         if done > 0 {
             wrote_frames = true;
             cancel.store(true, Ordering::Release);
@@ -2177,7 +2183,7 @@ fn explicit_wav_export_is_atomic_and_no_clobber() {
 
     let raced = directory.path().join("raced.wav");
     let (temporary, canonical) =
-        prepare_export(pcm, &raced, &AtomicBool::new(false), |_, _| {}).unwrap();
+        prepare_encoded_export(pcm, &raced, None, &AtomicBool::new(false), |_, _| {}).unwrap();
     fs::write(&raced, b"created after preparation").unwrap();
     let error = temporary.persist_noclobber(canonical).unwrap_err();
     drop(error);
@@ -2204,12 +2210,13 @@ fn retained_wav_export_respects_pcm_slice_across_blocks() {
     for (start, frames) in [(4079, 4200), (10_000, 0)] {
         let view = pcm.slice_frames(start, frames).unwrap();
         let mut progress = 0;
-        let (temporary, _) = prepare_export(&view, &destination, &cancel, |done, total| {
-            assert_eq!(total, frames);
-            assert!((progress..=total).contains(&done));
-            progress = done;
-        })
-        .unwrap();
+        let (temporary, _) =
+            prepare_encoded_export(&view, &destination, None, &cancel, |done, total| {
+                assert_eq!(total, frames);
+                assert!((progress..=total).contains(&done));
+                progress = done;
+            })
+            .unwrap();
         assert_eq!(progress, frames);
         let decoded = hound::WavReader::open(temporary.path())
             .unwrap()
@@ -2254,7 +2261,7 @@ fn wav_export_preserves_side_speakers_and_reorders_custom_frames() {
         let pcm = builder.finish().unwrap();
         let destination = directory.path().join(format!("{name}.wav"));
         let (temporary, canonical) =
-            prepare_export(&pcm, &destination, &cancel, |_, _| {}).unwrap();
+            prepare_encoded_export(&pcm, &destination, None, &cancel, |_, _| {}).unwrap();
         temporary.persist_noclobber(canonical).unwrap();
         assert_eq!(pcm.layout().as_ref(), layout.as_ref());
         assert_eq!(samples(&pcm), input);

@@ -544,7 +544,7 @@ impl ArtworkManager {
     ) -> Result<Option<Arc<ArtworkFile>>, EmbeddedError> {
         let (file, before) = rivu_utils::regular_file::RegularFile::open_with_metadata(source.path)
             .map_err(|_| EmbeddedError::Read)?;
-        let image = crate::read_regular_artwork(&file, limit, |bytes| self.image_uri(bytes, limit))
+        let image = crate::read_artwork(&file, limit, |bytes| self.image_uri(bytes, limit))
             .map_err(|error| {
                 tracing::debug!(path = %source.path.display(), error = %error, "Reading embedded artwork");
                 EmbeddedError::Read

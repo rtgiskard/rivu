@@ -360,7 +360,7 @@ mod tests {
         assert_eq!(inserted, 3);
         assert_eq!(added, 2);
         assert!(impacts.structure);
-        assert!(store.queue_state().unwrap().current_id.is_none());
+        assert!(store.queue_projection().unwrap().current_id.is_none());
         let expected: Vec<_> = store
             .queue_page(None, 0, 10)
             .unwrap()
@@ -404,7 +404,7 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        let before = store.queue_state().unwrap();
+        let before = store.queue_projection().unwrap();
         store.conn.execute_batch("CREATE TEMP TRIGGER reject_admission BEFORE INSERT ON playlist_entries WHEN new.playlist_id=0 BEGIN SELECT RAISE(ABORT,'rejected queue write'); END;").unwrap();
         assert!(store.admit_external_queue(&next, None, None).is_err());
         assert!(
@@ -416,7 +416,7 @@ mod tests {
                 .is_none()
         );
         assert_eq!(store.track_count().unwrap(), 1);
-        assert_eq!(store.queue_state().unwrap(), before);
+        assert_eq!(store.queue_projection().unwrap(), before);
     }
 
     #[test]
@@ -426,7 +426,7 @@ mod tests {
         store.admit_external_queue(&existing, None, None).unwrap();
         let current_id = store.queue_ids().unwrap()[0];
         store.set_queue_current(Some(current_id)).unwrap();
-        let before = store.queue_state().unwrap();
+        let before = store.queue_projection().unwrap();
         let prepared = admission(
             &["/outside/first.wav", "/outside/unresolved.wav"],
             vec![0, 1, 0],
@@ -439,7 +439,7 @@ mod tests {
                 .is_err()
         );
         assert_eq!(store.track_count().unwrap(), 1);
-        assert_eq!(store.queue_state().unwrap(), before);
+        assert_eq!(store.queue_projection().unwrap(), before);
         assert!(
             store
                 .track_id_for_identity(crate::store::TrackIdentity::File(Path::new(
@@ -459,7 +459,10 @@ mod tests {
         assert_eq!(inserted, 3);
         assert_eq!(added, 2);
         assert_eq!(store.queue_id_at(3).unwrap(), Some(current_id));
-        assert_eq!(store.queue_state().unwrap().current_id, Some(current_id));
+        assert_eq!(
+            store.queue_projection().unwrap().current_id,
+            Some(current_id)
+        );
     }
 
     #[test]
@@ -470,7 +473,7 @@ mod tests {
         let old = store.queue_ids().unwrap();
         store.set_queue_current(Some(old[1])).unwrap();
         let prepared = admission(&["/outside/new.wav"], vec![0, 0]);
-        let before = store.queue_state().unwrap();
+        let before = store.queue_projection().unwrap();
         let (inserted, _, _) = store
             .admit_external_queue(&prepared, Some(1), Some(old[1]))
             .unwrap();
@@ -483,7 +486,7 @@ mod tests {
             store.queue_ids().unwrap(),
             vec![old[0], inserted[0], inserted[1], old[1]]
         );
-        let after = store.queue_state().unwrap();
+        let after = store.queue_projection().unwrap();
         assert_eq!(after.current_id, before.current_id);
         assert_eq!(after.current_position, Some(3));
     }

@@ -10,7 +10,7 @@ fn directory_selections_deduplicate_atomically_without_capping_playlists() {
         PathBuf::from("/music/A"),
     ];
     store.enqueue_sources(&directories, &[1, 1], None).unwrap();
-    assert_eq!(store.queue_state().unwrap().total, 5000);
+    assert_eq!(store.queue_projection().unwrap().total, 5000);
     assert_eq!(
         store.queue_page(None, 4999, 1).unwrap().rows[0].track.id,
         5000
@@ -144,7 +144,7 @@ fn collection_transfer_failures_preserve_queue_and_playlist_positions() {
         revision: 0,
     };
     let queue = store.queue_page(None, 0, 20).unwrap();
-    let queue_state = store.queue_state().unwrap();
+    let queue_state = store.queue_projection().unwrap();
     let entries = store.playlist_entries_page(playlist, None, 0, 20).unwrap();
     let playlist_revision = 0;
     // Abort on a later row, after the destination gap has already been opened.
@@ -168,7 +168,7 @@ fn collection_transfer_failures_preserve_queue_and_playlist_positions() {
             "{error:#}"
         );
         assert_eq!(store.queue_page(None, 0, 20).unwrap(), queue);
-        assert_eq!(store.queue_state().unwrap(), queue_state);
+        assert_eq!(store.queue_projection().unwrap(), queue_state);
         assert_eq!(
             store.playlist_entries_page(playlist, None, 0, 20).unwrap(),
             entries
@@ -308,7 +308,7 @@ fn empty_playlist_transfers_still_validate_destination_and_index() {
     ] {
         assert!(store.transfer_collection(&source, destination).is_err());
     }
-    assert_eq!(store.queue_state().unwrap().total, 0);
+    assert_eq!(store.queue_projection().unwrap().total, 0);
     assert!(store.playlist_track_ids(target, 10).unwrap().is_empty());
     assert_eq!(
         store

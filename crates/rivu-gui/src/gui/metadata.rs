@@ -1277,14 +1277,6 @@ fn metadata_row(first: impl IntoElement + Styled, second: impl IntoElement + Sty
         .child(second.flex_1().flex_basis(gpui::rems(16.)).min_w_0().h_6())
 }
 
-fn metadata_group(
-    theme: &'static rivu_format::palette::Palette,
-    title: impl IntoElement,
-    content: impl IntoElement,
-) -> Div {
-    section_group(theme, title, content)
-}
-
 impl Metadata {
     pub(in crate::gui) fn render_panel(
         &mut self,
@@ -1606,7 +1598,7 @@ impl Metadata {
                     .when_some(source_status, |content, status| {
                         content.child(caption(theme, status).whitespace_normal())
                     })
-                    .child(metadata_group(
+                    .child(section_group(
                         theme,
                         self.tr("gl-file"),
                         column()
@@ -1670,7 +1662,7 @@ impl Metadata {
                                 .child(caption(theme, self.tr("gl-cue-range-note")))
                             }),
                     ))
-                    .child(metadata_group(
+                    .child(section_group(
                         theme,
                         self.tr("gl-metadata"),
                         metadata_rows(
@@ -1682,7 +1674,7 @@ impl Metadata {
                             cx,
                         ),
                     ))
-                    .child(metadata_group(
+                    .child(section_group(
                         theme,
                         row()
                             .gap_2()

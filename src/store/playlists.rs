@@ -1684,7 +1684,7 @@ mod occurrence_tests {
         let before = store.playlist_entries_page(playlist, None, 0, 20)?.rows;
         let other_before = store.playlist_entries_page(other, None, 0, 20)?;
         let queue = store.queue_page(None, 0, 20)?;
-        let state = store.queue_state()?;
+        let state = store.queue_projection()?;
         assert!(store.deduplicate_playlist(playlist)?);
         let rows = store.playlist_entries_page(playlist, None, 0, 20)?.rows;
         assert_eq!(
@@ -1707,9 +1707,9 @@ mod occurrence_tests {
             other_before
         );
         assert_eq!(store.queue_page(None, 0, 20)?, queue);
-        assert_eq!(store.queue_state()?, state);
+        assert_eq!(store.queue_projection()?, state);
         assert!(store.deduplicate_queue()?);
-        assert_eq!(store.queue_state()?.current_id, Some(current));
+        assert_eq!(store.queue_projection()?.current_id, Some(current));
         assert_eq!(store.queue_ids()?[0], current);
         assert_eq!(
             store.playlist_entries_page(playlist, None, 0, 20)?.rows,
@@ -1741,7 +1741,7 @@ mod occurrence_tests {
         let store = fixture()?;
         store.enqueue_tracks(&[1, 1, 2])?;
         let queue = store.queue_page(None, 0, 20)?;
-        let state = store.queue_state()?;
+        let state = store.queue_projection()?;
         assert!(store.playlist_ids()?.is_empty());
         assert_eq!(store.playlist_summary_page(None, 0, 20)?.total, 0);
         assert!(
@@ -1785,7 +1785,7 @@ mod occurrence_tests {
         assert!(store.deduplicate_playlist(999).is_err());
         assert!(store.replace_queue_from_playlist(0).is_err());
         assert_eq!(store.queue_page(None, 0, 20)?, queue);
-        assert_eq!(store.queue_state()?, state);
+        assert_eq!(store.queue_projection()?, state);
         Ok(())
     }
 
@@ -1885,7 +1885,7 @@ mod occurrence_tests {
         assert_eq!(impact.playlists, [first, other]);
         assert_eq!(store.playlist_track_ids(first, 20)?, [2]);
         assert_eq!(store.playlist_track_ids(other, 20)?, [3]);
-        assert_eq!(store.queue_state()?.total, 0);
+        assert_eq!(store.queue_projection()?.total, 0);
         Ok(())
     }
 }

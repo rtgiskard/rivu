@@ -3141,9 +3141,7 @@ impl AudioProcessing {
         }
         self.retire_export_inputs(window, cx);
         let body = match self.page {
-            Page::Graph => self
-                .routing_graph_view(panel, window, cx)
-                .into_any_element(),
+            Page::Graph => self.graph_workspace(panel, window, cx).into_any_element(),
             Page::Results => self.processing_results_view(panel, cx).into_any_element(),
             page => {
                 let body = match page {

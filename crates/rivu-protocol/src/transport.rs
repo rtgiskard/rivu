@@ -338,7 +338,7 @@ pub async fn write_error_frame<S: AsyncWrite + Unpin>(
     buffer: &mut Vec<u8>,
     error: impl Into<String>,
 ) -> Result<()> {
-    let response = error_frame(error);
+    let response = WireResponse::Error(error.into());
     write_frame_buffered(stream, &response, buffer).await
 }
 
@@ -369,10 +369,6 @@ pub async fn read_response_frame<S: AsyncRead + Unpin>(
     pending: &mut BytesMut,
 ) -> Result<WireResponse> {
     read_decoded_frame(stream, MAX_RESPONSE, pending, decode_response_frame).await?
-}
-
-pub fn error_frame(error: impl Into<String>) -> WireResponse {
-    WireResponse::Error(error.into())
 }
 
 pub fn unpack_error(response: WireResponse) -> Result<WireResponse> {

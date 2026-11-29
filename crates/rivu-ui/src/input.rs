@@ -536,10 +536,6 @@ impl Input {
         utf8_range_from_utf16(&self.content, range)
     }
 
-    fn replace_range_from_utf16(&self, range: &Range<usize>) -> Range<usize> {
-        self.range_from_utf16(range)
-    }
-
     fn replace_selection(
         &mut self,
         range_utf16: Option<Range<usize>>,
@@ -553,7 +549,7 @@ impl Input {
         let new_text = single_line_text(new_text);
         let range = range_utf16
             .as_ref()
-            .map(|range| self.replace_range_from_utf16(range))
+            .map(|range| self.range_from_utf16(range))
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
         self.content = replacing_text(&self.content, &range, new_text.as_ref()).into();

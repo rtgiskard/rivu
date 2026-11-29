@@ -41,7 +41,7 @@ mod tests {
         // Only this exact test runs in the child, before any service thread
         // reads the environment.
         unsafe { std::env::set_var("RIVU_DESKTOP_INSTANCE", "7") };
-        let directory = crate::test_support::ipc::socket_test_directory();
+        let directory = rivu_utils::test_support::socket_test_directory();
         let error = crate::app::App::open_gui(
             directory.path().to_owned(),
             directory.path().join("config.toml"),
@@ -63,7 +63,7 @@ mod tests {
         if rivu_utils::test_support::run_in_subprocess(Duration::from_secs(15)) {
             return;
         }
-        let directory = crate::test_support::ipc::socket_test_directory();
+        let directory = rivu_utils::test_support::socket_test_directory();
         let owner = crate::ipc::SocketOwner::acquire(directory.path()).unwrap();
         let mut runtime = crate::core::CoreRuntime::start(
             directory.path(),

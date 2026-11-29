@@ -130,10 +130,6 @@ impl SearchField {
         cx.notify();
     }
 
-    pub fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.focus(window, cx);
-    }
-
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.timer.take();
         self.generation = self.generation.wrapping_add(1);
@@ -236,7 +232,7 @@ impl Render for SearchField {
                             IconButtonStyle::Surface,
                             IconButtonDensity::Regular,
                             cx,
-                            |this, window, cx| this.toggle(window, cx),
+                            |this, window, cx| this.focus(window, cx),
                         ),
                 )
                 .into_any_element();
@@ -263,7 +259,7 @@ impl Render for SearchField {
                         IconButtonStyle::Surface,
                         IconButtonDensity::Regular,
                         cx,
-                        |this, window, cx| this.toggle(window, cx),
+                        |this, window, cx| this.focus(window, cx),
                     )
                     .border_0()
                     .p_1()

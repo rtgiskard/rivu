@@ -168,7 +168,7 @@ fn playback_precision_upgrade_is_source_conditional_and_idempotent() {
     let source = store.playback_source(&track).unwrap().unwrap();
     assert!(!store.upgrade_bitrate(&source, 192_000, false).unwrap());
     assert!(!store.upgrade_bitrate(&source, 0, true).unwrap());
-    let before = store.queue_state().unwrap();
+    let before = store.queue_projection().unwrap();
     // Precision itself is content, even when the numerical value is unchanged.
     assert!(store.upgrade_bitrate(&source, 128_000, true).unwrap());
     let exact = store.track(track.id).unwrap().unwrap();
@@ -201,11 +201,11 @@ fn playback_precision_upgrade_is_source_conditional_and_idempotent() {
             .unwrap()
             .bitrate_exact
     );
-    let revision = store.queue_state().unwrap();
+    let revision = store.queue_projection().unwrap();
     assert_eq!(revision, before);
     assert!(!store.upgrade_bitrate(&source, 256_000, true).unwrap());
     assert!(!store.upgrade_bitrate(&source, 256_000, false).unwrap());
-    assert_eq!(store.queue_state().unwrap(), revision);
+    assert_eq!(store.queue_projection().unwrap(), revision);
     assert!(store.playback_source(&exact).unwrap().is_none());
 
     // Ordinary and forced probes can both arrive after the playback result.
@@ -218,7 +218,7 @@ fn playback_precision_upgrade_is_source_conditional_and_idempotent() {
                 .changed
         );
         assert_eq!(store.track(track.id).unwrap().unwrap(), exact);
-        assert_eq!(store.queue_state().unwrap(), revision);
+        assert_eq!(store.queue_projection().unwrap(), revision);
     }
     drop(store);
     let store = Store::open(&database).unwrap();
@@ -324,7 +324,7 @@ fn decoder_hint_persists_without_overwriting_track_state() {
     store.increment_play_count(native).unwrap();
     expected[0] = store.track(native).unwrap().unwrap(); // populate the cache
     store.enqueue_tracks(&[native, native, ffmpeg]).unwrap();
-    let queue_before_hint = store.queue_state().unwrap();
+    let queue_before_hint = store.queue_projection().unwrap();
     let page_before_hint = store.queue_page(None, 0, 10).unwrap();
     store
         .edit_track(native, None, None, None, Some(DecoderHint::Native), None)
@@ -334,7 +334,7 @@ fn decoder_hint_persists_without_overwriting_track_state() {
         .unwrap();
     expected[0].decoder_hint = DecoderHint::Native;
     expected[1].decoder_hint = DecoderHint::Ffmpeg;
-    assert_eq!(store.queue_state().unwrap(), queue_before_hint);
+    assert_eq!(store.queue_projection().unwrap(), queue_before_hint);
     assert_eq!(store.queue_page(None, 0, 10).unwrap(), page_before_hint);
     assert!(
         !store
@@ -609,7 +609,7 @@ fn release_date_patch_sets_clears_and_omits_without_queue_or_user_state_changes(
     store
         .set_queue_current(Some(store.queue_ids().unwrap()[0]))
         .unwrap();
-    let queue = store.queue_state().unwrap();
+    let queue = store.queue_projection().unwrap();
     let page = store.queue_page(None, 0, 10).unwrap();
     let playlist = store.create_playlist_with_tracks("Dates", &[id]).unwrap();
     assert_eq!(
@@ -628,7 +628,7 @@ fn release_date_patch_sets_clears_and_omits_without_queue_or_user_state_changes(
             store.track(id).unwrap().unwrap().release_date.as_deref(),
             expected
         );
-        assert_eq!(store.queue_state().unwrap(), queue);
+        assert_eq!(store.queue_projection().unwrap(), queue);
         assert_eq!(store.queue_page(None, 0, 10).unwrap(), page);
         assert_eq!(store.playlist_track_ids(playlist, 10).unwrap(), vec![id]);
         assert_eq!(

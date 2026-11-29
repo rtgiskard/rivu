@@ -4840,7 +4840,7 @@ fn quarantined_mix_completion_does_not_persist_pending_queue_selection() {
     source(directory.path());
     prepare_mix(&mut core);
     let retained_bytes = core.processing.memory_bytes();
-    let saved_current = core.store.queue_state().unwrap().current_id;
+    let saved_current = core.store.queue_projection().unwrap().current_id;
     let (connection, commands) = play_with_rejected_selection(&mut core, directory.path());
     connection
         .execute_batch("DROP TRIGGER reject_queue_selection")
@@ -4855,7 +4855,10 @@ fn quarantined_mix_completion_does_not_persist_pending_queue_selection() {
     let generation = core.transport.generation;
     core.database_outcome_uncertain();
     core.processing_event(event);
-    assert_eq!(core.store.queue_state().unwrap().current_id, saved_current);
+    assert_eq!(
+        core.store.queue_projection().unwrap().current_id,
+        saved_current
+    );
     assert!(core.transport.selection_pending);
     assert_eq!(core.transport.generation, generation);
     assert!(recorded_audio(&audio_port(&mut core), &commands).is_empty());
@@ -4929,7 +4932,7 @@ fn scan_saving_settles_pending_selection_before_mix_handoff() {
         ScanPhase::Saving
     );
     assert!(!core.transport.selection_pending);
-    assert_eq!(core.store.queue_state().unwrap().current_id, Some(1));
+    assert_eq!(core.store.queue_projection().unwrap().current_id, Some(1));
 
     // Saving remains active until Core consumes its completion. Holding another
     // writer here makes any attempted queue write fail instead of hiding it.
@@ -4955,7 +4958,7 @@ fn scan_queue_recovery_failure_preserves_playback_and_pending_mix() {
     let scanned = directory.path().join("new.wav");
     write_pcm_frames(&scanned, 100);
     prepare_mix(&mut core);
-    let saved_current = core.store.queue_state().unwrap().current_id;
+    let saved_current = core.store.queue_projection().unwrap().current_id;
     let (connection, _commands) = play_with_rejected_selection(&mut core, directory.path());
     core.audition_processing(1, AuditionMode::Mix, 0.0, 0.0)
         .unwrap();
@@ -4978,7 +4981,10 @@ fn scan_queue_recovery_failure_preserves_playback_and_pending_mix() {
     assert_eq!(status.progress.phase, ScanPhase::Failed);
     assert!(!status.library_committed);
     assert!(core.transport.selection_pending);
-    assert_eq!(core.store.queue_state().unwrap().current_id, saved_current);
+    assert_eq!(
+        core.store.queue_projection().unwrap().current_id,
+        saved_current
+    );
     let inserted: bool = connection
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM tracks WHERE path=?1)",
@@ -5019,7 +5025,7 @@ fn optimization_settles_pending_selection_before_stopped_graph_handoff() {
     let generation = core.transport.generation;
     core.command(Command::OptimizeDatabase).unwrap();
     assert!(!core.transport.selection_pending);
-    assert_eq!(core.store.queue_state().unwrap().current_id, Some(1));
+    assert_eq!(core.store.queue_projection().unwrap().current_id, Some(1));
 
     // Core still owns maintenance until it consumes the worker completion.
     core.processing_event(graph);
@@ -5045,7 +5051,7 @@ fn optimization_settles_pending_selection_before_stopped_graph_handoff() {
 fn optimization_queue_recovery_failure_preserves_stopped_graph() {
     let (directory, mut core) = fixture();
     source(directory.path());
-    let saved_current = core.store.queue_state().unwrap().current_id;
+    let saved_current = core.store.queue_projection().unwrap().current_id;
     let (connection, _commands) = play_with_rejected_selection(&mut core, directory.path());
     core.stop().unwrap();
     let target = graph_port(2, 0);
@@ -5057,7 +5063,10 @@ fn optimization_queue_recovery_failure_preserves_stopped_graph() {
     assert!(core.command(Command::OptimizeDatabase).is_err());
     assert!(core.active_optimization.is_none());
     assert!(core.transport.selection_pending);
-    assert_eq!(core.store.queue_state().unwrap().current_id, saved_current);
+    assert_eq!(
+        core.store.queue_projection().unwrap().current_id,
+        saved_current
+    );
     assert_eq!(core.state.playback.status, PlaybackStatus::Stopped);
     assert_eq!(core.transport.generation, generation);
     assert_eq!(core.processing.active_id().unwrap(), id);

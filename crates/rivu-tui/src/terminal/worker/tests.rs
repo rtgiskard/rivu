@@ -1,9 +1,9 @@
 use super::*;
-use rivu::test_support::ipc::{SocketTestDirectory, socket_test_directory};
 use rivu_protocol::model::Command;
 use rivu_protocol::query_tracking::QueryTracker;
 use rivu_protocol::response::QueryRevisions;
 use rivu_protocol::test_support as ipc;
+use rivu_utils::test_support::{SocketTestDirectory, socket_test_directory};
 use std::time::Duration;
 
 #[test]
@@ -75,7 +75,7 @@ fn queue_request(
     }
     .own(&state);
     tracker.cancel();
-    let submission = tracker.submit(demand.protocol_query(), revisions);
+    let submission = tracker.submit(demand.query(), revisions);
     QueryRequest {
         demand: Arc::new(demand),
         submission,

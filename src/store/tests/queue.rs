@@ -171,7 +171,7 @@ fn persistent_queue_accepts_entire_large_library_pages_restarts_and_saves_playli
     store
         .enqueue_sources(&[PathBuf::from("/music")], &[], None)
         .unwrap();
-    let state = store.queue_state().unwrap();
+    let state = store.queue_projection().unwrap();
     assert_eq!(state.total, 200_000);
     assert!(serde_json::to_vec(&state).unwrap().len() < 160);
     let last = store.queue_page(None, 199_936, 256).unwrap();
@@ -205,18 +205,18 @@ fn persistent_queue_accepts_entire_large_library_pages_restarts_and_saves_playli
     );
     drop(store);
     let store = Store::open(&path).unwrap();
-    let before = store.queue_state().unwrap();
+    let before = store.queue_projection().unwrap();
     assert_eq!(before.current_id, Some(current));
     assert_eq!(before.current_position, Some(199_999));
     assert_eq!(before.total, 200_000);
     assert!(store.enqueue_tracks(&[1, 999_999]).is_err());
-    assert_eq!(store.queue_state().unwrap(), before);
+    assert_eq!(store.queue_projection().unwrap(), before);
     assert!(store.queue_entry_locations(None, &[current; 257]).is_err());
     store
         .conn
         .execute("INSERT INTO tracks(path) VALUES('/music/later.wav')", [])
         .unwrap();
-    assert_eq!(store.queue_state().unwrap().total, 200_000);
+    assert_eq!(store.queue_projection().unwrap().total, 200_000);
 }
 
 #[test]
@@ -246,9 +246,9 @@ fn queue_interval_deletion_preserves_survivors_positions_and_current_identity() 
         }
         if removed == [0] {
             // Reject a mixed selection, then retry with just the valid occurrence.
-            let before = store.queue_state().unwrap();
+            let before = store.queue_projection().unwrap();
             assert!(store.remove_queue_entries(&[ids[0], 9999]).is_err());
-            assert_eq!(store.queue_state().unwrap(), before);
+            assert_eq!(store.queue_projection().unwrap(), before);
             assert_eq!(store.queue_ids().unwrap(), ids);
         }
         store.remove_queue_entries(&requested).unwrap();
@@ -264,7 +264,7 @@ fn queue_interval_deletion_preserves_survivors_positions_and_current_identity() 
         for (position, (row, &id)) in page.rows.iter().zip(&expected).enumerate() {
             assert_eq!((row.id, row.position), (id, position));
         }
-        let state = store.queue_state().unwrap();
+        let state = store.queue_projection().unwrap();
         assert_eq!(
             state.current_id,
             expected.contains(&ids[4]).then_some(ids[4])
@@ -310,9 +310,12 @@ fn queue_dedup_compacts_original_slots_while_retaining_any_playing_occurrence() 
                 .map(|(position, &id)| (id, position as i64 + 1, position))
                 .collect::<Vec<_>>()
         );
-        assert_eq!(store.queue_state().unwrap().current_id, Some(ids[current]));
         assert_eq!(
-            store.queue_state().unwrap().current_position,
+            store.queue_projection().unwrap().current_id,
+            Some(ids[current])
+        );
+        assert_eq!(
+            store.queue_projection().unwrap().current_position,
             expected.iter().position(|&id| id == ids[current])
         );
     }
@@ -336,12 +339,12 @@ fn queue_dedup_uses_first_position_not_allocation_order_and_track_deletes_remove
     assert!(has_members);
     assert_eq!(store.playlist_track_ids(playlist, 2).unwrap(), [1, 2]);
     store.set_queue_current(Some(ids[2])).unwrap();
-    let before = store.queue_state().unwrap();
+    let before = store.queue_projection().unwrap();
     assert!(store.remove_tracks(&[1, 999]).is_err());
-    assert_eq!(store.queue_state().unwrap(), before);
+    assert_eq!(store.queue_projection().unwrap(), before);
     store.remove_tracks(&[1, 1]).unwrap();
     assert_eq!(store.queue_ids().unwrap(), [ids[1]]);
-    assert_eq!(store.queue_state().unwrap().current_id, None);
+    assert_eq!(store.queue_projection().unwrap().current_id, None);
     assert_eq!(store.queue_page(None, 0, 1).unwrap().rows[0].position, 0);
     assert_eq!(store.playlist_track_ids(playlist, 2).unwrap(), [2]);
     store
@@ -349,7 +352,7 @@ fn queue_dedup_uses_first_position_not_allocation_order_and_track_deletes_remove
         .execute("UPDATE tracks SET missing=1 WHERE id=2", [])
         .unwrap();
     store.remove_missing_tracks().unwrap();
-    assert_eq!(store.queue_state().unwrap().total, 0);
+    assert_eq!(store.queue_projection().unwrap().total, 0);
     assert_eq!(
         store
             .playlist_entries_page(playlist, None, 0, 1)

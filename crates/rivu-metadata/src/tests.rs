@@ -267,7 +267,7 @@ fn unsupported_content_has_no_tags_or_artwork() {
     assert_eq!(read_playback_tags(&file).unwrap(), None);
     assert_eq!(read_playback_peak(&file).unwrap(), None);
     assert_eq!(
-        read_artwork(file.into_file(), 1024, |data| Some(data.to_vec())).unwrap(),
+        read_artwork(&file, 1024, |data| Some(data.to_vec())).unwrap(),
         None
     );
 }
@@ -287,7 +287,7 @@ fn supported_untagged_content_has_empty_tags() {
     );
     assert_eq!(read_playback_peak(&file).unwrap(), None);
     assert_eq!(
-        read_artwork(file.into_file(), 1024, |data| Some(data.to_vec())).unwrap(),
+        read_artwork(&file, 1024, |data| Some(data.to_vec())).unwrap(),
         None
     );
 }
@@ -298,22 +298,17 @@ fn artwork_is_content_detected_and_bounded() {
     let path = dir.path().join("misleading.mp3");
     let image = PNG_IMAGE;
     fs::write(&path, flac(&[], Some(image))).unwrap();
+    let file = RegularFile::open(&path).unwrap();
     assert_eq!(
-        read_artwork(File::open(&path).unwrap(), image.len(), |data| Some(
-            data.to_vec()
-        ))
-        .unwrap(),
+        read_artwork(&file, image.len(), |data| Some(data.to_vec())).unwrap(),
         Some(image.to_vec())
     );
     assert_eq!(
-        read_artwork(File::open(&path).unwrap(), image.len() - 1, |data| Some(
-            data.to_vec()
-        ))
-        .unwrap(),
+        read_artwork(&file, image.len() - 1, |data| Some(data.to_vec())).unwrap(),
         None
     );
     assert_eq!(
-        read_artwork(File::open(path).unwrap(), 0, |data| Some(data.to_vec())).unwrap(),
+        read_artwork(&file, 0, |data| Some(data.to_vec())).unwrap(),
         None
     );
 }
@@ -821,7 +816,7 @@ fn title_edit_preserves_a_legacy_embedded_cover() {
         flac(&["TITLE=Old", &coverart, "COVERARTMIME=image/png"], None),
     )
     .unwrap();
-    let original = read_artwork(File::open(&path).unwrap(), 1024, |bytes| {
+    let original = read_artwork(&RegularFile::open(&path).unwrap(), 1024, |bytes| {
         Some(bytes.to_vec())
     })
     .unwrap()
@@ -834,7 +829,7 @@ fn title_edit_preserves_a_legacy_embedded_cover() {
         },
     )
     .unwrap();
-    let edited = read_artwork(File::open(&path).unwrap(), 1024, |bytes| {
+    let edited = read_artwork(&RegularFile::open(&path).unwrap(), 1024, |bytes| {
         Some(bytes.to_vec())
     })
     .unwrap()
@@ -859,8 +854,9 @@ fn artwork_prefers_first_accepted_front_then_other_pictures() {
     .concat();
     let mut file = tempfile::tempfile().unwrap();
     file.write_all(&tagged_wav(&frames, false)).unwrap();
+    let file = RegularFile::from_file(file).unwrap();
     let mut offered = Vec::new();
-    let selected = read_artwork(file.try_clone().unwrap(), 1024, |data| {
+    let selected = read_artwork(&file, 1024, |data| {
         offered.push(data.to_vec());
         (data == b"accepted").then_some(data.len())
     })
@@ -869,7 +865,7 @@ fn artwork_prefers_first_accepted_front_then_other_pictures() {
     assert_eq!(offered, [b"rejected".to_vec(), b"accepted".to_vec()]);
 
     offered.clear();
-    let selected = read_artwork(file, 1024, |data| {
+    let selected = read_artwork(&file, 1024, |data| {
         offered.push(data.to_vec());
         (data == b"other").then_some(data.len())
     })

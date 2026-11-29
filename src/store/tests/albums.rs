@@ -76,7 +76,7 @@ fn albums_are_directory_scoped_compilations_with_ordered_whole_queue_actions() {
         assert!(count.rows.is_empty());
     }
     store.replace_queue_with_album(&large).unwrap();
-    assert_eq!(store.queue_state().unwrap().total, MAX_QUERY_ROWS + 3);
+    assert_eq!(store.queue_projection().unwrap().total, MAX_QUERY_ROWS + 3);
     let before = store.queue_ids().unwrap();
     assert!(
         store
@@ -189,7 +189,7 @@ fn album_eligibility_matches_unicode_trim_without_normalizing_identity_or_droppi
         .set_queue_current(Some(store.queue_ids().unwrap()[1]))
         .unwrap();
     let queue = store.queue_page(None, 0, 24).unwrap();
-    let state = store.queue_state().unwrap();
+    let state = store.queue_projection().unwrap();
     let entries = store.playlist_entries_page(playlist, None, 0, 100).unwrap();
     assert_eq!(entries.total, total);
     for sort in [AlbumSort::Title, AlbumSort::Artist] {
@@ -236,7 +236,7 @@ fn album_eligibility_matches_unicode_trim_without_normalizing_identity_or_droppi
             }
             assert!(store.replace_queue_with_album(&key).is_err());
             assert_eq!(store.queue_page(None, 0, 24).unwrap(), queue);
-            assert_eq!(store.queue_state().unwrap(), state);
+            assert_eq!(store.queue_projection().unwrap(), state);
         }
     }
     assert_eq!(
@@ -380,7 +380,7 @@ fn album_search_matches_effective_metadata_without_filtering_members() {
         2
     );
     store.replace_queue_with_album(&album.key).unwrap();
-    assert_eq!(store.queue_state().unwrap().total, 2);
+    assert_eq!(store.queue_projection().unwrap().total, 2);
     assert_eq!(
         store
             .albums_page(Some("SHARED"), AlbumSort::Title, 0, 24)

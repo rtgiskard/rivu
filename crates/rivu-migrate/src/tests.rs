@@ -1,14 +1,9 @@
 use super::*;
-use rivu_utils::test_support::SocketTestDirectory;
+use rivu_utils::test_support::{SocketTestDirectory, socket_test_directory};
 use std::os::unix::{
     fs::{MetadataExt, symlink},
     net::UnixListener,
 };
-
-fn socket_test_directory() -> SocketTestDirectory {
-    let cache = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).join(".cache");
-    SocketTestDirectory::new_in(&cache)
-}
 
 fn fixture() -> (SocketTestDirectory, Options) {
     let directory = socket_test_directory();

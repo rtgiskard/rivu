@@ -176,8 +176,8 @@ mod tests {
         assert!(matches!(receive(stream), Request::Read { .. }));
     }
 
-    fn endpoint() -> (rivu::test_support::ipc::SocketTestDirectory, UnixListener) {
-        let directory = rivu::test_support::ipc::socket_test_directory();
+    fn endpoint() -> (rivu_utils::test_support::SocketTestDirectory, UnixListener) {
+        let directory = rivu_utils::test_support::socket_test_directory();
         let listener = UnixListener::bind_addr(&audio::address(directory.path()).unwrap()).unwrap();
         (directory, listener)
     }

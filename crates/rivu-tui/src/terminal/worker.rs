@@ -481,7 +481,7 @@ impl ReadDemand<'_> {
 }
 
 impl ReadSpec {
-    pub(super) fn protocol_query(&self) -> &Query {
+    pub(super) fn query(&self) -> &Query {
         &self.query
     }
 
@@ -594,10 +594,6 @@ impl ReadSpec {
             _ => false,
         }
     }
-
-    pub(super) fn query(&self) -> Query {
-        self.query.clone()
-    }
 }
 
 pub(super) struct QueryResult {
@@ -705,7 +701,7 @@ pub(super) fn spawn_query_worker(data_dir: &Path, instance_id: u32) -> Result<Qu
                 continue;
             }
             let result = session
-                .query_retained_until(job.request.demand.query(), job.ticket.cancelled())
+                .query_retained_until(job.request.demand.query().clone(), job.ticket.cancelled())
                 .map_err(WorkerFailure::from)
                 .and_then(|response| {
                     let view = response.result.map_err(WorkerFailure::from)?;
