@@ -89,6 +89,15 @@ impl<'s> WavReader<'s> {
         // When ffmpeg encodes wave to stdout the riff (parent) and data (child) chunk lengths are
         // (2^32)-1 since the size is not known ahead of time.
         let riff_data_len = if riff_len < u32::MAX { Some(riff_len - 4) } else { None };
+        // libsndfile may leave a RIFF length of 8 when recording stops before close.
+        let unfinished_file_len =
+            if riff_len == 8 && mss.is_seekable() { mss.byte_len() } else { None };
+        let riff_data_len = if let Some(len) = unfinished_file_len {
+            Some(u32::try_from(len.saturating_sub(mss.pos())).unwrap_or(u32::MAX))
+        }
+        else {
+            riff_data_len
+        };
 
         let mut riff_chunks =
             ChunksReader::<RiffWaveChunks>::new(riff_data_len, ByteOrder::LittleEndian);
@@ -148,7 +157,6 @@ impl<'s> WavReader<'s> {
 
                     // Record the bounds of the data chunk.
                     let data_start_pos = mss.pos();
-                    let data_end_pos = data.len.map(|len| data_start_pos + u64::from(len));
 
                     // Create the track.
                     let mut track = Track::new(0);
@@ -160,14 +168,28 @@ impl<'s> WavReader<'s> {
                         return decode_error("wav: missing format chunk");
                     };
 
+                    let data_len = if let Some(file_len) = unfinished_file_len {
+                        let block_size = packet_info.block_size.get();
+                        let available = file_len.saturating_sub(data_start_pos);
+                        let aligned = available - available % block_size;
+                        if data.len != Some(0) || aligned == 0 {
+                            return decode_error("wav: invalid unfinished data chunk");
+                        }
+                        Some(aligned)
+                    }
+                    else {
+                        data.len.map(u64::from)
+                    };
+                    let data_end_pos = data_len.map(|len| data_start_pos + len);
+
                     // Append Fact chunk fields to track.
                     if let Some(fact) = &fact {
                         append_fact_params(&mut track, fact);
                     }
 
                     // Append Data chunk fields to track.
-                    if let Some(data_len) = data.len {
-                        append_data_params(&mut track, u64::from(data_len), &packet_info);
+                    if let Some(data_len) = data_len {
+                        append_data_params(&mut track, data_len, &packet_info);
                     }
 
                     // Instantiate the reader.
@@ -333,5 +355,33 @@ impl FormatReader for WavReader<'_> {
         Self: 's,
     {
         self.reader
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use super::*;
+
+    #[test]
+    fn unfinished_float_wav_uses_complete_frames_at_eof() {
+        let mut wav = b"RIFF\x08\0\0\0WAVEfmt \x10\0\0\0\x03\0\x01\0\x80\x3e\0\0\0\xfa\0\0\x04\0\x20\0data\0\0\0\0".to_vec();
+        wav.extend_from_slice(&0.5f32.to_le_bytes());
+        wav.push(0xff);
+
+        let open = |bytes| {
+            let source = MediaSourceStream::new(Box::new(Cursor::new(bytes)), Default::default());
+            WavReader::try_new(source, Default::default())
+        };
+        let mut reader = open(wav.clone()).unwrap();
+        assert_eq!(reader.tracks()[0].num_frames, Some(1));
+        assert!(reader.next_packet().unwrap().is_some());
+        assert!(reader.next_packet().unwrap().is_none());
+
+        wav.truncate(44);
+        assert!(open(wav.clone()).is_err());
+        wav[4..8].copy_from_slice(&36u32.to_le_bytes());
+        assert!(open(wav).unwrap().next_packet().unwrap().is_none());
     }
 }
