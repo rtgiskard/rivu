@@ -27,6 +27,11 @@ impl WindowView {
             .fill(theme.text)
             .opacity(0.08);
         let copied_message = message.clone();
+        let display_message = if message.contains(['\r', '\n']) {
+            message.replace(['\r', '\n'], " ").into()
+        } else {
+            message
+        };
         let mut buttons = row().h_full().flex_shrink_0().gap_0().ml_4().child(
             IconButton::new(
                 if is_error {
@@ -99,7 +104,7 @@ impl WindowView {
                         .truncate()
                         .child(rivu_ui::truncated_label(
                             "footer-notification-label",
-                            message,
+                            display_message,
                         )),
                 )
                 .child(buttons)
