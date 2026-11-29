@@ -104,7 +104,7 @@ symphonia-format-riff = { path = "vendor/symphonia-format-riff" }
 
 # Pinned GPUI extensions maintained together in the independent renderer repository.
 [patch."https://github.com/zed-industries/zed"]
-gpui = { git = "https://github.com/rtgiskard/gpui-wgpu", rev = "20e94ceca3f3be0a71b3834cf319a4a239d316cf" }
-gpui_wgpu = { git = "https://github.com/rtgiskard/gpui-wgpu", rev = "20e94ceca3f3be0a71b3834cf319a4a239d316cf" }
-gpui_linux = { git = "https://github.com/rtgiskard/gpui-wgpu", rev = "20e94ceca3f3be0a71b3834cf319a4a239d316cf" }
-gpui_platform = { git = "https://github.com/rtgiskard/gpui-wgpu", rev = "20e94ceca3f3be0a71b3834cf319a4a239d316cf" }
+gpui = { git = "https://github.com/rtgiskard/gpui-wgpu", rev = "cfd4fc47a1c4eadfdffc4820333d9dc85da12cc2" }
+gpui_wgpu = { git = "https://github.com/rtgiskard/gpui-wgpu", rev = "cfd4fc47a1c4eadfdffc4820333d9dc85da12cc2" }
+gpui_linux = { git = "https://github.com/rtgiskard/gpui-wgpu", rev = "cfd4fc47a1c4eadfdffc4820333d9dc85da12cc2" }
+gpui_platform = { git = "https://github.com/rtgiskard/gpui-wgpu", rev = "cfd4fc47a1c4eadfdffc4820333d9dc85da12cc2" }

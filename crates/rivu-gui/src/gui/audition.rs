@@ -61,12 +61,12 @@ where
                 super::appearance::theme::set_theme(config.ui_theme, cx);
                 let font = super::appearance::fonts::resolve(&config.ui_font, cx);
                 super::appearance::fonts::publish(&font, config.ui_font_size_pt, cx);
-                let bounds = Bounds::centered(None, size(px(384.), px(100.)), cx);
+                let bounds = Bounds::centered(None, size(px(400.), px(100.)), cx);
                 cx.open_window(
                     WindowOptions {
                         window_bounds: Some(WindowBounds::Windowed(bounds)),
-                        window_min_size: Some(size(px(320.), px(100.))),
-                        is_resizable: false,
+                        window_min_size: Some(size(px(280.), px(86.))),
+                        open_floating: true,
                         titlebar: Some(TitlebarOptions {
                             title: Some("Rivu".into()),
                             ..Default::default()
