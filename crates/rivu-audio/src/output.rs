@@ -1119,6 +1119,11 @@ struct Sink {
     positions: String,
 }
 
+struct Port {
+    channel: Option<String>,
+    input: Option<(u32, Option<u32>)>,
+}
+
 struct Route {
     output_node: u32,
     output_port: u32,
@@ -1162,7 +1167,7 @@ struct Inventory {
     sinks: BTreeMap<u32, Sink>,
     default: Option<String>,
     default_metadata: Option<u32>,
-    ports: BTreeMap<u32, String>,
+    ports: BTreeMap<u32, Port>,
     links: BTreeMap<u32, Route>,
     // Registry callbacks revalidate before a process callback can consume PCM.
     route_validation: Option<RouteValidation>,
@@ -1170,6 +1175,29 @@ struct Inventory {
 }
 
 impl Inventory {
+    fn input_layout(&self, node: u32) -> Result<(Vec<Channel>, bool)> {
+        let mut ports = Vec::new();
+        for port in self.ports.values() {
+            let Some((owner, index)) = port.input else {
+                continue;
+            };
+            if owner != node {
+                continue;
+            }
+            let (Some(index), Some(channel)) = (index, port.channel.as_deref()) else {
+                bail!("PipeWire sink input port is missing a channel or port ID");
+            };
+            ports.push((index, channel));
+        }
+        ports.sort_unstable_by_key(|&(index, _)| index);
+        if ports.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            bail!("PipeWire sink input ports have duplicate port IDs");
+        }
+        let mono = matches!(ports.as_slice(), [(_, "MONO")]);
+        let speakers = parse_position_names(ports.into_iter().map(|(_, channel)| channel))?;
+        Ok((speakers, mono))
+    }
+
     fn sink(&self, name: &str) -> Option<&Sink> {
         self.sinks.values().find(|sink| sink.name == name)
     }
@@ -1269,9 +1297,18 @@ impl Connection {
                 };
                 let Some(props) = global.props else { return };
                 if global.type_ == pw::types::ObjectType::Port {
-                    if let Some(channel) = props.get("audio.channel") {
+                    let input = if props.get("port.direction") == Some("in") {
+                        props
+                            .get("node.id")
+                            .and_then(|id| id.parse().ok())
+                            .map(|node| (node, props.get("port.id").and_then(|id| id.parse().ok())))
+                    } else {
+                        None
+                    };
+                    let channel = props.get("audio.channel").map(str::to_owned);
+                    if channel.is_some() || input.is_some() {
                         let mut state = state.borrow_mut();
-                        state.ports.insert(global.id, channel.to_owned());
+                        state.ports.insert(global.id, Port { channel, input });
                         state.changed();
                     }
                 } else if global.type_ == pw::types::ObjectType::Link {
@@ -1713,21 +1750,31 @@ fn run_stream(
     let control = owner.control;
     let target = connection.target(name)?;
     let follow_default = name.is_none();
-    let speakers = parse_positions(&target.positions).with_context(|| {
-        format!(
-            "PipeWire sink {} has no usable speaker layout ({:?})",
-            target.name, target.positions
-        )
-    })?;
+    let speakers;
     let (stream_layout, mapping, mono) = if auto_mix {
         (source_layout, Vec::new(), false)
     } else {
+        let layout = if target.positions.trim().is_empty() {
+            connection.inventory.borrow().input_layout(target.id)
+        } else {
+            parse_positions(&target.positions).map(|speakers| {
+                let mono = speakers == [Channel::FrontCenter] && target.positions.contains("MONO");
+                (speakers, mono)
+            })
+        };
+        let mono;
+        (speakers, mono) = layout.with_context(|| {
+            format!(
+                "PipeWire sink {} has no usable speaker layout ({:?})",
+                target.name, target.positions
+            )
+        })?;
         let mapping = channels::mapping(source_layout, &speakers)
             .with_context(|| format!("PipeWire sink {} cannot preserve this track", target.name))?;
         (
             speakers.as_slice(),
             identity_or_mapping(source_layout.len(), mapping),
-            speakers == [Channel::FrontCenter] && target.positions.contains("MONO"),
+            mono,
         )
     };
     if !mapping.is_empty() {
@@ -2191,6 +2238,12 @@ fn route_matches(
             .values()
             .filter(|route| route.output_node == source)
     };
+    let channel = |id| {
+        graph
+            .ports
+            .get(&id)
+            .and_then(|port| port.channel.as_deref())
+    };
     if auto_mix {
         let mut routes = routes();
         return routes
@@ -2205,8 +2258,8 @@ fn route_matches(
         routes()
             .filter(|route| {
                 route.input_node == target
-                    && graph.ports.get(&route.output_port).map(String::as_str) == Some(*speaker)
-                    && graph.ports.get(&route.input_port).map(String::as_str) == Some(*speaker)
+                    && channel(route.output_port) == Some(*speaker)
+                    && channel(route.input_port) == Some(*speaker)
             })
             .count()
             == 1
@@ -2215,9 +2268,14 @@ fn route_matches(
 
 fn parse_positions(text: &str) -> Result<Vec<Channel>> {
     let text = text.trim().trim_start_matches('[').trim_end_matches(']');
-    let positions: Vec<_> = text
-        .split(|c: char| c.is_whitespace() || c == ',')
-        .filter(|name| !name.is_empty())
+    parse_position_names(
+        text.split(|c: char| c.is_whitespace() || c == ',')
+            .filter(|name| !name.is_empty()),
+    )
+}
+
+fn parse_position_names<'a>(names: impl Iterator<Item = &'a str>) -> Result<Vec<Channel>> {
+    names
         .map(|name| {
             let name = name.trim_matches('"');
             if name == "MONO" {
@@ -2229,9 +2287,7 @@ fn parse_positions(text: &str) -> Result<Vec<Channel>> {
                 .find(|channel| channel.short_name() == name)
                 .with_context(|| format!("Unsupported or unspecified PipeWire speaker {name:?}"))
         })
-        .collect::<Result<_>>()?;
-    channels::mapping(&positions, &positions)?;
-    Ok(positions)
+        .collect()
 }
 
 fn all_channels() -> &'static [Channel] {
@@ -3752,18 +3808,60 @@ mod routing_tests {
             [FrontLeft, FrontRight, RearLeft, RearRight, FrontCenter, Lfe]
         );
         assert_eq!(parse_positions("[ MONO ]").unwrap(), [FrontCenter]);
-        for invalid in [
-            "",
-            "[]",
-            "[ FL FR UNKNOWN ]",
-            "[ FL FR AUX0 ]",
-            "[ FL FR FL ]",
-        ] {
+        for invalid in ["[ FL FR UNKNOWN ]", "[ FL FR AUX0 ]"] {
             assert!(parse_positions(invalid).is_err(), "{invalid}");
+        }
+        for invalid in ["", "[]", "[ FL FR FL ]"] {
+            let speakers = parse_positions(invalid).unwrap();
+            assert!(channels::mapping(&[FrontLeft, FrontRight], &speakers).is_err());
         }
         for channel in all_channels() {
             assert_eq!(parse_positions(channel.short_name()).unwrap(), [*channel]);
         }
+    }
+
+    fn port(channel: &str) -> Port {
+        Port {
+            channel: Some(channel.into()),
+            input: None,
+        }
+    }
+
+    #[test]
+    fn strict_fallback_uses_ordered_playback_ports_of_selected_sink() {
+        let mut graph = Inventory::default();
+        graph.ports.insert(
+            80,
+            Port {
+                input: Some((2, Some(0))),
+                ..port("FL")
+            },
+        );
+        graph.ports.insert(
+            70,
+            Port {
+                input: Some((2, Some(1))),
+                ..port("FR")
+            },
+        );
+        graph.ports.insert(90, port("FL"));
+        graph.ports.insert(
+            91,
+            Port {
+                input: Some((3, Some(0))),
+                ..port("MONO")
+            },
+        );
+        let (speakers, mono) = graph.input_layout(2).unwrap();
+        assert_eq!(speakers, [Channel::FrontLeft, Channel::FrontRight]);
+        assert!(!mono);
+        let surround = [Channel::FrontLeft, Channel::FrontRight, Channel::Lfe];
+        assert!(channels::mapping(&surround, &speakers).is_err());
+        graph.ports.get_mut(&70).unwrap().channel = Some("FL".into());
+        let (speakers, _) = graph.input_layout(2).unwrap();
+        assert!(channels::mapping(&[Channel::FrontLeft, Channel::FrontRight], &speakers).is_err());
+        graph.ports.get_mut(&70).unwrap().channel = None;
+        assert!(graph.input_layout(2).is_err());
     }
 
     #[test]
@@ -3772,8 +3870,8 @@ mod routing_tests {
         let mut graph = Inventory::default();
         for (index, speaker) in speakers.iter().enumerate() {
             let index = index as u32;
-            graph.ports.insert(100 + index, (*speaker).to_owned());
-            graph.ports.insert(200 + index, (*speaker).to_owned());
+            graph.ports.insert(100 + index, port(speaker));
+            graph.ports.insert(200 + index, port(speaker));
             graph.links.insert(
                 index,
                 Route {
@@ -3801,11 +3899,11 @@ mod routing_tests {
         });
         graph.validate_route();
         assert!(graph.route_confirmed.get());
-        graph.ports.insert(203, "FL".into());
+        graph.ports.get_mut(&203).unwrap().channel = Some("FL".into());
         graph.changed();
         assert!(!graph.route_confirmed.get());
         assert!(!route_matches(&graph, 1, 2, &speakers, false));
-        graph.ports.insert(203, "LFE".into());
+        graph.ports.get_mut(&203).unwrap().channel = Some("LFE".into());
         graph.changed();
         assert!(graph.route_confirmed.get());
         graph.links.get_mut(&4).unwrap().input_node = 3;
@@ -3821,8 +3919,8 @@ mod routing_tests {
         // A mono stream may expose stereo ports after PipeWire remixing.
         for (index, speaker) in ["FL", "FR"].iter().enumerate() {
             let index = index as u32;
-            graph.ports.insert(100 + index, (*speaker).to_owned());
-            graph.ports.insert(200 + index, (*speaker).to_owned());
+            graph.ports.insert(100 + index, port(speaker));
+            graph.ports.insert(200 + index, port(speaker));
             graph.links.insert(
                 index,
                 Route {
@@ -3839,7 +3937,7 @@ mod routing_tests {
 
         // Remixing can also connect different speaker labels without changing
         // the target identity. Strict routing must still reject that graph.
-        graph.ports.insert(200, "MONO".into());
+        graph.ports.get_mut(&200).unwrap().channel = Some("MONO".into());
         assert!(route_matches(&graph, 1, 2, &["FL", "FR"], true));
         assert!(!route_matches(&graph, 1, 2, &["FL", "FR"], false));
     }
