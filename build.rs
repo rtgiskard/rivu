@@ -68,7 +68,7 @@ fn development_resources() -> std::path::PathBuf {
 }
 
 fn build_time() -> i64 {
-    let timestamp = match env::var_os("SOURCE_DATE_EPOCH") {
+    match env::var_os("SOURCE_DATE_EPOCH") {
         Some(value) => {
             let value = value
                 .to_str()
@@ -80,10 +80,10 @@ fn build_time() -> i64 {
             let seconds = value
                 .parse::<i64>()
                 .expect("SOURCE_DATE_EPOCH is outside the supported timestamp range");
-            chrono::DateTime::<chrono::Utc>::from_timestamp(seconds, 0)
-                .expect("SOURCE_DATE_EPOCH is outside the supported timestamp range")
+            time::OffsetDateTime::from_unix_timestamp(seconds)
+                .expect("SOURCE_DATE_EPOCH is outside the supported timestamp range");
+            seconds
         }
-        None => chrono::Utc::now(),
-    };
-    timestamp.timestamp()
+        None => time::OffsetDateTime::now_utc().unix_timestamp(),
+    }
 }

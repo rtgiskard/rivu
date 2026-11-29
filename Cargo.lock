@@ -5290,7 +5290,6 @@ dependencies = [
  "blake3",
  "blocking",
  "bytes",
- "chrono",
  "clap",
  "crossbeam-channel",
  "event-listener",
@@ -5316,6 +5315,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "time",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
  "url",
@@ -5419,7 +5419,6 @@ dependencies = [
  "async-io",
  "async-signal",
  "blake3",
- "chrono",
  "futures",
  "futures-lite",
  "gpui",
@@ -5442,6 +5441,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "time",
  "tracing",
  "url",
 ]
@@ -5471,7 +5471,6 @@ name = "rivu-migrate"
 version = "0.2.40"
 dependencies = [
  "anyhow",
- "chrono",
  "clap",
  "fs2",
  "libc",
@@ -5479,6 +5478,7 @@ dependencies = [
  "rivu-utils",
  "rusqlite",
  "tempfile",
+ "time",
  "tracing",
 ]
 
@@ -5486,11 +5486,11 @@ dependencies = [
 name = "rivu-presentation"
 version = "0.2.40"
 dependencies = [
- "chrono",
  "fluent-bundle",
  "fluent-syntax",
  "rivu-format",
  "rivu-protocol",
+ "time",
 ]
 
 [[package]]
@@ -5553,7 +5553,6 @@ name = "rivu-tui"
 version = "0.2.40"
 dependencies = [
  "anyhow",
- "chrono",
  "crossbeam-channel",
  "crossterm",
  "parking_lot 0.13.0",
@@ -5585,12 +5584,12 @@ name = "rivu-utils"
 version = "0.2.40"
 dependencies = [
  "anyhow",
- "chrono",
  "clap",
  "libc",
  "serde",
  "serde_json",
  "tempfile",
+ "time",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",

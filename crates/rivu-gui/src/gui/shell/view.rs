@@ -614,12 +614,12 @@ impl Render for WindowView {
                 }
                 KeyboardSurface::Dialog(DialogSurface::About) => {
                     let build_info = *cx.global::<crate::BuildInfo>();
-                    let built =
-                        chrono::DateTime::<chrono::Utc>::from_timestamp(build_info.timestamp, 0)
-                            .expect("build script validates timestamp range")
-                            .with_timezone(&chrono::Local)
-                            .format("%Y-%m-%d %H:%M:%S %:z")
-                            .to_string();
+                    let built = rivu_presentation::time::local_datetime(build_info.timestamp)
+                        .expect("build script validates timestamp range")
+                        .format(time::macros::format_description!(
+                            "[year]-[month]-[day] [hour]:[minute]:[second] [offset_hour sign:mandatory]:[offset_minute]"
+                        ))
+                        .expect("valid build timestamp format");
                     app = app.child(
                         Dialog::backdrop("about-modal")
                             .map(|surface| self.dialog_surface(surface))

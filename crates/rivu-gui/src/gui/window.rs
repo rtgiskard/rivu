@@ -808,7 +808,12 @@ impl WindowView {
         self.playlists.update(cx, |owner, cx| {
             owner.begin_playlist_name(
                 playlists::PlaylistNameAction::SaveQueue,
-                format!("Queue_{}", chrono::Local::now().format("%Y%m%d_%H%M%S")),
+                time::OffsetDateTime::now_local()
+                    .unwrap_or_else(|_| time::OffsetDateTime::now_utc())
+                    .format(time::macros::format_description!(
+                        "Queue_[year][month][day]_[hour][minute][second]"
+                    ))
+                    .expect("valid queue name format"),
                 window,
                 cx,
             )

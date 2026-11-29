@@ -286,11 +286,7 @@ fn recent_refreshes_count_and_live_timestamp_without_losing_selection() {
             assert!(text.contains(&count.to_string()), "{text}");
             assert!(!text.contains(old_count), "{text}");
             if width == 80 {
-                let time = chrono::DateTime::from_timestamp(timestamp, 0)
-                    .unwrap()
-                    .with_timezone(&chrono::Local)
-                    .format("%Y-%m-%d %H:%M:%S")
-                    .to_string();
+                let time = rivu_presentation::time::format_played_at(timestamp).unwrap();
                 assert!(text.contains(&time), "{text}");
             }
             assert_eq!(recent.entries.selected(), Some(&0));

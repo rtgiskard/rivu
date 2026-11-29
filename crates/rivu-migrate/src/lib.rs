@@ -473,7 +473,11 @@ fn ensure_storage_capacity(target: &Path, required: u64, available: u64) -> Resu
 }
 
 fn reserve_backup(target: &Path) -> Result<(PathBuf, PathBuf)> {
-    let timestamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+    let timestamp = time::OffsetDateTime::now_local()
+        .unwrap_or_else(|_| time::OffsetDateTime::now_utc())
+        .format(time::macros::format_description!(
+            "[year][month][day]-[hour][minute][second]"
+        ))?;
     for attempt in 0..100 {
         let mut name = target
             .file_name()

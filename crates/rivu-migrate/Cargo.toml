@@ -7,7 +7,7 @@ description = "Offline configuration validation and database maintenance for Riv
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+time = { workspace = true, features = ["formatting", "macros", "local-offset"] }
 fs2 = "0.4"
 libc = "0.2"
 rivu-format = { path = "../rivu-format", default-features = false, features = ["database"] }

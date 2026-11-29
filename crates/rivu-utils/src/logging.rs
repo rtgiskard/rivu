@@ -9,7 +9,6 @@
 //! writer to flush and close.
 
 use anyhow::{Context, Result, ensure};
-use chrono::Utc;
 use serde::ser::SerializeMap;
 use std::{
     fs,
@@ -21,6 +20,7 @@ use std::{
         mpsc::{self, Receiver, SyncSender},
     },
 };
+use time::UtcDateTime;
 use tracing::{Event, Level, Subscriber};
 use tracing_appender::{
     non_blocking::{ErrorCounter, NonBlocking, NonBlockingBuilder, WorkerGuard},
@@ -183,6 +183,19 @@ impl Write for ClosingWriter {
     }
 }
 
+struct LogTimestamp(UtcDateTime);
+
+impl std::fmt::Display for LogTimestamp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (hour, minute, second, millis) = self.0.as_hms_milli();
+        write!(
+            f,
+            "{}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z",
+            self.0.date()
+        )
+    }
+}
+
 #[derive(Clone, Copy)]
 struct LineFormatter {
     ansi: bool,
@@ -202,14 +215,12 @@ where
     ) -> std::fmt::Result {
         let fields = EventFields { context, event };
         let metadata = event.metadata();
+        let timestamp = LogTimestamp(UtcDateTime::now());
         if matches!(self.stderr, Some(StderrFormat::Json)) {
             let result = (|| -> serde_json::Result<()> {
                 let mut serializer = serde_json::Serializer::new(FormatWriter(&mut writer));
                 let mut object = serde::Serializer::serialize_map(&mut serializer, Some(4))?;
-                object.serialize_entry(
-                    "timestamp",
-                    &DisplayValue(Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ")),
-                )?;
+                object.serialize_entry("timestamp", &DisplayValue(timestamp))?;
                 object.serialize_entry("level", metadata.level().as_str())?;
                 object.serialize_entry("target", metadata.target())?;
                 object.serialize_entry("error", &DisplayValue(fields))?;
@@ -221,10 +232,7 @@ where
         if self.ansi {
             write!(writer, "\x1b[{}m", level_color(metadata.level()))?;
         }
-        Utc::now()
-            .format("%Y-%m-%dT%H:%M:%S%.3fZ")
-            .write_to(&mut writer)?;
-        write!(writer, " {}", level_char(metadata.level()))?;
+        write!(writer, "{timestamp} {}", level_char(metadata.level()))?;
         if self.ansi {
             write!(writer, "\x1b[0m")?;
         }
@@ -584,15 +592,35 @@ mod tests {
         String::from_utf8(bytes).unwrap()
     }
 
+    fn assert_log_timestamp(timestamp: &str) {
+        let pattern = b"dddd-dd-ddTdd:dd:dd.dddZ";
+        assert_eq!(timestamp.len(), pattern.len(), "{timestamp}");
+        for (actual, &expected) in timestamp.bytes().zip(pattern) {
+            if expected == b'd' {
+                assert!(actual.is_ascii_digit(), "{timestamp}");
+            } else {
+                assert_eq!(actual, expected, "{timestamp}");
+            }
+        }
+    }
+
+    #[test]
+    fn log_timestamp_truncates_submillisecond_precision() {
+        let time = UtcDateTime::from_unix_timestamp_nanos(1_999_999).unwrap();
+        assert_eq!(LogTimestamp(time).to_string(), "1970-01-01T00:00:00.001Z");
+    }
+
     #[test]
     fn stderr_text_escapes_untrusted_fields_but_file_logs_remain_unchanged() {
         let text = diagnostic(Some(StderrFormat::Text));
+        assert_log_timestamp(text.split_once(' ').unwrap().0);
         assert_eq!(text.lines().count(), 1);
         assert!(text.contains("failed \\r\\0detail"), "{text}");
         assert!(text.contains("音楽/\\x1b[2J\\nfile\\t\\u{009b}"), "{text}");
         assert!(!text.trim_end_matches('\n').chars().any(char::is_control));
 
         let file = diagnostic(None);
+        assert_log_timestamp(file.split_once(' ').unwrap().0);
         assert!(file.contains("failed \r\0detail"));
         assert!(file.contains("音楽/\x1b[2J\nfile\t\u{009b}"));
     }
@@ -604,7 +632,7 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(value["level"], "ERROR");
         assert_eq!(value["target"], "logging_test");
-        assert!(value["timestamp"].as_str().unwrap().ends_with('Z'));
+        assert_log_timestamp(value["timestamp"].as_str().unwrap());
         let error = value["error"].as_str().unwrap();
         assert!(error.contains("failed \r\0detail"));
         assert!(error.contains("音楽/\x1b[2J\nfile\t\u{009b}"));

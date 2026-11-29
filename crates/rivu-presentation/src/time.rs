@@ -1,15 +1,22 @@
 //! Playback duration selection and time labels shared by presentation clients.
 
 use std::fmt::{self, Write as _};
+use time::{OffsetDateTime, UtcOffset, macros::format_description};
+
+/// Convert Unix seconds using the local offset at that instant, or UTC if unavailable.
+pub fn local_datetime(timestamp: i64) -> Option<OffsetDateTime> {
+    let utc = OffsetDateTime::from_unix_timestamp(timestamp).ok()?;
+    let offset = UtcOffset::local_offset_at(utc).unwrap_or(UtcOffset::UTC);
+    utc.checked_to_offset(offset)
+}
 
 /// Format Unix seconds in the listener's local time zone, when representable.
 pub fn format_played_at(timestamp: i64) -> Option<String> {
-    Some(
-        chrono::DateTime::from_timestamp(timestamp, 0)?
-            .with_timezone(&chrono::Local)
-            .format("%Y-%m-%d %H:%M:%S")
-            .to_string(),
-    )
+    local_datetime(timestamp)?
+        .format(format_description!(
+            "[year]-[month]-[day] [hour]:[minute]:[second]"
+        ))
+        .ok()
 }
 
 /// Prefer the engine's finite nonnegative duration, then try the track's metadata.
@@ -60,6 +67,40 @@ pub fn format_cue_frame(frame: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::{TimeLabel, display_duration, format_cue_frame, format_time};
+
+    #[test]
+    fn unrepresentable_played_at_returns_none() {
+        assert_eq!(super::format_played_at(i64::MIN), None);
+        assert_eq!(super::format_played_at(i64::MAX), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn played_at_uses_the_local_offset_at_each_instant() {
+        const CHILD: &str = "RIVU_TEST_PLAYED_AT_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("--exact")
+                .arg(std::thread::current().name().unwrap())
+                .env(CHILD, "1")
+                .env("TZ", "EST5EDT,M3.2.0,M11.1.0")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+
+        // Midnight UTC on January 1 and July 1 in US Eastern time.
+        for (timestamp, expected) in [
+            (1_704_067_200, "2023-12-31 19:00:00"),
+            (1_719_792_000, "2024-06-30 20:00:00"),
+        ] {
+            assert_eq!(
+                super::format_played_at(timestamp).as_deref(),
+                Some(expected)
+            );
+        }
+    }
 
     #[test]
     fn display_duration_prefers_engine_then_valid_metadata() {
