@@ -7,7 +7,7 @@ PACKAGE_NAME := rivu-linux-$(shell uname -m)
 DIST_DIR ?= .cache/dist
 PROCESSING_RESOURCE_DIR := $(DESTDIR)$(PREFIX)/share/rivu/audio_processing
 PROCESSING_SOURCES := prepare.py models.py common.py
-PROCESSING_RUNTIME := $(wildcard tools/audio_processing/runtime/*.py tools/audio_processing/runtime/*.schema.json)
+PROCESSING_RUNTIME := $(addprefix tools/audio_processing/runtime/,worker.py mossformer.py)
 
 export CARGO_TARGET_DIR
 # Keep DESTDIR for application installation, not Cargo/CMake dependency builds.

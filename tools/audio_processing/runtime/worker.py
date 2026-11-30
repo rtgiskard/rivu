@@ -130,6 +130,7 @@ def build_engine(manifest, base, device, controls=None):
     if manifest["id"] == "melband_roformer_kim":
         from unblend import Separator
         from unblend.repo import ModelRepository
+
         repository = ModelRepository(metadata_path=base / "registry.json", extra_models=[])
         model = repository.get_model(manifest["id"])
         separator = Separator(model, device=device, dtype=torch.float32, compile=False,
@@ -367,7 +368,7 @@ def _process_validated(request, source, write_pcm, emit, *, streaming):
     implementation_sha256 = {path.name: common.digest(path)
                              for path in [Path(common.__file__), *sorted(worker_path.parent.glob("*.py"))]}
     report = {"outputs":dict.fromkeys(stems, True), "sample_rate":rate, "channels":channels, "frames":frames,
-              "model":{**model, "files":manifest["files"],
+              "model":{**model,
                        "provenance":manifest.get("provenance", {})},
               "source_sha256":source_hash, "request_sha256":common.canonical_digest(request),
               "worker_sha256":implementation_sha256[worker_path.name], "python":sys.version, "packages":manifest["packages"],

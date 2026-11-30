@@ -1693,11 +1693,6 @@ fn model_capability_rejections_precede_source_pcm_allocation() {
                     "backend": "onnx",
                     "id": "unsupported",
                     "model": "model.onnx",
-                    "license_evidence": "weight-license.txt",
-                    "files": {
-                        "model.onnx": "0".repeat(64),
-                        "weight-license.txt": "0".repeat(64),
-                    },
                 }),
                 8000,
                 false,

@@ -246,7 +246,7 @@ class StreamEntrypointTests(unittest.TestCase):
             wire = encode(worker.JSON_FRAME, json.dumps(request).encode())
             for corrupted in (False, True):
                 if corrupted:
-                    (base / manifest["license_evidence"]).write_text("changed bundle evidence")
+                    (base / "runtime/mossformer.py").unlink()
                 completed = subprocess.run([sys.executable, "-B", str(base / "runtime/worker.py"), "--stream"],
                                            input=wire, capture_output=True, timeout=30)
                 self.assertNotEqual(completed.returncode, 0)

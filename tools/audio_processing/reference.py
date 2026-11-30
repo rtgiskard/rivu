@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create an independent upstream inference reference without downloading anything.
+"""Create an independent upstream inference reference.
 
 Use the same interpreter/model manifest as worker.py. Example:
   python tools/audio_processing/reference.py --model-manifest /abs/manifest.json \
@@ -9,24 +9,29 @@ Kim calls public upstream unblend Separator on the complete input (max40s), not
 worker chunking. Moss executes the pinned original decode and helper functions,
 not our decoder. Inputs are resampled in explicit training units, then returned
 to source rate/length. No peak normalization or output clipping is applied.
+The MossFormer2 reference fetches its pinned scripts on demand.
 """
 import argparse
 import ast
 from contextlib import ExitStack, redirect_stdout
+from hashlib import sha256
 import json
 import math
 import os
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 if __package__:
     from .export import FileInput
     from .common import read_validated_manifest_with_digest, check_packages, digest
+    from .models import CODE_BASE, download
     from .runtime.worker import deny_network
 else:
     from export import FileInput
     from common import read_validated_manifest_with_digest, check_packages, digest
+    from models import CODE_BASE, download
     from runtime.worker import deny_network
 
 
@@ -45,14 +50,33 @@ def load_source(path):
         return audio, info.samplerate, source_sha256
 
 
-def upstream_moss(base, audio, device):
+MOSS_REFERENCE_HASHES = {
+    "misc.py": "c8b81a12efd673dd3ead2dd8ca9e09e6be0575482e3a2f2ff0b9a4dc0122ca1b",
+    "decode.py": "e19417ea6b0556af8b002a2260d9ec287ed4d776eb49e9612586f217ee13f6be",
+}
+
+
+def moss_reference_sources():
+    with TemporaryDirectory() as scratch:
+        sources = {}
+        for name, expected in MOSS_REFERENCE_HASHES.items():
+            path = Path(scratch) / name
+            download(CODE_BASE + "clearvoice/clearvoice/utils/" + name, path, 1024**2)
+            source = path.read_bytes()
+            if sha256(source).hexdigest() != expected:
+                raise ValueError("MossFormer2 reference source SHA256 mismatch: " + name)
+            sources[name] = source
+    return sources
+
+
+def upstream_moss(base, audio, device, sources):
     import numpy as np
     import torch
     import torchaudio
     from runtime.mossformer import load_model
     namespace = {"np":np,"torch":torch,"torchaudio":torchaudio,"MAX_WAV_VALUE":32768.0}
-    helpers = ast.parse((base/"reference_misc.py").read_text())
-    decoder = ast.parse((base/"reference_decode.py").read_text())
+    helpers = ast.parse(sources["misc.py"])
+    decoder = ast.parse(sources["decode.py"])
     for tree,names in ((helpers,{"compute_fbank","stft","istft"}),
                        (decoder,{"decode_one_audio_mossformer2_se_48k"})):
         functions = [node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name in names]
@@ -87,6 +111,9 @@ def main():
         parser.error("output must not exist; threads1..8; overlap0..0.875")
     manifest, manifest_sha256 = read_validated_manifest_with_digest(args.model_manifest)
     check_packages(manifest)
+    base = args.model_manifest.resolve().parent
+    if manifest["id"] == "MossFormer2_SE_48K":
+        sources = moss_reference_sources()
     for key in ("OMP_NUM_THREADS","MKL_NUM_THREADS","OPENBLAS_NUM_THREADS"):
         os.environ[key]=str(args.threads)
     deny_network()
@@ -103,14 +130,15 @@ def main():
     torch.manual_seed(0)
     torch.backends.cuda.matmul.allow_tf32=False
     torch.backends.cudnn.allow_tf32=False
-    base=args.model_manifest.resolve().parent
     with redirect_stdout(sys.stderr):
         if manifest["id"]=="MossFormer2_SE_48K":
-            result=upstream_moss(base,model_audio,args.device)
+            result=upstream_moss(base,model_audio,args.device,sources)
         elif manifest["id"]=="melband_roformer_kim":
             from unblend import Separator
             from unblend.repo import ModelRepository
-            model=ModelRepository(metadata_path=base/"registry.json",extra_models=[]).get_model("melband_roformer_kim")
+
+            repository = ModelRepository(metadata_path=base / "registry.json", extra_models=[])
+            model = repository.get_model(manifest["id"])
             separator=Separator(model,device=args.device,dtype=torch.float32,compile=False,chunk_batch_size=1,custom_kernels=False)
             with torch.inference_mode():
                 result=separator.separate((torch.from_numpy(np.ascontiguousarray(model_audio.T)),44100),shifts=0,

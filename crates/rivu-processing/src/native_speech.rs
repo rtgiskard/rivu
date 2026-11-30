@@ -24,7 +24,6 @@ use rivu_protocol::model::ProcessingPhase;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
     fs::File,
     io::Read,
     path::{Component, Path, PathBuf},
@@ -36,7 +35,7 @@ const HOP: usize = 256;
 const BINS: usize = FFT / 2 + 1;
 const RATE: u32 = 16_000;
 const MAX_MANIFEST: u64 = 256 * 1024;
-const MAX_BUNDLE: u64 = 16 * 1024 * 1024;
+const MAX_MODEL: u64 = 16 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -49,12 +48,6 @@ impl Kind {
             "GTCRN" => Ok(Self::Gtcrn),
             "UL_UNAS" => Ok(Self::UlUnas),
             _ => bail!("Unsupported native speech model: {id}"),
-        }
-    }
-    fn model_hash(self) -> &'static str {
-        match self {
-            Self::Gtcrn => "b4718df6228e7bdf1a8a435cf98f838636eb2fd331acabf86ba87c5192ebcb87",
-            Self::UlUnas => "f2e804d54d6a88f4f82f44d86c9f1cf646db2509bfca935cfbfc5fcd8cbfac3b",
         }
     }
     fn state_shapes(self) -> [&'static [usize]; 3] {
@@ -72,8 +65,6 @@ struct Manifest {
     id: String,
     backend: String,
     model: String,
-    files: BTreeMap<String, String>,
-    license_evidence: String,
 }
 
 pub(super) struct PreparedModel {
@@ -176,57 +167,18 @@ pub(super) fn prepare(
         "Invalid native speech manifest contract"
     );
     let kind = Kind::from_id(provenance.id.as_deref().expect("manifest has an id"))?;
-    ensure!(
-        !manifest.files.is_empty() && manifest.files.len() <= 64,
-        "Native model files must contain 1..64 entries"
-    );
-    ensure!(
-        manifest.files.contains_key(&manifest.model)
-            && manifest.files.contains_key(&manifest.license_evidence),
-        "Native model and license evidence must be hashed bundle entries"
-    );
-    ensure!(
-        manifest.files[&manifest.model] == kind.model_hash(),
-        "Native speech requires the exact pinned official model SHA256"
-    );
     let root = path
         .canonicalize()?
         .parent()
         .context("Native manifest has no bundle directory")?
         .to_owned();
-    let mut total = 0u64;
-    let mut model = None;
-    for (name, expected) in &manifest.files {
-        check_cancel(cancel)?;
-        ensure!(
-            expected.len() == 64
-                && expected
-                    .bytes()
-                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
-            "Invalid native bundle SHA256"
-        );
-        let file = relative_path(&root, name)?;
-        let bytes = read_bounded(&file, MAX_BUNDLE - total, cancel)?;
-        total += bytes.len() as u64;
-        let mut digest = Sha256::new();
-        for block in bytes.chunks(65536) {
-            check_cancel(cancel)?;
-            digest.update(block);
-        }
-        let actual = sha256_hex(digest.finalize());
-        ensure!(
-            actual == *expected,
-            "Native model bundle SHA256 mismatch: {name}"
-        );
-        if name == &manifest.model {
-            model = Some(bytes);
-        }
-    }
+    let file = relative_path(&root, &manifest.model)?;
+    let model = read_bounded(&file, MAX_MODEL, cancel)?;
     check_cancel(cancel)?;
     provenance.sha256 = Some(sha256_hex(Sha256::digest(manifest_bytes)));
     Ok(PreparedModel {
         kind,
-        model: model.context("Missing native ONNX model")?,
+        model,
         wet,
         threads: config.threads,
     })
@@ -1314,18 +1266,15 @@ mod tests {
         assert!(relative_path(&root, "escape").is_err());
     }
     #[test]
-    fn native_bundle_rejects_modified_pinned_model() {
+    fn native_bundle_prepares_replacement_weights_without_matching_old_hash() {
         let directory = tempfile::tempdir().unwrap();
         std::fs::write(directory.path().join("model.onnx"), b"modified graph").unwrap();
-        std::fs::write(directory.path().join("weight-license.txt"), b"notice").unwrap();
         let path = directory.path().join("manifest.json");
         std::fs::write(
             &path,
             serde_json::to_vec(&serde_json::json!({
                 "version":1, "operation":"speech", "id":"GTCRN", "backend":"onnx",
-                "model":"model.onnx", "license_evidence":"weight-license.txt",
-                "files":{"model.onnx":Kind::Gtcrn.model_hash(),
-                         "weight-license.txt":sha256_hex(Sha256::digest(b"notice"))}
+                "model":"model.onnx", "files":{"model.onnx":"0".repeat(64)}
             }))
             .unwrap(),
         )
@@ -1339,18 +1288,17 @@ mod tests {
                 ..Default::default()
             };
             let mut provenance = ModelProvenance::default();
-            let error = prepare(
+            let prepared = prepare(
                 &path,
                 &bytes,
                 &config,
                 &AtomicBool::new(false),
                 &mut provenance,
             )
-            .err()
             .unwrap();
-            assert!(error.to_string().contains("SHA256 mismatch"));
+            assert_eq!(prepared.model, b"modified graph");
             assert_eq!(provenance.id.as_deref(), Some("GTCRN"));
-            assert!(provenance.sha256.is_none());
+            assert!(provenance.sha256.is_some());
         }
         let error = prepare(
             &path,
@@ -1365,20 +1313,16 @@ mod tests {
     }
 
     #[test]
-    fn native_bundle_has_an_independent_cumulative_size_bound() {
+    fn native_model_size_bound_applies_with_only_manifest_and_weights() {
         let directory = tempfile::tempdir().unwrap();
-        std::fs::write(directory.path().join("a-license"), b"x").unwrap();
-        File::create(directory.path().join("b-extra"))
+        File::create(directory.path().join("model.onnx"))
             .unwrap()
-            .set_len(MAX_BUNDLE)
+            .set_len(MAX_MODEL + 1)
             .unwrap();
         let path = directory.path().join("manifest.json");
         let bytes = serde_json::to_vec(&serde_json::json!({
             "version":1, "operation":"speech", "id":"GTCRN", "backend":"onnx",
-            "model":"model.onnx", "license_evidence":"a-license",
-            "files":{"model.onnx":Kind::Gtcrn.model_hash(),
-                     "a-license":sha256_hex(Sha256::digest(b"x")),
-                     "b-extra":"0".repeat(64)}
+            "model":"model.onnx"
         }))
         .unwrap();
         std::fs::write(&path, &bytes).unwrap();

@@ -466,13 +466,10 @@ its own model configuration. Native speech does not use Python interpreter or
 worker paths. It requires the `onnx` build feature (enabled by default); builds
 without it reject native manifests rather than falling back to Python.
 
-Use `rivu processing setup MODEL` to prepare a model without starting Core.
-Installed distributions include the preparation tools; Python 3 is required.
-Choose exactly one of `--download` or local `--weights PATH`; even local weights
-require network access for pinned source/license evidence. Preparation requires
-a new destination directory and 2 GiB free. Playback, builds and inference never
-download models. MossFormer2 loads its pinned publisher checkpoint as a strict
-state dictionary with exact parameter names.
+`rivu processing setup MODEL` requires Python 3, a new destination and 2 GiB
+free. Choose `--download` or `--weights PATH`. With local weights, native setup
+works offline. Kim and DeepFilterNet3 also work offline with an existing Python
+environment. MossFormer2 needs network access for its architecture and code license.
 
 `make install` builds then installs; `make install-only` copies existing release
 binaries and the preparation/runtime resources without building. Resources live
@@ -505,8 +502,8 @@ rivu processing setup ul-unas --download
 rivu processing setup gtcrn --download --activate
 ----
 
-Configure the emitted `model_manifest` as the speech manifest. The bundle pins
-the official streaming ONNX artifact and retains upstream source/license evidence.
+Configure the emitted `model_manifest` as the speech manifest. Native setup
+downloads only the pinned ONNX model when using `--download`.
 Both models operate at 16 kHz internally; the native path preserves the source
 sample rate, exact frame count and mono/stereo speaker layout. Channels have
 independent recurrent state. CPU and 1–8 threads are supported; CUDA and the
@@ -567,18 +564,8 @@ the manifest field in the GUI, or sending JSON `null`, clears selection without
 deleting files. Interpreter/worker values remain retained, nonempty settings;
 native speech does not execute them.
 
-Provisioned bundles execute their own `runtime/worker.py` snapshot. Application
-inference validates artifact hashes and requires the manifest's worker and
-interpreter paths to match the configured and actually executing runtime. The
-interpreter identity preserves the venv path, not just its resolved base binary.
-The checkout sources are under `tools/audio_processing/runtime/`; they are not
-interchangeable with a prepared bundle's worker.
-
-Keep the complete provisioned bundle together with its runtime, model assets
-and license/dependency records. Python bundles bind absolute paths, the
-interpreter hash and dependency pins. Copying or moving the directory alone does
-not rebind those paths. To generate a new bundle offline from verified local
-assets, using the source bundle's provisioned interpreter by default:
+Python bundles bind the worker and interpreter to absolute paths. Reprovision
+after moving a bundle. Offline reprovisioning uses the original interpreter by default.
 [source,shell]
 ----
 python3 /usr/local/share/rivu/audio_processing/prepare.py --manifest /absolute/moss/manifest.json --directory /absolute/new-moss-bundle
@@ -589,11 +576,6 @@ Adjust `/usr/local` for the installation prefix, or use the checkout's
 parent. For Python bundles, add `--interpreter /absolute/venv/bin/python` to use
 a different existing environment that satisfies the manifest's package pins;
 preserve the venv symlink. Neither mode installs or copies an environment.
-Provisioning verifies local artifacts, reuses model assets by hard link where
-possible (copies across filesystems), and generates a new Python runtime snapshot
-and manifest from the preparation tools and selected environment. Use the
-emitted paths. Update Python bundles the same way instead of editing hashed
-files in place.
 
 Application inference and setup activation accept model manifests that are
 regular files or symlinks to them. Both reject FIFOs without waiting for a
@@ -625,11 +607,11 @@ rivu processing neural '{"worker":"/absolute/kim/runtime/worker.py","separation_
 rivu processing start 43 separate --wait
 ----
 
-MossFormer2's primary model card declares Apache-2.0; Kim's original trainer card
-declares MIT. Preparation pins checkpoints and records weight evidence separately
-from code permissions. DeepFilterNet3 retains actual provenance and unresolved
-weight-permission facts, not synthesized grants. Review notices before
-redistribution; provisioning grants no additional license.
+Python model manifests record the upstream weight license source in
+`provenance.license_source`. MossFormer2 links to its publisher's Apache-2.0
+model card and Kim links to the original trainer's MIT model card.
+DeepFilterNet3 links to the upstream discussion and records its weight license
+as unresolved.
 
 `prepare.py --proxy` applies only to preparation, never inference. Do not put
 proxy credentials in shared evidence, manifests or logs.
@@ -650,7 +632,7 @@ speech and 44.1 kHz for separation. Output preserves the original rate, layout
 and exact frame count. No implicit downmix or duplicated mono separation is offered.
 
 Speech Wet=0 reuses dry PCM without executing a model or resampling. Input,
-controls, manifest and artifact hashes are still validated; see
+controls, manifest and runtime bindings are still validated; see
 link:26_audio_processing.adoc#runtime-contracts[Runtime contracts].
 
 [[tasks-retention-and-audition]]

@@ -267,7 +267,7 @@ pub(super) fn prepare(
             config.worker.display()
         );
         // Reject configured path mismatches before materializing PCM. The worker
-        // binds its actual process identity and validates artifact hashes itself.
+        // checks the identity of the executing worker and interpreter.
         if let Some(runtime) = metadata.get("runtime") {
             let interpreter = if speech {
                 &config.speech_interpreter
@@ -1006,9 +1006,7 @@ mod tests {
         let path = directory.path().join("manifest.json");
         let base = serde_json::json!({
             "version":1, "operation":"speech", "id":"GTCRN", "backend":"onnx",
-            "model":"model.onnx", "license_evidence":"weight-license.txt",
-            "files":{"model.onnx":"b4718df6228e7bdf1a8a435cf98f838636eb2fd331acabf86ba87c5192ebcb87",
-                     "weight-license.txt":"0".repeat(64)},
+            "model":"model.onnx",
         });
         let config = rivu_format::config::NeuralConfig {
             speech_manifest: Some(path.clone()),
@@ -1032,22 +1030,6 @@ mod tests {
                 "model",
                 serde_json::json!(false),
                 "Reading native speech manifest",
-            ),
-            (
-                "files",
-                serde_json::json!([]),
-                "Reading native speech manifest",
-            ),
-            ("files", serde_json::json!({}), "1..64 entries"),
-            (
-                "license_evidence",
-                serde_json::json!("missing.txt"),
-                "hashed bundle entries",
-            ),
-            (
-                "files",
-                serde_json::json!({"model.onnx":"0".repeat(64), "weight-license.txt":"0".repeat(64)}),
-                "pinned official model",
             ),
         ] {
             let mut manifest = base.clone();

@@ -5,7 +5,10 @@ import json
 import re
 from pathlib import Path
 
-RUNTIME_FILES = ("worker.py", "mossformer.py", "request.schema.json", "event.schema.json")
+def runtime_files(model_id):
+    return ("worker.py", "mossformer.py") if model_id == "MossFormer2_SE_48K" else ("worker.py",)
+
+
 MAX_JSON_BYTES = 1024**2
 MAX_REPORT_BYTES = 8 * 1024**2
 
@@ -77,7 +80,7 @@ def read_export_report(path, source_sha256, *, operation, request=None, mismatch
         raise ValueError("missing or invalid exported WAV SHA256; re-export the audio")
     return report, data
 
-def _validate_artifact_metadata(manifest, operation):
+def validate_model_metadata(manifest, operation):
     require(isinstance(manifest, dict) and manifest.get("version") == 1 and manifest.get("operation") == operation,
             "model_manifest", "manifest version/operation mismatch")
     native = manifest.get("backend") == "onnx"
@@ -88,8 +91,6 @@ def _validate_artifact_metadata(manifest, operation):
     require((native and packages is None) or (isinstance(packages, dict) and packages and all(
             isinstance(name, str) and name and isinstance(version, str) and version for name, version in packages.items())),
             "model_manifest", "exact model dependency pins required")
-    require(isinstance(manifest.get("files"), dict) and manifest["files"], "model_manifest", "manifest has no hashed files")
-    require(manifest.get("license_evidence") in manifest["files"], "model_license", "hashed factual weight-license/provenance record required; not a permission gate")
 
 
 def _artifact_path(base, name):
@@ -100,54 +101,23 @@ def _artifact_path(base, name):
     return candidate
 
 
-def validate_artifact_manifest(path, manifest, operation):
-    _validate_artifact_metadata(manifest, operation)
-    base = path.parent.resolve()
-    for name, checksum in manifest["files"].items():
-        candidate = _artifact_path(base, name)
-        require(isinstance(checksum, str) and digest(candidate) == checksum, "model_hash", "SHA256 mismatch: " + name)
-    return manifest
-
-
-def validate_artifacts(path, operation):
-    """Validate model construction inputs, never authorize inference."""
-    return validate_artifact_manifest(path, read_json(path), operation)
-
-
 def _validate_runtime_metadata(path, manifest):
     base = path.parent.resolve()
     runtime = manifest.get("runtime")
     require(isinstance(runtime, dict), "model_runtime", "provisioned runtime metadata required; run prepare.py")
-    require(runtime.get("worker") == str(base / "runtime/worker.py") and runtime.get("model_manifest") == str(path.resolve())
-            and runtime.get("cwd_independent") is True, "model_runtime", "runtime paths must identify this bundle")
+    require(runtime.get("worker") == str(base / "runtime/worker.py") and runtime.get("model_manifest") == str(path.resolve()),
+            "model_runtime", "runtime paths must identify this bundle")
     interpreter = runtime.get("interpreter")
     require(isinstance(interpreter, str) and Path(interpreter).is_absolute() and Path(interpreter).is_file(),
             "model_runtime", "provisioned interpreter missing")
-    require("common.py" in manifest["files"], "model_runtime", "hashed shared bundle module required: common.py")
-    for name in RUNTIME_FILES:
-        require("runtime/" + name in manifest["files"], "model_runtime", "hashed runtime sidecar required: " + name)
-    require(runtime.get("worker_notice") in manifest["files"], "model_runtime", "hashed worker notice required")
-    dependencies = manifest.get("dependencies")
-    require(isinstance(dependencies, dict) and dependencies, "model_dependencies", "provisioned dependency metadata required")
-    normalized = {}
-    for name, record in dependencies.items():
-        require(isinstance(name, str) and name and isinstance(record, dict) and isinstance(record.get("version"), str)
-                and record["version"] and isinstance(record.get("notices"), list)
-                and isinstance(record.get("notice_status"), str) and record["notice_status"]
-                and isinstance(record.get("license_classifiers"), list) and "license_expression" in record,
-                "model_dependencies", "incomplete dependency metadata")
-        require(all(isinstance(notice, str) and notice in manifest["files"] for notice in record["notices"]),
-                "model_dependencies", "dependency notices must be hashed bundle artifacts")
-        normalized[name.lower().replace("_", "-").replace(".", "-")] = record["version"]
-    for name, version in manifest["packages"].items():
-        recorded = normalized.get(name.lower().replace("_", "-").replace(".", "-"))
-        require(recorded is not None and recorded.split("+")[0] == version.split("+")[0],
-                "model_dependencies", "dependency metadata does not match model pin: " + name)
+    _artifact_path(base, "common.py")
+    for name in runtime_files(manifest["id"]):
+        _artifact_path(base, "runtime/" + name)
     return interpreter
 
 
 def _validate_manifest(path, manifest, operation):
-    validate_artifact_manifest(path, manifest, operation)
+    validate_model_metadata(manifest, operation)
     interpreter = _validate_runtime_metadata(path, manifest)
     require(manifest["runtime"].get("interpreter_sha256") == digest(interpreter), "model_runtime", "provisioned interpreter SHA256 mismatch")
     return manifest
@@ -166,14 +136,9 @@ def read_validated_manifest_with_digest(path):
     return _validate_manifest(path, manifest, operation), checksum
 
 
-def hash_bundle_files(base, names):
-    return {name: digest(_artifact_path(base, name)) for name in names}
-
-
 def write_bundle_manifest(path, manifest):
-    """Validate and write a manifest with its final artifact hashes."""
-    manifest["files"] = dict(sorted(manifest["files"].items()))
-    _validate_artifact_metadata(manifest, manifest["operation"])
+    """Validate and write a prepared model manifest."""
+    validate_model_metadata(manifest, manifest["operation"])
     if "runtime" in manifest:
         interpreter = _validate_runtime_metadata(path, manifest)
         manifest["runtime"]["interpreter_sha256"] = digest(interpreter)

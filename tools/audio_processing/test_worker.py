@@ -12,7 +12,7 @@ from unittest.mock import patch
 import unittest
 from runtime.worker import VERSION, deny_network, resample_exact, validate_request
 from bundle_fixture import bundle_fixture
-from common import MAX_REPORT_BYTES, WorkerError, canonical_digest, digest, validate_artifacts, validate_manifest
+from common import MAX_REPORT_BYTES, WorkerError, canonical_digest, digest, validate_manifest
 from export import process_export
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -134,6 +134,7 @@ class ProducerIdentityTests(unittest.TestCase):
                 "--output", str(destination)]
         with patch.object(sys, "argv", argv), patch.dict(sys.modules, {"torch":fake_torch}), \
              patch.object(reference, "check_packages"), patch.object(reference, "deny_network"), \
+             patch.object(reference, "moss_reference_sources", return_value={}), \
              patch.object(reference, "upstream_moss", side_effect=infer), redirect_stdout(stdout):
             reference.main()
         return json.loads(stdout.getvalue())
@@ -146,7 +147,7 @@ class ProducerIdentityTests(unittest.TestCase):
             manifest = root / "manifest.json"
             bundle_fixture(root)
             expected_manifest_digest = digest(manifest)
-            def infer(base, audio, device):
+            def infer(base, audio, device, sources):
                 replacement.replace(source)
                 manifest.write_text('{"operation":"separate"}')
                 return audio
@@ -165,7 +166,7 @@ class ProducerIdentityTests(unittest.TestCase):
             bundle_fixture(root)
             destination = root / "reference.wav"
             sentinel = b"created by another operation during inference"
-            def infer(base, audio, device):
+            def infer(base, audio, device, sources):
                 destination.write_bytes(sentinel)
                 return audio
             with self.assertRaises(FileExistsError):
@@ -177,25 +178,25 @@ class ProvisionTests(unittest.TestCase):
         import io
         import sys
         from contextlib import redirect_stdout
-        from email.message import Message
-        from types import SimpleNamespace
         import prepare
 
-        metadata = Message()
-        metadata["Name"] = "fixture"
-        distribution = SimpleNamespace(metadata=metadata, version="1", files=[])
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             source = root / "prepared"
             source.mkdir()
-            evidence = source / "weight-license.txt"
-            evidence.write_text("Construction provenance fixture.")
+            checkpoint = source / "model.pt"
+            checkpoint.write_bytes(b"fixture checkpoint")
+            (source / "LICENSE-APACHE-2.0").write_text("fixture notice")
+            (source / "architecture").mkdir()
+            for name in prepare.models.SOURCE_FILES:
+                (source / "architecture" / name).write_text("# fixture architecture\n")
+            (source / "reference_decode.py").write_text("# reference only\n")
+            (source / "weight-license.txt").write_text("old weight notice")
             manifest_path = source / "manifest.json"
             manifest_path.write_text(json.dumps({"version":1, "operation":"speech", "id":"MossFormer2_SE_48K",
-                "packages":{"fixture":"1"}, "license_evidence":"weight-license.txt",
-                "files":{"weight-license.txt":digest(evidence)}}))
-            with patch("prepare.importlib.metadata.distributions", return_value=[distribution]), \
-                 patch("common.importlib.metadata.version", return_value="1"), redirect_stdout(io.StringIO()):
+                "packages":{"fixture":"1"},
+                "provenance":{"license_source":"https://example.invalid/model-license"}}))
+            with patch("common.importlib.metadata.version", return_value="1"), redirect_stdout(io.StringIO()):
                 construction = manifest_path.read_bytes()
                 bundled = root / "bundled"
                 with patch.object(sys, "argv", ["prepare.py", "--manifest", str(manifest_path),
@@ -209,10 +210,14 @@ class ProvisionTests(unittest.TestCase):
                     with self.assertRaisesRegex(OSError, "cannot populate bundle"):
                         prepare.main()
                 self.assertEqual(manifest_path.read_bytes(), construction)
+                unbound = json.loads(construction)
+                unbound["packages"] = ["fixture"]
+                manifest_path.write_text(json.dumps(unbound))
                 with patch.object(sys, "argv", ["prepare.py", "--manifest", str(manifest_path),
                                                "--directory", str(source), "--populate-new"]):
                     prepare.main()
                 self.assertEqual(validate_manifest(manifest_path, "speech")["id"], "MossFormer2_SE_48K")
+                self.assertEqual(json.loads(manifest_path.read_text())["packages"], {"fixture":"1"})
                 before = manifest_path.read_bytes()
                 target = root / "reprovisioned"
                 with patch.object(sys, "argv", ["prepare.py", "--manifest", str(manifest_path),
@@ -221,7 +226,13 @@ class ProvisionTests(unittest.TestCase):
             current = validate_manifest(target / "manifest.json", "speech")
             self.assertEqual(current["runtime"]["worker"], str(target / "runtime/worker.py"))
             self.assertEqual(manifest_path.read_bytes(), before)
-            self.assertEqual((target / "weight-license.txt").read_bytes(), evidence.read_bytes())
+            self.assertEqual((target / "model.pt").read_bytes(), checkpoint.read_bytes())
+            self.assertEqual(current["provenance"]["license_source"], "https://example.invalid/model-license")
+            self.assertFalse((target / "weight-license.txt").exists())
+            self.assertFalse((target / "reference_decode.py").exists())
+            self.assertTrue((target / "LICENSE-APACHE-2.0").is_file())
+            self.assertFalse((target / "resources/licenses").exists())
+            self.assertEqual({path.name for path in (target / "runtime").iterdir()}, {"worker.py", "mossformer.py"})
 
 class PreparationTests(unittest.TestCase):
     def test_native_preparation_binds_pins_without_installing_environment(self):
@@ -231,22 +242,22 @@ class PreparationTests(unittest.TestCase):
         from types import SimpleNamespace
         import prepare
         from hashlib import sha256
-        payloads = {"model.onnx": b"fixture graph", "weight-license.txt": b"factual provenance"}
-        pins = {name: sha256(data).hexdigest() for name, data in payloads.items()}
-        artifacts = tuple((name, name, len(data), pins[name]) for name, data in payloads.items())
-        for model, model_id, artifact_list in (("gtcrn", "GTCRN", "GTCRN_FILES"),
-                                              ("ul_unas", "UL_UNAS", "ULUNAS_FILES")):
+        graph = b"fixture graph"
+        checksum = sha256(graph).hexdigest()
+        for model, model_id, artifact_name in (
+            ("gtcrn", "GTCRN", "GTCRN_ARTIFACT"),
+            ("ul_unas", "UL_UNAS", "ULUNAS_ARTIFACT"),
+        ):
+            upstream_path, _, _ = getattr(prepare.models, artifact_name)
+            artifact = (upstream_path, len(graph), checksum)
             for corrupt in (False, True):
                 with self.subTest(model=model, corrupt=corrupt), tempfile.TemporaryDirectory() as directory:
                     target = Path(directory) / "bundle"
                     def download(_url, path, _maximum, *, proxy):
-                        data = payloads[path.name]
-                        if corrupt and path.name == "model.onnx":
-                            data = b"!" + data[1:]
-                        path.write_bytes(data)
+                        path.write_bytes(b"!" + graph[1:] if corrupt else graph)
                     stdout = io.StringIO()
                     with patch.object(sys, "argv", ["prepare.py", model, "--directory", str(target), "--download"]), \
-                         patch.object(prepare.models, artifact_list, artifacts), \
+                         patch.object(prepare.models, artifact_name, artifact), \
                          patch.object(prepare.models, "download", side_effect=download), \
                          patch.object(prepare, "install_environment", side_effect=AssertionError("native environment install")), \
                          patch.object(prepare.subprocess, "check_output", side_effect=AssertionError("native Python subprocess")), \
@@ -264,9 +275,59 @@ class PreparationTests(unittest.TestCase):
                     self.assertIsNone(result["environment_directory"])
                     self.assertIsNone(result["installed_lock"])
                     self.assertNotIn("interpreter", result)
-                    manifest = validate_artifacts(target / "manifest.json", "speech")
+                    manifest = json.loads((target / "manifest.json").read_text())
                     self.assertEqual(manifest["id"], model_id)
-                    self.assertEqual(manifest["files"], pins)
+                    self.assertNotIn("files", manifest)
+                    self.assertEqual({p.name for p in target.iterdir()}, {"manifest.json", "model.onnx"})
+                    provenance = manifest["provenance"]
+                    self.assertEqual(provenance["license_source"], provenance["weights"].removesuffix(upstream_path) + "LICENSE")
+
+    def test_df3_bundle_retains_extracted_model_and_preserves_supplied_archive(self):
+        from hashlib import sha256
+        from shutil import copyfile
+        from types import SimpleNamespace
+        from zipfile import ZipFile
+        import models
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive = root / "supplied.zip"
+            with ZipFile(archive, "w") as bundle:
+                bundle.writestr("DeepFilterNet3/config.ini", "[model]\n")
+                bundle.writestr("DeepFilterNet3/checkpoints/model_1.ckpt.best", b"fixture weights")
+            archive_bytes = archive.read_bytes()
+            checksum = sha256(archive_bytes).hexdigest()
+            for download in (False, True):
+                with self.subTest(download=download):
+                    target = root / str(download)
+                    target.mkdir()
+                    fetch = unittest.mock.Mock(side_effect=lambda url, path, limit: copyfile(archive, path))
+                    with patch.object(models, "WEIGHT_SHA256", checksum), \
+                         patch.object(models, "WEIGHT_SIZE", len(archive_bytes)):
+                        result = models.prepare_df3(SimpleNamespace(download=download, weights=archive), target, fetch)
+                    if download:
+                        fetch.assert_called_once_with(models.WEIGHT_URL, target / "upstream-model.zip", len(archive_bytes))
+                    else:
+                        fetch.assert_not_called()
+                    self.assertEqual({path.name for path in target.iterdir()}, {"DeepFilterNet3"})
+                    self.assertEqual((target / "DeepFilterNet3/config.ini").read_text(), "[model]\n")
+                    self.assertEqual((target / "DeepFilterNet3/checkpoints/model_1.ckpt.best").read_bytes(), b"fixture weights")
+                    self.assertEqual(result["provenance"]["weights_sha256"], checksum)
+                    self.assertEqual(archive.read_bytes(), archive_bytes)
+
+    def test_df3_setup_rejects_an_archive_without_model_weights(self):
+        from types import SimpleNamespace
+        from zipfile import ZipFile
+        import models
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive = root / "supplied.zip"
+            with ZipFile(archive, "w") as bundle:
+                bundle.writestr("DeepFilterNet3/config.ini", "[model]\n")
+                bundle.writestr("DeepFilterNet3/checkpoints/optimizer_1.ckpt", b"optimizer state")
+            with self.assertRaisesRegex(WorkerError, "missing DeepFilterNet3 checkpoint"):
+                models.prepare_df3(SimpleNamespace(download=False, weights=archive), root / "bundle", None)
 
     def test_failed_preparation_removes_new_bundle_but_preserves_environment(self):
         import sys
@@ -354,22 +415,6 @@ class ProtocolTests(unittest.TestCase):
             with self.subTest(fields=fields), self.assertRaises(WorkerError):
                 validate_request({**self.request(), **fields})
 
-    def test_manifest_hash_and_path_binding(self):
-        with tempfile.TemporaryDirectory() as directory:
-            base = Path(directory)
-            manifest = bundle_fixture(base)
-            path = base / "manifest.json"
-            self.assertEqual(validate_manifest(path,"speech"),manifest)
-            manifest["files"]["../outside"] = "0" * 64
-            path.write_text(json.dumps(manifest))
-            with self.assertRaisesRegex(WorkerError, "bundle-relative"):
-                validate_manifest(path, "speech")
-            del manifest["files"]["../outside"]
-            path.write_text(json.dumps(manifest))
-            (base / "weight-license.txt").write_text("changed")
-            with self.assertRaisesRegex(WorkerError, "SHA256 mismatch"):
-                validate_manifest(path, "speech")
-
     def test_distinct_models_select_per_manifest_without_license_gate(self):
         scratch = ROOT / ".cache/neural/tests"
         scratch.mkdir(parents=True, exist_ok=True)
@@ -395,24 +440,17 @@ class ProtocolTests(unittest.TestCase):
             base = Path(directory)
             manifest = bundle_fixture(base)
             manifest.pop("runtime")
-            manifest.pop("dependencies")
             path = base / "manifest.json"
             path.write_text(json.dumps(manifest))
-            self.assertEqual(validate_artifacts(path, "speech"), manifest)
             with self.assertRaisesRegex(WorkerError, "provisioned runtime"):
                 validate_manifest(path, "speech")
 
-    def test_runtime_and_dependency_metadata_are_required_and_bound(self):
+    def test_runtime_metadata_is_required_and_bound(self):
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)
             mutations = (
-                lambda value: value.pop("dependencies"),
                 lambda value: value["runtime"].update(model_manifest="/different/manifest.json"),
                 lambda value: value["runtime"].update(interpreter_sha256="0" * 64),
-                lambda value: value["files"].pop("runtime/worker.py"),
-                lambda value: value["files"].pop("common.py"),
-                lambda value: value["dependencies"]["fixture"].update(version="2"),
-                lambda value: value["dependencies"]["fixture"].update(notices=["missing.txt"]),
             )
             for mutate in mutations:
                 manifest = bundle_fixture(base)
@@ -715,7 +753,7 @@ class ExplicitExportTests(unittest.TestCase):
                                      (json.dumps(report, indent=2, allow_nan=False) + "\n").encode("utf-8"))
                     self.assertEqual(events[-1], "complete")
 
-    def test_dry_speech_rejects_model_specific_controls_tampered_artifacts_and_bad_samples(self):
+    def test_dry_speech_rejects_invalid_controls_and_bad_samples(self):
         import numpy as np
         import soundfile as sf
         with tempfile.TemporaryDirectory() as directory:
@@ -735,10 +773,6 @@ class ExplicitExportTests(unittest.TestCase):
             with patch("runtime.worker.deny_network"), patch.dict(os.environ):
                 with self.assertRaisesRegex(WorkerError, "nonfinite"):
                     process_export(request, lambda *args, **kwargs: None)
-            self.assertFalse(destination.exists())
-            (base / "weight-license.txt").write_text("tampered")
-            with self.assertRaisesRegex(WorkerError, "SHA256 mismatch"):
-                process_export(request, lambda *args, **kwargs: None)
             self.assertFalse(destination.exists())
 
     def test_separation_uses_riff_when_each_stem_fits_even_if_total_exceeds_four_gib(self):

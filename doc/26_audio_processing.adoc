@@ -78,14 +78,18 @@ to regular files are accepted; FIFOs and other non-regular files are rejected
 without waiting for a writer. This is the application inference check, not a
 guarantee of the setup or offline provisioning tools.
 
-Native preparation validates the manifest and pinned artifacts before source PCM
-allocation. The public entry reads at most 1 MiB plus one byte of manifest data
-without per-chunk cancellation checks; the native backend then enforces its
-256 KiB manifest acceptance limit. Bundle artifact reads check cancellation in
-64 KiB chunks and accept at most 16 MiB in total. Decoder/filesystem calls have
-no hard cancellation deadline. Execution consumes prepared bytes and controls,
-not a reopened manifest, so bundle changes affect later preparation only.
-Dry preparation still validates the bundle but does not load ONNX Runtime.
+Native preparation validates the manifest and reads the selected ONNX model
+before source PCM allocation. The public entry reads at most 1 MiB plus one byte of
+manifest data without per-chunk cancellation checks; the native backend then
+enforces its 256 KiB manifest acceptance limit. Model reads check cancellation
+in 64 KiB chunks and accept at most 16 MiB. Execution uses the prepared model
+bytes and controls. Dry preparation checks the model path and size. Decoder and
+filesystem calls have no hard cancellation deadline.
+
+Inference accepts replacement weights at the configured paths without comparing
+them to installation hashes. The model loader checks format and architecture
+when it opens the weights. Python verifies runtime bindings and installed
+package versions. Setup verifies pinned downloads.
 
 Successful native initialization retains one shared ONNX environment for the
 process. Each run owns its session and per-channel recurrent caches, releasing
@@ -116,8 +120,8 @@ failures report the OS error and retire the child, never fall back to timed poll
 Application streams collect no export-only PCM hashes, timing/energy statistics
 or detailed report, but still require validated input-end and EOF. Python speech
 with `wet_mix=0` declares the retained format/frame count and sends only input-end
-and EOF, with no PCM in either direction. After manifest, hashes, runtime identity
-and controls validate, the child acknowledges `outputs={"speech":"input"}`.
+and EOF, with no PCM in either direction. After manifest, runtime identity and
+controls validate, the child acknowledges `outputs={"speech":"input"}`.
 Rust validates completion and child exit before sharing the same retained PCM.
 This dry path loads neither NumPy, model dependencies nor context windows.
 
@@ -396,6 +400,8 @@ are not automatically added to the accepted scope.
 An acceptance evidence bundle must record source revision, dirty changes,
 executable/model hashes, configuration, corpus provenance/license, exact commands,
 device and thread settings; a normal task status is not that evidence bundle.
+The model manifest digest identifies the configuration. Replacing weights at
+the same path leaves that digest unchanged.
 Keep evaluation data and large outputs in task-owned `.cache/` paths. Never use
 private library files without explicit permission.
 
