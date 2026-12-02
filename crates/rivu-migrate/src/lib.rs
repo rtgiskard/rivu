@@ -277,9 +277,14 @@ fn run_with_owner(
             apply_plan(plan, report, |transaction| {
                 if plan.schema_version == 2 {
                     catalog_order::apply(transaction)?;
+                    ensure!(
+                        target_schema::validate_tag_source(transaction)? == 4,
+                        "Catalog order migration must produce schema 4"
+                    );
                 }
                 if plan.schema_version != 6 {
                     track_tags::apply(transaction)?;
+                    target_schema::validate_replaygain_source(transaction)?;
                 }
                 replaygain::apply(transaction)
             })?;

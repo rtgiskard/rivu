@@ -1,12 +1,8 @@
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use rivu_format::database;
 use rusqlite::Connection;
 
 pub(super) fn apply(conn: &Connection) -> Result<()> {
-    ensure!(
-        super::target_schema::validate_tag_source(conn)? == 4,
-        "Tag cutover requires schema 4"
-    );
     // SQLite preserves an explicitly quoted rename target. Match the fresh schema
     // instead of weakening target verification to ignore identifier quoting.
     tracing::info!("Materializing effective tags without modifying audio files");

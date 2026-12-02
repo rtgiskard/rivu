@@ -2,10 +2,6 @@ use anyhow::{Context, Result};
 use rusqlite::Connection;
 
 pub(super) fn apply(conn: &Connection) -> Result<()> {
-    anyhow::ensure!(
-        super::target_schema::validate_tag_source(conn)? == 2,
-        "Catalog order migration requires schema 2"
-    );
     tracing::info!("Adding playlist catalog positions in playlist-ID order");
     conn.execute_batch(
         "ALTER TABLE playlists ADD COLUMN position INTEGER NOT NULL DEFAULT 0 CHECK(position>=0);
