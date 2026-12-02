@@ -423,8 +423,10 @@ display Track.
 External admission follows the same rule: current-track, count and history
 refreshes retain independent recovery responsibility after the write commits.
 
-Playback follows the same commit boundary: count and activity confirmations are
-accepted before preparing History. Projection failure preserves the previous
+Playback follows the same commit boundary. A confirmed activity update can keep
+an already current History page when its in-memory edit fully determines the
+new order and membership. A stale page or an edit that may expose rows beyond
+the page boundary still needs a read. Projection failure preserves the previous
 History snapshot, reports the refresh error and retains only projection work;
 recovery reads current facts without replaying a confirmed count or activity
 timestamp. Deferred active-session write failures remain recoverable on later

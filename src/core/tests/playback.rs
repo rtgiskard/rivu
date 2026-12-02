@@ -2191,6 +2191,7 @@ fn started_history_failure_keeps_admitted_playback_and_recovers_without_activity
     let (directory, mut core) = fixture_with_database(Some(10.0));
     pending(&mut core, 1);
     core.transport.session.as_mut().unwrap().paused_at = Some(17);
+    core.transport.history_pending = true;
     let generation = core.transport.generation;
     let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
     connection.execute_batch("CREATE TRIGGER reject_start_projection AFTER UPDATE OF last_played ON tracks WHEN NEW.id=1 BEGIN UPDATE tracks SET last_played='unreadable' WHERE id=4; END;").unwrap();
@@ -2225,6 +2226,69 @@ fn started_history_failure_keeps_admitted_playback_and_recovers_without_activity
         .unwrap();
     assert_eq!(stored_activity, 19);
     assert_eq!(core.state.playback.status, PlaybackStatus::Playing);
+}
+
+#[test]
+fn started_activity_keeps_the_already_published_history_page() {
+    let (_directory, mut core) = fixture_with_database(Some(10.0));
+    pending(&mut core, 1);
+    core.transport.session.as_mut().unwrap().paused_at = Some(17);
+    started(&mut core, Some(10.0)).unwrap();
+    assert_eq!(core.store.track(1).unwrap().unwrap().last_played, Some(17));
+    assert_eq!(core.state.library.history[0].played_at, 17);
+    assert!(Arc::ptr_eq(
+        &core.state.library.history,
+        &core.shared.read().library.history,
+    ));
+}
+
+#[test]
+fn recent_track_moving_back_only_backfills_when_it_leaves_the_page() {
+    check_history_cutoff(29, true);
+    check_history_cutoff(20, false);
+    check_history_cutoff(17, false);
+}
+
+fn check_history_cutoff(played_at: i64, remains_visible: bool) {
+    let (directory, mut core) = fixture_with_database(Some(10.0));
+    let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+    connection
+        .execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?1)
+         INSERT INTO tracks(path,last_played) SELECT '/history-test/'||i,20 FROM n",
+            [MAX_QUERY_ROWS as i64],
+        )
+        .unwrap();
+    core.store.mark_played(1, 30).unwrap();
+    core.replace_history(core.store.history(MAX_QUERY_ROWS).unwrap())
+        .unwrap();
+    assert_eq!(core.state.library.history[0].track_id, 1);
+    pending(&mut core, 1);
+    core.transport.session.as_mut().unwrap().paused_at = Some(played_at);
+    started(&mut core, Some(10.0)).unwrap();
+    assert_eq!(core.state.library.history.len(), MAX_QUERY_ROWS);
+    assert_eq!(
+        core.state
+            .library
+            .history
+            .iter()
+            .any(|entry| entry.track_id == 1),
+        remains_visible,
+    );
+    assert_eq!(
+        Arc::ptr_eq(
+            &core.state.library.history,
+            &core.shared.read().library.history
+        ),
+        remains_visible,
+    );
+    assert!(
+        core.state
+            .library
+            .history
+            .iter()
+            .all(|entry| entry.played_at == if entry.track_id == 1 { played_at } else { 20 })
+    );
 }
 
 #[test]
@@ -2447,6 +2511,7 @@ fn stop_bookkeeping_error_does_not_skip_final_confirmed_statistics() {
 fn stop_retains_later_progress_after_queued_start_projection_failure() {
     let (directory, mut core) = fixture_with_database(Some(10.0));
     pending(&mut core, 1);
+    core.transport.history_pending = true;
     let generation = core.transport.generation;
     let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
     connection

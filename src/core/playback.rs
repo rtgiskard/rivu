@@ -1419,6 +1419,9 @@ impl Core {
         self.transport.write_deferred = true;
         let can_save = !self.database_maintenance_active();
         if let Some((track_id, played_at)) = activity {
+            let can_project = can_save
+                && !self.transport.history_pending
+                && self.transport.pending_history_writes.is_empty();
             self.queue_history_time(track_id, played_at);
             let entry = match self
                 .state
@@ -1431,21 +1434,32 @@ impl Core {
                     .track(track_id)
                     .map(|track| track.map(|track| history_entry(&track, played_at))),
             };
-            match entry {
+            let projected = match entry {
                 Ok(Some(entry)) => {
-                    insert_history_entry(&mut self.state.library.history, entry);
+                    let history = &mut self.state.library.history;
+                    let index = history.iter().position(|row| row.track_id == track_id);
+                    // A visible entry moving back can expose a row beyond a full page.
+                    let projected = can_project
+                        && (history.len() < MAX_QUERY_ROWS
+                            || index.is_none()
+                            || history.last().is_some_and(|last| {
+                                (played_at, track_id) >= (last.played_at, last.track_id)
+                            }));
+                    insert_history_entry(history, index, entry);
                     self.publish();
+                    projected
                 }
-                Ok(None) => {}
+                Ok(None) => false,
                 Err(error) => {
                     self.transport.history_pending = true;
                     self.state.system.last_error = Some(format!(
                         "Reading playback history metadata failed: {error:#}"
                     ));
+                    false
                 }
-            }
+            };
             if can_save {
-                self.flush_pending_history(Some(track_id));
+                self.flush_pending_history(Some(track_id), projected);
             }
         }
         if can_save {
@@ -1504,7 +1518,7 @@ impl Core {
         pending.push((id, at));
     }
 
-    fn flush_pending_history(&mut self, only_track: Option<i64>) {
+    fn flush_pending_history(&mut self, only_track: Option<i64>, projected: bool) {
         let mut i = 0;
         while i < self.transport.pending_history_writes.len() {
             let (id, played_at) = self.transport.pending_history_writes[i];
@@ -1516,7 +1530,7 @@ impl Core {
                 Ok(stats) => {
                     self.transport.pending_history_writes.remove(i);
                     if let Some(stats) = stats {
-                        self.transport.history_pending |= stats.changed;
+                        self.transport.history_pending |= stats.changed && !projected;
                         self.project_playback_stats(id, stats);
                     } else {
                         self.forget_pending_history(&[id]);
@@ -1629,7 +1643,7 @@ impl Core {
         if self.database_maintenance_active() {
             return Ok(());
         }
-        self.flush_pending_history(None);
+        self.flush_pending_history(None, false);
         self.flush_playback_statistics()
     }
 
@@ -1769,12 +1783,10 @@ fn history_entry(track: &Track, played_at: i64) -> rivu_protocol::model::History
 
 fn insert_history_entry(
     history: &mut Arc<Vec<rivu_protocol::model::HistoryEntry>>,
+    index: Option<usize>,
     entry: rivu_protocol::model::HistoryEntry,
 ) {
-    if let Some(index) = history
-        .iter()
-        .position(|row| row.track_id == entry.track_id)
-    {
+    if let Some(index) = index {
         if history[index] == entry {
             return;
         }
