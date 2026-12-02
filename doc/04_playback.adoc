@@ -403,18 +403,18 @@ see link:09_cli.adoc#cli-command-conventions[CLI conventions].
 [[adding-local-files]]
 === Adding local files
 
-Drag ordinary local audio files from a file manager into Queue. A drop in blank
-space appends; a drop on a row inserts at that boundary. No configured library
-folder is required, and files may be outside configured folders. Files are
-registered persistently, reusing existing track identities. Input order and
-repeated files are preserved as separate queue occurrences. Adding files neither
-starts nor interrupts playback, replaces the queue, creates a playlist, nor
-configures a folder.
+Drag local audio files or folders from a file manager into Queue. A drop in blank
+space appends. A drop on a row inserts at that boundary. Dropped folders are
+expanded recursively in path order, skipping symbolic links inside folders.
+Files may be outside configured Library folders. Rivu registers the audio files,
+reusing existing track identities, and preserves input order and repeated occurrences.
+Adding files leaves playback, existing Queue entries, playlists, and Library folder
+configuration intact.
 
 This operation does not scan parent folders or apply the scan minimum-duration
-filter. Directories, CUE sheets, and playlists are not expanded. Unsupported or
-unreadable files are skipped and reported; valid files are still added. Core
-rechecks the insertion position before Saving. Registration, insertion, and the
+filter. CUE sheets and playlists are not expanded. Unsupported files inside folders
+are ignored. Unreadable inputs and explicitly supplied unsupported files are reported.
+Core rechecks the insertion position before Saving. Registration, insertion, and the
 current queue selection are written in one transaction. A stale position fails
 the operation without registering new tracks or appending elsewhere.
 

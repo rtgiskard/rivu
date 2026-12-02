@@ -662,8 +662,20 @@ where
     Ok(result)
 }
 
-/// One sequential DFS per disjoint explicit-root scope: at most max_depth + 1
-/// readers, no task per entry; inode ancestry detects loops, not logical aliases.
+pub(super) enum DirectoryScope {
+    Library {
+        max_depth: u32,
+        requested_roots: Arc<HashSet<PathBuf>>,
+    },
+    ExternalAudio,
+}
+
+pub(super) enum Discovery {
+    File(PathBuf),
+    Error(PathBuf, std::io::Error),
+    Depth(PathBuf),
+}
+
 async fn discover_directory(
     workers: &BlockingExecutor,
     root: &Path,
@@ -673,6 +685,67 @@ async fn discover_directory(
     (files, result): (&mut HashSet<PathBuf>, &mut ScanResult),
     progress: &mut impl FnMut(ScanPhase, usize, Option<usize>, usize, Option<&Path>),
 ) -> Result<()> {
+    walk_directory(
+        workers,
+        root,
+        metadata,
+        DirectoryScope::Library {
+            max_depth,
+            requested_roots: Arc::clone(requested_roots),
+        },
+        cancellation,
+        |discoveries| {
+            for discovery in discoveries {
+                match discovery {
+                    Discovery::Error(path, error) => {
+                        traversal_error(root_index, &path, error, files.len(), result, progress);
+                    }
+                    Discovery::Depth(path) => {
+                        if result.push_skipped_directory(root_index, &path) {
+                            tracing::warn!(path = %path.display(), max_depth, "scan_depth_limit_reached");
+                        }
+                        result.push_error(|| {
+                            format!(
+                                "{}: directory exceeds scan depth limit {max_depth}",
+                                path.display()
+                            )
+                        });
+                        progress(
+                            ScanPhase::Discovering,
+                            files.len(),
+                            None,
+                            result.errors.len(),
+                            Some(&path),
+                        );
+                    }
+                    Discovery::File(path) => {
+                        if files.insert(path.clone()) {
+                            progress(
+                                ScanPhase::Discovering,
+                                files.len(),
+                                None,
+                                result.errors.len(),
+                                Some(&path),
+                            );
+                        }
+                    }
+                }
+            }
+        },
+    )
+    .await
+}
+
+/// One sequential DFS per root. Each worker lease covers a bounded batch, and
+/// inode ancestry detects loops without suppressing distinct logical paths.
+pub(super) async fn walk_directory(
+    workers: &BlockingExecutor,
+    root: &Path,
+    metadata: fs::Metadata,
+    scope: DirectoryScope,
+    cancellation: &ScanCancellation,
+    mut on_batch: impl FnMut(std::vec::Drain<'_, Discovery>),
+) -> Result<()> {
     use std::os::unix::fs::MetadataExt;
 
     struct Directory {
@@ -680,23 +753,28 @@ async fn discover_directory(
         identity: (u64, u64),
         entries: fs::ReadDir,
     }
-    enum Discovery {
-        File(PathBuf),
-        Error(PathBuf, std::io::Error),
-        Depth(PathBuf),
-    }
+
+    let library_scan = matches!(&scope, DirectoryScope::Library { .. });
+    let (max_depth, requested_roots) = match scope {
+        DirectoryScope::Library {
+            max_depth,
+            requested_roots,
+        } => (Some(max_depth as usize), Some(requested_roots)),
+        DirectoryScope::ExternalAudio => (None, None),
+    };
 
     let root_path = root.to_path_buf();
     let entries = workers
         .execute(move || fs::read_dir(root_path))
         .await
         .context("Scan directory admission worker failed")?;
+    let mut discoveries = Vec::new();
     let entries = match entries {
         Ok(entries) => entries,
         Err(error) => {
-            traversal_error(root_index, root, error, files.len(), result, progress);
-            cancellation.check()?;
-            return Ok(());
+            discoveries.push(Discovery::Error(root.to_path_buf(), error));
+            on_batch(discoveries.drain(..));
+            return cancellation.check();
         }
     };
     let mut stack = vec![Directory {
@@ -704,11 +782,10 @@ async fn discover_directory(
         identity: (metadata.dev(), metadata.ino()),
         entries,
     }];
-    let mut discoveries = Vec::new();
     while !stack.is_empty() {
         cancellation.check()?;
         let token = cancellation.clone();
-        let requested_roots = Arc::clone(requested_roots);
+        let requested_roots = requested_roots.clone();
         (stack, discoveries) = workers
             .execute(move || {
                 // Count reader exhaustion/errors too, so a deep unwind is bounded.
@@ -731,7 +808,10 @@ async fn discover_directory(
                         }
                     };
                     let path = entry.path();
-                    if requested_roots.contains(&path) {
+                    if requested_roots
+                        .as_ref()
+                        .is_some_and(|roots| roots.contains(&path))
+                    {
                         continue;
                     }
                     let file_type = match entry.file_type() {
@@ -741,6 +821,9 @@ async fn discover_directory(
                             continue;
                         }
                     };
+                    if !library_scan && !(file_type.is_dir() || file_type.is_file()) {
+                        continue;
+                    }
                     let metadata = if file_type.is_dir() || file_type.is_symlink() {
                         match fs::metadata(&path) {
                             Ok(metadata) => Some(metadata),
@@ -754,7 +837,7 @@ async fn discover_directory(
                     };
                     token.check()?;
                     if let Some(metadata) = metadata.filter(fs::Metadata::is_dir) {
-                        if stack.len() > max_depth as usize {
+                        if max_depth.is_some_and(|limit| stack.len() > limit) {
                             discoveries.push(Discovery::Depth(path));
                             continue;
                         }
@@ -774,7 +857,7 @@ async fn discover_directory(
                             }),
                             Err(error) => discoveries.push(Discovery::Error(path, error)),
                         }
-                    } else if is_audio_path(&path) || is_cue_path(&path) {
+                    } else if is_audio_path(&path) || (library_scan && is_cue_path(&path)) {
                         discoveries.push(Discovery::File(path));
                     }
                 }
@@ -784,43 +867,7 @@ async fn discover_directory(
             .await
             .context("Scan directory batch worker failed")??;
         cancellation.check()?;
-        for discovery in discoveries.drain(..) {
-            match discovery {
-                Discovery::Error(path, error) => {
-                    traversal_error(root_index, &path, error, files.len(), result, progress);
-                }
-                Discovery::Depth(path) => {
-                    if result.push_skipped_directory(root_index, &path) {
-                        tracing::warn!(path = %path.display(), max_depth, "scan_depth_limit_reached");
-                    }
-                    result.push_error(|| {
-                        format!(
-                            "{}: directory exceeds scan depth limit {max_depth}",
-                            path.display()
-                        )
-                    });
-                    progress(
-                        ScanPhase::Discovering,
-                        files.len(),
-                        None,
-                        result.errors.len(),
-                        Some(&path),
-                    );
-                }
-                Discovery::File(path) => {
-                    // This type hint never admits the actual object for reading.
-                    if files.insert(path.clone()) {
-                        progress(
-                            ScanPhase::Discovering,
-                            files.len(),
-                            None,
-                            result.errors.len(),
-                            Some(&path),
-                        );
-                    }
-                }
-            }
-        }
+        on_batch(discoveries.drain(..));
     }
     cancellation.check()
 }

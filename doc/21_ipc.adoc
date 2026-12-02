@@ -1046,9 +1046,9 @@ and `InsertPlaylistSources` also accept `other_tracks`. When set, they include
 the complete Other collection using current roots at execution time, independently
 of display filters, with the same union ordering and deduplication as other sources.
 
-`QueueExternalPaths {paths, index, expected_revision}` admits ordinary local audio
-and inserts occurrences in input order, preserving duplicates. An absent `index`
-appends; insertion requires `expected_revision`. Registration and queue insertion
+`QueueExternalPaths {paths, index, expected_revision}` admits local audio files
+and recursively expands folders, preserving input order and duplicate occurrences.
+An absent `index` appends. Insertion requires `expected_revision`. Registration and queue insertion
 commit atomically; stale revisions reject the whole commit without an append fallback.
 The acceptance receipt carries the scan task ID; completion and cancellation
 use the shared media-task lifecycle below. User-visible file admission rules are in

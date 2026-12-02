@@ -1,14 +1,14 @@
 use super::paths::{is_audio_path, logical_path};
-use super::scan::MAX_REPORTED_SCAN_ERRORS;
+use super::scan::{DirectoryScope, Discovery, MAX_REPORTED_SCAN_ERRORS, walk_directory};
 use super::source::{SOURCE_BATCH_SIZE, ScanRecord, prepare_source_batch};
 use super::{KnownFile, ScanCancellation};
 use crate::execution::BlockingExecutor;
 use anyhow::{Context, Result};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::{fs, path::PathBuf};
 
-/// Prepared ordinary sources and their requested queue occurrences. No database
-/// writes, traversal, playlist/CUE expansion or duration filtering occur here.
+/// Prepared ordinary sources and their requested queue occurrences.
+/// Preparation expands directories without writing to the database.
 #[derive(Debug, Default)]
 pub(crate) struct ExternalAdmission {
     records: Vec<ScanRecord>,
@@ -41,14 +41,34 @@ impl ExternalAdmission {
         }
     }
 
-    fn report(&mut self, error: String) {
+    fn report(&mut self, error: impl FnOnce() -> String) {
         if self.errors.len() < MAX_REPORTED_SCAN_ERRORS - 1 {
-            self.errors.push(error);
+            self.errors.push(error());
         } else if self.errors.len() == MAX_REPORTED_SCAN_ERRORS - 1 {
             self.errors
                 .push("Additional external file errors omitted".into());
         }
     }
+}
+
+enum ExternalInput {
+    File(PathBuf),
+    Directory(PathBuf, fs::Metadata),
+}
+
+fn classify_input(input: PathBuf) -> Result<ExternalInput, String> {
+    let classify = || {
+        let path = logical_path(&input)?;
+        if let Ok(metadata) = fs::symlink_metadata(&path)
+            && metadata.is_dir()
+        {
+            return Ok(ExternalInput::Directory(path, metadata));
+        }
+        path.to_str().context("Audio source path is not UTF-8")?;
+        anyhow::ensure!(is_audio_path(&path), "Not a supported local audio file");
+        Ok::<_, anyhow::Error>(ExternalInput::File(path))
+    };
+    classify().map_err(|error| format!("{}: {error:#}", input.display()))
 }
 
 pub(crate) async fn prepare_external_admission<Fut>(
@@ -68,7 +88,17 @@ where
     let mut unique = Vec::new();
     let mut identities = HashMap::new();
     let mut order = Vec::with_capacity(requested);
-    let mut normalized_count = 0;
+    let mut found = 0;
+    let mut discovery_progress = |processed, errors, path: Option<&PathBuf>| {
+        progress(rivu_protocol::model::ScanProgress {
+            phase: rivu_protocol::model::ScanPhase::Discovering,
+            processed,
+            total: None,
+            errors,
+            path: path.cloned(),
+        });
+    };
+    let mut directory_files = Vec::new();
     loop {
         cancellation.check()?;
         let batch: Vec<_> = paths.by_ref().take(SOURCE_BATCH_SIZE).collect();
@@ -76,53 +106,95 @@ where
             break;
         }
         let token = cancellation.clone();
-        let normalized = workers
+        let inputs = workers
             .execute(move || {
-                let mut normalized = Vec::with_capacity(batch.len());
-                for path in batch {
-                    token.check()?;
-                    let candidate = (|| {
-                        let path = logical_path(&path)?;
-                        path.to_str().context("Audio source path is not UTF-8")?;
-                        anyhow::ensure!(is_audio_path(&path), "Not a supported local audio file");
-                        Ok::<_, anyhow::Error>(path)
-                    })();
-                    normalized
-                        .push(candidate.map_err(|error| format!("{}: {error:#}", path.display())));
-                }
-                token.check()?;
-                Ok::<_, anyhow::Error>(normalized)
+                batch
+                    .into_iter()
+                    .map(|path| {
+                        token.check()?;
+                        Ok(classify_input(path))
+                    })
+                    .collect::<Result<Vec<_>>>()
             })
             .await
             .context("External file normalization worker failed")??;
-        let normalized_len = normalized.len();
-        for candidate in normalized {
-            match candidate {
-                Ok(path) => {
-                    let index = if let Some(&index) = identities.get(&path) {
-                        index
-                    } else {
-                        let index = identities.len();
-                        identities.insert(path.clone(), index);
-                        unique.push(path);
-                        index
-                    };
-                    order.push(index);
+        let mut append = |path: PathBuf| {
+            let index = if let Some(&index) = identities.get(&path) {
+                index
+            } else {
+                let index = identities.len();
+                identities.insert(path.clone(), index);
+                unique.push(path);
+                index
+            };
+            order.push(index);
+        };
+        for input in inputs {
+            match input {
+                Ok(ExternalInput::File(path)) => {
+                    append(path);
+                    found += 1;
                 }
-                Err(error) => result.report(error),
+                Ok(ExternalInput::Directory(path, metadata)) => {
+                    walk_directory(
+                        workers,
+                        &path,
+                        metadata,
+                        DirectoryScope::ExternalAudio,
+                        cancellation,
+                        |discoveries| {
+                            for discovery in discoveries {
+                                match discovery {
+                                    Discovery::File(path) if path.to_str().is_some() => {
+                                        directory_files.push(path);
+                                    }
+                                    Discovery::File(path) => {
+                                        result.rejected += 1;
+                                        result.report(|| {
+                                            format!(
+                                                "{}: Audio source path is not UTF-8",
+                                                path.display()
+                                            )
+                                        });
+                                    }
+                                    Discovery::Error(path, error) => {
+                                        result.rejected += 1;
+                                        result.report(|| format!("{}: {error}", path.display()));
+                                    }
+                                    Discovery::Depth(_) => {
+                                        unreachable!("External audio has no depth limit")
+                                    }
+                                }
+                            }
+                            discovery_progress(
+                                found + directory_files.len(),
+                                result.errors.len(),
+                                Some(&path),
+                            );
+                        },
+                    )
+                    .await?;
+                    if directory_files.len() > 1 {
+                        directory_files = workers
+                            .execute(move || {
+                                directory_files.sort_unstable();
+                                directory_files
+                            })
+                            .await?;
+                    }
+                    found += directory_files.len();
+                    directory_files.drain(..).for_each(&mut append);
+                    continue;
+                }
+                Err(error) => {
+                    result.rejected += 1;
+                    result.report(|| error);
+                }
             }
+            discovery_progress(found, result.errors.len(), None);
         }
-        normalized_count += normalized_len;
-        progress(rivu_protocol::model::ScanProgress {
-            phase: rivu_protocol::model::ScanPhase::Discovering,
-            processed: normalized_count,
-            total: Some(requested),
-            errors: result.errors.len(),
-            path: None,
-        });
     }
     if unique.is_empty() {
-        result.rejected = requested;
         return Ok(result);
     }
     let total = unique.len();
@@ -160,16 +232,17 @@ where
                 }
                 Err((path, error)) => {
                     records.push(None);
-                    result.report(format!("{}: {error}", path.display()));
+                    result.report(|| format!("{}: {error}", path.display()));
                 }
             }
         }
     }
+    let records_requested = order.len();
     result.occurrences = order
         .into_iter()
         .filter_map(|index| records[index])
         .collect();
-    result.rejected = requested - result.occurrences.len();
+    result.rejected += records_requested - result.occurrences.len();
     cancellation.check()?;
     Ok(result)
 }
@@ -185,7 +258,7 @@ mod tests {
     }
 
     #[test]
-    fn exact_files_keep_order_duplicates_and_short_audio_without_expansion() {
+    fn directories_expand_in_order_with_duplicates_and_short_audio() {
         let workers = &BlockingExecutor::new(4);
         let directory = tempfile::tempdir().unwrap();
         let first = directory.path().join("first.wav");
@@ -194,7 +267,15 @@ mod tests {
         wav(&second);
         let nested = directory.path().join("directory.wav");
         std::fs::create_dir(&nested).unwrap();
-        wav(&nested.join("hidden.wav"));
+        let subdir = nested.join("subdir");
+        std::fs::create_dir(&subdir).unwrap();
+        let child = subdir.join("child.wav");
+        let sibling = nested.join("a.wav");
+        wav(&child);
+        wav(&sibling);
+        std::fs::write(nested.join("notes.txt"), "ignored").unwrap();
+        std::os::unix::fs::symlink(&first, nested.join("linked.wav")).unwrap();
+        std::os::unix::fs::symlink(&subdir, nested.join("linked-directory")).unwrap();
         let cue = directory.path().join("tracks.cue");
         let playlist = directory.path().join("tracks.m3u");
         std::fs::write(
@@ -205,11 +286,12 @@ mod tests {
         std::fs::write(&playlist, "second.wav\n").unwrap();
 
         let mut lookups = Vec::new();
+        let mut discovery_updates = Vec::new();
         let result = futures::executor::block_on(prepare_external_admission(
             workers,
             vec![
                 second.clone(),
-                nested,
+                nested.clone(),
                 first.clone(),
                 cue,
                 first.with_file_name("./first.wav"),
@@ -223,19 +305,35 @@ mod tests {
             },
             false,
             &ScanCancellation::default(),
-            |_| {},
+            |progress| {
+                if progress.phase == rivu_protocol::model::ScanPhase::Discovering {
+                    discovery_updates.push(progress);
+                }
+            },
         ))
         .unwrap();
+        assert!(
+            discovery_updates
+                .iter()
+                .all(|update| update.total.is_none())
+        );
+        assert!(
+            discovery_updates
+                .iter()
+                .any(|update| { update.path.as_ref() == Some(&nested) && update.processed == 3 })
+        );
+        // The missing WAV is a candidate until metadata preparation rejects it.
+        assert_eq!(discovery_updates.last().unwrap().processed, 6);
         let queued: Vec<_> = result
             .occurrences
             .iter()
             .map(|&index| &result.records[index].path)
             .collect();
-        assert_eq!(queued, vec![&second, &first, &first]);
-        assert_eq!(result.records.len(), 2);
-        assert_eq!(lookups, vec![second, first]);
-        assert_eq!(result.rejected, 4);
-        assert_eq!(result.errors.len(), 4);
+        assert_eq!(queued, vec![&second, &sibling, &child, &first, &first]);
+        assert_eq!(result.records.len(), 4);
+        assert_eq!(lookups, vec![second, sibling, child, first]);
+        assert_eq!(result.rejected, 3);
+        assert_eq!(result.errors.len(), 3);
         assert!(
             result
                 .records

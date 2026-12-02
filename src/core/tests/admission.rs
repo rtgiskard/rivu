@@ -49,8 +49,11 @@ fn external_admission_appends_valid_subset_without_roots_autoplay_or_playlist_ch
     let second = directory.path().join("external-second.wav");
     write_pcm_frames(&first, 1);
     write_pcm_frames(&second, 1);
-    edit_preferences(&mut core, |config| config.library_roots.clear());
-    edit_preferences(&mut core, |config| config.scan_min_duration_seconds = 60);
+    edit_preferences(&mut core, |config| {
+        config.library_roots.clear();
+        config.scan_min_duration_seconds = 60;
+        config.scan_max_depth = 1;
+    });
     let config = Arc::clone(core.preferences.settings());
     let before_queue = core.store.queue_ids().unwrap();
     let before_playback = core.state.playback.clone();
@@ -59,7 +62,14 @@ fn external_admission_appends_valid_subset_without_roots_autoplay_or_playlist_ch
     let before_total = core.state.library.track_total;
     let directory_input = directory.path().join("directory.wav");
     std::fs::create_dir(&directory_input).unwrap();
-    write_pcm_frames(&directory_input.join("hidden.wav"), 1);
+    let nested = directory_input.join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    let child = nested.join("child.wav");
+    write_pcm_frames(&child, 1);
+    let too_deep = nested.join("too-deep");
+    std::fs::create_dir(&too_deep).unwrap();
+    let deep_child = too_deep.join("deep.wav");
+    write_pcm_frames(&deep_child, 1);
     core.command(Command::QueueExternalPaths {
         paths: vec![
             second.clone(),
@@ -97,14 +107,17 @@ fn external_admission_appends_valid_subset_without_roots_autoplay_or_playlist_ch
         .queue_page(None, before_queue.len(), 10)
         .unwrap()
         .rows;
-    assert_eq!(added.len(), 3);
+    assert_eq!(added.len(), 5);
     let paths: Vec<_> = added
         .iter()
         .map(|row| core.store.track(row.track.id).unwrap().unwrap().path)
         .collect();
-    assert_eq!(paths, vec![second.clone(), first.clone(), second]);
-    assert_eq!(added[0].track.id, added[2].track.id);
-    assert_ne!(added[0].id, added[2].id);
+    assert_eq!(
+        paths,
+        vec![second.clone(), child, deep_child, first.clone(), second]
+    );
+    assert_eq!(added[0].track.id, added[4].track.id);
+    assert_ne!(added[0].id, added[4].id);
     assert_eq!(
         &core.store.queue_ids().unwrap()[..before_queue.len()],
         &before_queue
@@ -115,14 +128,14 @@ fn external_admission_appends_valid_subset_without_roots_autoplay_or_playlist_ch
         core.state.library.playlist_revision,
         before_playlist_revision
     );
-    assert_eq!(core.state.library.track_total, before_total + 2);
+    assert_eq!(core.state.library.track_total, before_total + 4);
     assert!(Arc::ptr_eq(core.preferences.settings(), &config));
     let TaskLookup::Found(TaskOutcome::Scan(status)) = core.lookup_task(TaskTarget::Scan { id })
     else {
         panic!("expected retained media task")
     };
     assert!(status.library_committed);
-    assert_eq!(status.progress.errors, 2);
+    assert_eq!(status.progress.errors, 1);
     assert!(!core.state.system.scanning);
     assert_eq!(core.state.system.scan_task_id, Some(id));
     let revisions = core.state.revisions;

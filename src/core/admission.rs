@@ -314,7 +314,6 @@ impl Core {
         let database_path = self.store.database_path()?;
         let id = self.next_scan_id;
         let next_id = id.checked_add(1).context("Media task IDs exhausted")?;
-        let total = paths.len();
         let cancellation = library::ScanCancellation::default();
         let worker_cancellation = cancellation.clone();
         let ffmpeg_enabled = self.preferences.settings().ffmpeg_enabled;
@@ -362,7 +361,7 @@ impl Core {
                 progress: ScanProgress {
                     phase: ScanPhase::Discovering,
                     processed: 0,
-                    total: Some(total),
+                    total: None,
                     errors: 0,
                     path: None,
                 },
