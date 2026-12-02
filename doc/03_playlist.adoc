@@ -214,14 +214,17 @@ Repeated paths retain every playlist occurrence in input order.
 
 === Input limits and cancellation
 
-Import documents and referenced sources must be ordinary files, not directories,
-devices, or FIFOs. Use `library scan` for recursive discovery. Preparation checks
-document decoding, CUE syntax, the paths listed directly in M3U, and the path of
-a directly imported CUE sheet. An out-of-root direct reference or a rejected
-non-regular M3U source aborts preparation without saving tracks or a playlist.
-A CUE sheet's internal `FILE` paths are checked during scanning instead. For
-example, if M3U lists a readable song and a CUE whose `FILE` is out of root, the
-sheet fails but the song can still be saved and included in the new playlist.
+Import works without configured Library folders. The playlist and its references,
+including audio named by a CUE sheet, may be inside or outside configured folders.
+Tracks outside those folders appear in link:02_library.adoc#other[Other].
+
+Import documents and referenced sources must be ordinary files. Use `library scan`
+for recursive discovery. Preparation checks document decoding, CUE syntax, and
+sources listed directly in M3U. A non-regular M3U source aborts preparation
+without saving tracks or a playlist. CUE audio sources are checked during scanning.
+An unreadable referenced CUE sheet aborts preparation before anything is saved.
+A missing audio file listed directly in M3U can update the missing status of that
+file alone.
 
 Limits are 16 MiB per M3U, 1 MiB per CUE, 64 MiB aggregate input (distinct sheets
 read once), and 100,000 expanded occurrences. Exceeding input or retained-data

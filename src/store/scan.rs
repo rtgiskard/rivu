@@ -251,6 +251,13 @@ pub(super) fn staged_catalog_changes(
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScanScope {
+    Recursive,
+    PlaylistImport,
+    RegisteredSources,
+}
+
 // Keep equality and descendant branches separate so both path indexes can seek.
 // A slash-terminated prefix has the exclusive BINARY upper bound ending in '0'.
 // The outer IN handles overlaps between path and CUE-sheet matches.
@@ -745,12 +752,12 @@ impl Store {
             .filter_map(|(source, ordinary)| ordinary.then_some(source))
             .collect();
         result.min_duration_secs = 0;
-        self.apply_scan_scoped(result, true, current_track)
+        self.apply_scan_scoped(result, ScanScope::RegisteredSources, current_track)
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn apply_scan(&self, result: &ScanResult) -> Result<CatalogChanges> {
-        self.apply_scan_scoped(result, false, None)
+        self.apply_scan_scoped(result, ScanScope::Recursive, None)
     }
 
     pub(crate) fn apply_scan_observing(
@@ -758,15 +765,25 @@ impl Store {
         result: &ScanResult,
         current_track: Option<i64>,
     ) -> Result<CatalogChanges> {
-        self.apply_scan_scoped(result, false, current_track)
+        self.apply_scan_scoped(result, ScanScope::Recursive, current_track)
+    }
+
+    pub(crate) fn apply_playlist_import_scan_observing(
+        &self,
+        result: &ScanResult,
+        current_track: Option<i64>,
+    ) -> Result<CatalogChanges> {
+        self.apply_scan_scoped(result, ScanScope::PlaylistImport, current_track)
     }
 
     fn apply_scan_scoped(
         &self,
         result: &ScanResult,
-        exact_sources: bool,
+        scope: ScanScope,
         current_track: Option<i64>,
     ) -> Result<CatalogChanges> {
+        let exact_sources = scope == ScanScope::RegisteredSources;
+        let descendants = scope == ScanScope::Recursive;
         let staging = result
             .retained_budget
             .as_ref()
@@ -805,7 +822,7 @@ impl Store {
         let current_before = current_track.map(observed).transpose()?;
         let mut scope_workspace = result.retained_budget.as_ref().map(ImportBudget::scoped);
         let (mut exact, prefixes) =
-            scan_scope(&result.roots, !exact_sources, scope_workspace.as_mut())?;
+            scan_scope(&result.roots, descendants, scope_workspace.as_mut())?;
         exact.extend(
             records
                 .iter()
@@ -1012,7 +1029,10 @@ impl Store {
                         .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
                 })
             {
-                if record.cue.is_none() && ordinary_candidate_hashes.contains(hash) {
+                if scope == ScanScope::Recursive
+                    && record.cue.is_none()
+                    && ordinary_candidate_hashes.contains(hash)
+                {
                     absent_ordinary.insert(record.id);
                 }
                 if record.cue.is_some() || !record.independent {
@@ -1168,7 +1188,7 @@ impl Store {
             let known_absent = absent_ordinary.contains(&o.id);
             let explicit = requested_roots.contains(owner);
             let covered = explicit
-                || (!exact_sources
+                || (descendants
                     && owner
                         .ancestors()
                         .skip(1)

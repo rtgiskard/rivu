@@ -1584,13 +1584,8 @@ fn cue_import_rescan_relocation_and_copy_preserve_independent_user_state() -> Re
         let workers = &crate::execution::BlockingExecutor::new(4);
         let cancellation = ScanCancellation::default();
         let store = crate::store::Store::open(Path::new(":memory:"))?;
-        let prepared = crate::library::prepare_playlist_import(
-            workers,
-            &playlist,
-            &cancellation,
-            Some(std::slice::from_ref(&root)),
-        )
-        .await?;
+        let prepared =
+            crate::library::prepare_playlist_import(workers, &playlist, &cancellation).await?;
         let paths = prepared.paths;
         let imported = crate::library::scan_paths_with_cues(
             workers,

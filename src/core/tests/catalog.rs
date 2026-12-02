@@ -395,6 +395,93 @@ fn imports_preserve_valid_explicit_and_default_name_whitespace() {
 }
 
 #[test]
+fn m3u_import_accepts_references_outside_library_roots() {
+    for configured in [false, true] {
+        let (directory, mut core) = fixture();
+        let external = tempfile::tempdir().unwrap();
+        let audio = external.path().join("song.wav");
+        let cue_audio = external.path().join("album.wav");
+        let sheet = external.path().join("album.cue");
+        write_pcm(&audio);
+        write_pcm(&cue_audio);
+        std::fs::write(
+            &sheet,
+            "FILE album.wav WAVE\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n",
+        )
+        .unwrap();
+        let path = directory.path().join("outside.m3u8");
+        std::fs::write(
+            &path,
+            format!(
+                "{}\n{}\n{}\n",
+                audio.display(),
+                sheet.display(),
+                audio.display()
+            ),
+        )
+        .unwrap();
+        if !configured {
+            edit_preferences(&mut core, |config| config.library_roots.clear());
+        }
+        core.command(Command::ImportPlaylist { path, name: None })
+            .unwrap();
+        assert!(settle_scan(&mut core));
+        let playlist_id = core.store.playlist_summary_page(None, 0, 1).unwrap().rows[0].id;
+        let tracks = core.store.playlist_track_ids(playlist_id, 10).unwrap();
+        assert_eq!(tracks.len(), 3);
+        assert_eq!(tracks[0], tracks[2]);
+        assert_eq!(core.track(tracks[0]).unwrap().path, audio);
+        let segment = core.track(tracks[1]).unwrap();
+        assert_eq!(segment.path, cue_audio);
+        assert_eq!(segment.cue.unwrap().sheet, sheet);
+    }
+}
+
+#[test]
+fn m3u_import_marks_only_explicit_missing_paths() {
+    use crate::store::TrackIdentity;
+
+    let (directory, mut core) = fixture();
+    let root = directory.path();
+    let folder = root.join("album");
+    std::fs::create_dir(&folder).unwrap();
+    let referenced = folder.join("referenced.wav");
+    let unreferenced = folder.join("unreferenced.wav");
+    let playable = root.join("playable.wav");
+    for path in [&referenced, &unreferenced, &playable] {
+        write_pcm(path);
+    }
+    core.command(Command::Scan {
+        paths: vec![root.to_path_buf()],
+        force: false,
+    })
+    .unwrap();
+    assert!(settle_scan(&mut core));
+    let [referenced_id, unreferenced_id, playable_id] = [&referenced, &unreferenced, &playable]
+        .map(|path| {
+            core.store
+                .track_id_for_identity(TrackIdentity::File(path))
+                .unwrap()
+                .unwrap()
+        });
+    std::fs::rename(folder, root.join("offline")).unwrap();
+    edit_preferences(&mut core, |config| config.library_roots.clear());
+    let path = root.join("partial.m3u");
+    std::fs::write(&path, "album\nalbum/referenced.wav\nplayable.wav\n").unwrap();
+    core.command(Command::ImportPlaylist { path, name: None })
+        .unwrap();
+    assert!(!settle_scan(&mut core));
+    assert!(core.track(referenced_id).unwrap().missing);
+    assert!(!core.track(unreferenced_id).unwrap().missing);
+    let playlists = core.store.playlist_summary_page(None, 0, 1).unwrap();
+    let tracks = core
+        .store
+        .playlist_track_ids(playlists.rows[0].id, 10)
+        .unwrap();
+    assert_eq!(tracks, [playable_id]);
+}
+
+#[test]
 fn import_task_errors_distinguish_scan_save_from_playlist_creation_failure() {
     for scan_saved in [false, true] {
         let (directory, mut core) = fixture_with_database(Some(10.0));

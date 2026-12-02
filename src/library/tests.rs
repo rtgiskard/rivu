@@ -2001,13 +2001,7 @@ fn repeated_missing_import_sources_reach_scan_error_handling_once() -> Result<()
         )?;
         let workers = &crate::execution::BlockingExecutor::new(4);
         let cancellation = ScanCancellation::default();
-        let prepared = super::prepare_playlist_import(
-            workers,
-            &playlist,
-            &cancellation,
-            Some(std::slice::from_ref(&root)),
-        )
-        .await?;
+        let prepared = super::prepare_playlist_import(workers, &playlist, &cancellation).await?;
         assert_eq!(prepared.paths, [good.clone(), missing.clone()]);
         assert_eq!(
             prepared
@@ -2068,24 +2062,13 @@ fn playlist_import_never_traverses_directory_entries_or_type_changes() -> Result
         )?;
         let cancellation = ScanCancellation::default();
         assert!(
-            super::prepare_playlist_import(
-                workers,
-                &playlist,
-                &cancellation,
-                Some(std::slice::from_ref(&root))
-            )
-            .await
-            .is_err()
+            super::prepare_playlist_import(workers, &playlist, &cancellation,)
+                .await
+                .is_err()
         );
         fs::remove_dir_all(&changed)?;
         wav(&changed, 75)?;
-        let prepared = super::prepare_playlist_import(
-            workers,
-            &playlist,
-            &cancellation,
-            Some(std::slice::from_ref(&root)),
-        )
-        .await?;
+        let prepared = super::prepare_playlist_import(workers, &playlist, &cancellation).await?;
         fs::remove_file(&changed)?;
         fs::create_dir(&changed)?;
         wav(&changed.join("hidden.wav"), 75)?;
@@ -2154,8 +2137,7 @@ fn import_charges_only_the_shared_sources_it_keeps() -> Result<()> {
         let workers = &crate::execution::BlockingExecutor::new(1);
         let cancellation = ScanCancellation::default();
         let roots = std::slice::from_ref(&root);
-        let prepared =
-            super::prepare_playlist_import(workers, &playlist, &cancellation, Some(roots)).await?;
+        let prepared = super::prepare_playlist_import(workers, &playlist, &cancellation).await?;
         let budget = prepared.sheets.budget.clone();
         let before = budget.remaining();
         let result = super::scan_paths_with_cues(
@@ -2204,13 +2186,7 @@ fn import_retained_overflow_after_a_valid_sheet_aborts_the_whole_scan() -> Resul
         fs::write(&playlist, "a.cue\nb.cue\n")?;
         let workers = &crate::execution::BlockingExecutor::new(4);
         let cancellation = ScanCancellation::default();
-        let prepared = super::prepare_playlist_import(
-            workers,
-            &playlist,
-            &cancellation,
-            Some(std::slice::from_ref(&root)),
-        )
-        .await?;
+        let prepared = super::prepare_playlist_import(workers, &playlist, &cancellation).await?;
         let budget = prepared.sheets.budget.clone();
         let paths = prepared.paths;
         let mut first_completed = false;
@@ -2256,13 +2232,7 @@ fn import_source_fifo_substitution_is_fatal_without_blocking_or_recursion() -> R
         fs::write(&playlist, "audio.wav\n")?;
         let workers = &crate::execution::BlockingExecutor::new(4);
         let cancellation = ScanCancellation::default();
-        let prepared = super::prepare_playlist_import(
-            workers,
-            &playlist,
-            &cancellation,
-            Some(std::slice::from_ref(&root)),
-        )
-        .await?;
+        let prepared = super::prepare_playlist_import(workers, &playlist, &cancellation).await?;
         let paths = prepared.paths;
         let mut replaced = false;
         let result = super::scan_paths_with_cues(
@@ -2287,14 +2257,9 @@ fn import_source_fifo_substitution_is_fatal_without_blocking_or_recursion() -> R
         assert!(replaced);
         assert!(result.is_err());
         assert!(
-            super::prepare_playlist_import(
-                workers,
-                &playlist,
-                &cancellation,
-                Some(std::slice::from_ref(&root))
-            )
-            .await
-            .is_err()
+            super::prepare_playlist_import(workers, &playlist, &cancellation,)
+                .await
+                .is_err()
         );
         Ok(())
     })

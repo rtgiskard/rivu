@@ -101,7 +101,6 @@ pub fn import_playlist(path: &Path) -> Result<Vec<M3uItem>> {
         workers,
         path,
         &ScanCancellation::default(),
-        None,
     ))?
     .items)
 }
@@ -115,7 +114,6 @@ pub fn import_m3u(path: &Path) -> Result<Vec<M3uItem>> {
         path,
         false,
         &ScanCancellation::default(),
-        None,
         non_regular_source,
     ))?
     .items)
@@ -125,14 +123,12 @@ pub(crate) async fn prepare_playlist_import(
     workers: &BlockingExecutor,
     path: &Path,
     cancellation: &ScanCancellation,
-    roots: Option<&[PathBuf]>,
 ) -> Result<PlaylistImport> {
     prepare_import(
         workers,
         path,
         is_cue_path(path),
         cancellation,
-        roots,
         non_regular_source,
     )
     .await
@@ -178,7 +174,6 @@ async fn prepare_import(
     path: &Path,
     cue: bool,
     cancellation: &ScanCancellation,
-    roots: Option<&[PathBuf]>,
     is_non_regular: impl Fn(&Path) -> bool + Clone + Send + 'static,
 ) -> Result<PlaylistImport> {
     cancellation.check()?;
@@ -206,7 +201,7 @@ async fn prepare_import(
             .await
             .with_context(|| format!("Reading import playlist {}", path.display()))?;
         builder.bytes_read = bytes.len();
-        parse_m3u_paths(workers, path, bytes, roots, &budget, cancellation).await?
+        parse_m3u_paths(workers, path, bytes, &budget, cancellation).await?
     };
     let (mut paths, sources, checks) = workers
         .execute({
@@ -253,13 +248,6 @@ async fn prepare_import(
         );
         let path_bytes = path.as_os_str().len();
         if cue {
-            if let Some(roots) = roots {
-                ensure!(
-                    roots.iter().any(|root| path.starts_with(root)),
-                    "CUE sheet is outside configured library roots: {}",
-                    path.display()
-                );
-            }
             let bytes = if builder.result.sheets.sheets.contains_key(&path) {
                 None
             } else {
@@ -321,20 +309,9 @@ async fn parse_m3u_paths(
     workers: &BlockingExecutor,
     path: PathBuf,
     bytes: Vec<u8>,
-    roots: Option<&[PathBuf]>,
     budget: &super::import_budget::ImportBudget,
     cancellation: &ScanCancellation,
 ) -> Result<(Vec<PathBuf>, super::import_budget::ImportBudgetScope)> {
-    let mut roots_charge = budget.scoped();
-    if let Some(roots) = roots {
-        roots_charge.reserve(
-            roots
-                .iter()
-                .map(|root| std::mem::size_of::<PathBuf>() + root.as_os_str().len())
-                .sum(),
-        )?;
-    }
-    let roots = roots.map(<[PathBuf]>::to_vec);
     let budget = budget.clone();
     let cancellation = cancellation.clone();
     workers
@@ -354,13 +331,6 @@ async fn parse_m3u_paths(
                     continue;
                 }
                 let item_path = rivu_format::config::logical_path_from(parent, Path::new(line));
-                if let Some(roots) = &roots {
-                    ensure!(
-                        roots.iter().any(|root| item_path.starts_with(root)),
-                        "Import source is outside configured library roots: {}",
-                        item_path.display()
-                    );
-                }
                 ensure!(
                     paths.len() < MAX_IMPORT_ENTRIES,
                     "import expansion exceeds {MAX_IMPORT_ENTRIES} entries"
@@ -369,7 +339,6 @@ async fn parse_m3u_paths(
                 charge.reserve_vec(&mut paths, 1)?;
                 paths.push(item_path);
             }
-            drop(roots_charge);
             Ok((paths, charge))
         })
         .await
@@ -710,7 +679,6 @@ mod tests {
                 &playlist,
                 false,
                 &ScanCancellation::default(),
-                None,
                 move |path| {
                     send.send(path.to_owned()).unwrap();
                     non_regular_source(path)

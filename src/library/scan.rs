@@ -342,9 +342,10 @@ where
             );
             continue;
         }
-        if !library_roots
-            .iter()
-            .any(|allowed| root.starts_with(allowed))
+        if !importing
+            && !library_roots
+                .iter()
+                .any(|allowed| root.starts_with(allowed))
         {
             result.push_error(|| {
                 format!("{} is outside the configured library roots", root.display())
@@ -903,6 +904,7 @@ async fn read_cue(
 ) -> Result<super::cue::CueSheet> {
     cancellation.check()?;
     path.to_str().context("CUE sheet path is not UTF-8")?;
+    let importing = sheets.is_some();
     let sheet = match sheets {
         Some(sheets) => sheets
             .sheets
@@ -939,9 +941,10 @@ async fn read_cue(
             // Prepared FILE paths are absolute: normalization cannot grow them.
             retained.release(old_bytes + old_bytes.saturating_sub(track.file.as_os_str().len()));
         }
-        if !library_roots
-            .iter()
-            .any(|root| track.file.starts_with(root))
+        if !importing
+            && !library_roots
+                .iter()
+                .any(|root| track.file.starts_with(root))
         {
             bail!(
                 "CUE source {} is outside the configured library roots",

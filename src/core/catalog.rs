@@ -259,6 +259,9 @@ fn save_scan(
         Some(roots) => {
             store.apply_other_tracks_check_observing(&mut result, &roots, saved.observed_track_id)
         }
+        None if scan.mode.is_import() => {
+            store.apply_playlist_import_scan_observing(&result, saved.observed_track_id)
+        }
         None => store.apply_scan_observing(&result, saved.observed_track_id),
     };
     let impacts = match applied.with_context(|| {
@@ -436,7 +439,7 @@ impl Core {
         } else {
             rivu_protocol::model::MediaTaskOwner::Library
         };
-        if !other_tracks_check && config.library_roots.is_empty() {
+        if matches!(input, ScanInput::Paths { .. }) && config.library_roots.is_empty() {
             bail!(
                 "No library roots are configured; add a library root in the configuration before scanning"
             );
@@ -558,7 +561,6 @@ impl Core {
                             &workers,
                             &path,
                             &worker_cancellation,
-                            Some(&config.library_roots),
                         )
                         .await
                         .context(
