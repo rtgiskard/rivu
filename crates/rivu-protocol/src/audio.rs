@@ -117,6 +117,82 @@ pub enum Response {
     Error(String),
 }
 
+/// Reusable wire storage for a PCM response assembled from borrowed blocks.
+#[derive(Debug)]
+pub struct PcmFrame {
+    bytes: Vec<u8>,
+    first: Option<usize>,
+}
+
+impl PcmFrame {
+    // Prefix + postcard variant, u64 sequence, two f64 timestamps and sample count.
+    const HEADROOM: usize = 4 + 1 + 10 + 16 + 3;
+    const PCM_VARIANT: u8 = 2;
+
+    pub fn with_capacity(samples: usize) -> Self {
+        let mut frame = Self {
+            bytes: Vec::with_capacity(
+                Self::HEADROOM + samples.min(MAX_PCM_SAMPLES) * size_of::<f32>(),
+            ),
+            first: None,
+        };
+        frame.clear();
+        frame
+    }
+
+    pub fn clear(&mut self) {
+        self.bytes.truncate(Self::HEADROOM);
+        self.bytes.resize(Self::HEADROOM, 0);
+        self.first = None;
+    }
+
+    pub fn sample_count(&self) -> usize {
+        (self.bytes.len() - Self::HEADROOM) / size_of::<f32>()
+    }
+
+    pub fn append(&mut self, samples: &[f32]) -> Result<()> {
+        ensure!(
+            samples.len() <= MAX_PCM_SAMPLES - self.sample_count(),
+            "PCM response exceeds maximum sample count"
+        );
+        self.first = None;
+        // Postcard writes f32 as its four little-endian bytes with no per-sample header.
+        self.bytes
+            .extend(samples.iter().flat_map(|sample| sample.to_le_bytes()));
+        Ok(())
+    }
+
+    pub fn finish(&mut self, sequence: u64, media_start: f64, media_step: f64) -> Result<()> {
+        let mut header = [0; Self::HEADROOM - 4];
+        let header_len = postcard::to_slice(
+            &(
+                Self::PCM_VARIANT,
+                sequence,
+                media_start,
+                media_step,
+                self.sample_count(),
+            ),
+            &mut header,
+        )?
+        .len();
+        // Right-align the variable-length header so finishing never moves the samples.
+        let first = Self::HEADROOM - header_len - 4;
+        let body_len = (self.bytes.len() - first - 4) as u32;
+        self.bytes[first..first + 4].copy_from_slice(&body_len.to_le_bytes());
+        self.bytes[first + 4..Self::HEADROOM].copy_from_slice(&header[..header_len]);
+        self.first = Some(first);
+        Ok(())
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        self.first.map_or(&[], |first| &self.bytes[first..])
+    }
+
+    pub async fn write(&self, stream: &mut (impl AsyncWrite + Unpin)) -> Result<()> {
+        write_encoded(stream, self.as_bytes()).await
+    }
+}
+
 /// Decode storage owned by one physical PCM stream. Responses borrow this storage,
 /// so another frame cannot overwrite samples until the consumer releases its borrow.
 #[derive(Default)]
@@ -337,23 +413,53 @@ pub async fn write_frame(
     stream: &mut (impl AsyncWrite + Unpin),
     bytes: &mut Vec<u8>,
 ) -> Result<()> {
-    let result = timeout(IO_TIMEOUT, async {
+    let result = write_encoded(stream, bytes).await;
+    bytes.clear();
+    release_large_buffer(bytes);
+    result
+}
+
+async fn write_encoded(stream: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) -> Result<()> {
+    timeout(IO_TIMEOUT, async {
         crate::framing::validate_encoded(bytes, MAX_FRAME)?;
         stream.write_all(bytes).await?;
         stream.flush().await?;
         Ok(())
     })
     .await
-    .context("Audio write timed out");
-    bytes.clear();
-    release_large_buffer(bytes);
-    result?
+    .context("Audio write timed out")?
 }
 #[cfg(test)]
 mod framing_tests {
     use super::*;
     use crate::transport::RETAINED_BUFFER_LIMIT;
     use std::io::Write;
+
+    #[test]
+    fn pooled_pcm_encoding_matches_response_wire_at_varint_boundaries() {
+        let samples = [-0.0, 0.75, f32::from_bits(0x7fc0_1234)];
+        let mut frame = PcmFrame::with_capacity(MAX_PCM_SAMPLES);
+        let mut wire = Vec::new();
+        for (sequence, count) in [(u64::MAX, 16_385), (1, 127), (128, 128)] {
+            let samples: Vec<_> = samples.into_iter().cycle().take(count).collect();
+            frame.clear();
+            for block in samples.chunks(71) {
+                frame.append(block).unwrap();
+            }
+            frame.finish(sequence, 0.25, 1.0 / 48_000.0).unwrap();
+            encode_frame_into(
+                &Response::Pcm {
+                    sequence,
+                    media_start: 0.25,
+                    media_step: 1.0 / 48_000.0,
+                    samples,
+                },
+                &mut wire,
+            )
+            .unwrap();
+            assert_eq!(frame.as_bytes(), wire);
+        }
+    }
 
     #[test]
     fn encoder_bounds_each_append_and_recovers_after_oversized_values() {

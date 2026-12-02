@@ -232,7 +232,7 @@ fn idle_connections_release_admission_slots_before_hello_and_before_read() {
 // ready without relying on the relative speed of the decoder and executor.
 struct RefillingWriter {
     ready: bool,
-    chunks: Sender<Response>,
+    chunks: Sender<RenderChunk>,
     encoded: Vec<u8>,
     written: Arc<AtomicUsize>,
     attempted: Arc<AtomicBool>,
@@ -271,13 +271,13 @@ impl AsyncWrite for RefillingWriter {
     }
 }
 
-fn ready_pcm(sequence: u64) -> Response {
-    Response::Pcm {
-        sequence,
-        media_start: (sequence - 1) as f64 / 8_000.0,
-        media_step: 1.0 / 8_000.0,
-        samples: vec![sequence as f32],
-    }
+fn ready_pcm(sequence: u64) -> RenderChunk {
+    let mut frame = PcmFrame::with_capacity(1);
+    frame.append(&[sequence as f32]).unwrap();
+    frame
+        .finish(sequence, (sequence - 1) as f64 / 8_000.0, 1.0 / 8_000.0)
+        .unwrap();
+    RenderChunk::Pcm(frame)
 }
 
 #[test]
@@ -410,7 +410,7 @@ fn cancellation_retires_a_backpressured_renderer_before_service_shutdown_returns
     drop(stream);
 }
 
-fn batcher(channels: usize) -> (PcmBatcher, Receiver<Response>) {
+fn batcher(channels: usize) -> (PcmBatcher, Receiver<RenderChunk>) {
     let (chunks, received) = async_channel::bounded(BUFFERED_CHUNKS);
     let (buffers, available) = async_channel::bounded(PCM_BUFFERS);
     let batch = PcmBatcher::new(
@@ -422,10 +422,22 @@ fn batcher(channels: usize) -> (PcmBatcher, Receiver<Response>) {
     .unwrap();
     for _ in 0..PCM_BUFFERS {
         buffers
-            .send_blocking(Vec::with_capacity(batch.sample_limit))
+            .send_blocking(PcmFrame::with_capacity(batch.sample_limit))
             .unwrap();
     }
     (batch, received)
+}
+
+fn receive_pcm(received: &Receiver<RenderChunk>) -> Response {
+    let RenderChunk::Pcm(frame) = received.try_recv().unwrap() else {
+        panic!("expected PCM frame");
+    };
+    let bytes = frame.as_bytes();
+    assert_eq!(
+        u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize,
+        bytes.len() - 4
+    );
+    rivu_protocol::audio::decode(&bytes[4..]).unwrap()
 }
 
 #[test]
@@ -445,7 +457,7 @@ fn batching_preserves_samples_and_partial_tail_across_small_render_events() {
             media_start,
             media_step,
             samples: full,
-        } = received.try_recv().unwrap()
+        } = receive_pcm(&received)
         else {
             panic!("expected PCM")
         };
@@ -461,7 +473,7 @@ fn batching_preserves_samples_and_partial_tail_across_small_render_events() {
             media_start,
             samples: tail,
             ..
-        } = received.try_recv().unwrap()
+        } = receive_pcm(&received)
         else {
             panic!("expected tail")
         };
@@ -486,7 +498,7 @@ fn batching_splits_single_sample_jumps_and_changed_media_steps() {
         media_start,
         samples,
         ..
-    } = received.try_recv().unwrap()
+    } = receive_pcm(&received)
     else {
         panic!("expected segment")
     };
@@ -497,7 +509,7 @@ fn batching_splits_single_sample_jumps_and_changed_media_steps() {
         media_start,
         media_step,
         samples,
-    } = received.try_recv().unwrap()
+    } = receive_pcm(&received)
     else {
         panic!("expected segment")
     };
@@ -511,7 +523,7 @@ fn batching_splits_single_sample_jumps_and_changed_media_steps() {
         media_start,
         media_step,
         samples,
-    } = received.try_recv().unwrap()
+    } = receive_pcm(&received)
     else {
         panic!("expected tail")
     };

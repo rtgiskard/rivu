@@ -381,10 +381,7 @@ impl SpectrumAnalyzer {
             .as_ref()
             .expect("frequency demand prepares the FFT")
             .process_with_scratch(&mut self.frequency, &mut self.scratch);
-        if self.visualizer.demand.spatial_spectrum {
-            self.snapshot_spatial();
-        }
-        let has_spectrogram = self.visualizer.demand.spectrogram && self.snapshot_spectrogram();
+        let has_spectrogram = self.snapshot_frequency();
         let cached_bins = if !has_spectrogram && self.spectrum && self.visualizer.demand.band_energy
         {
             // The three drive bands are contiguous. Do not scan unused bins
@@ -445,30 +442,44 @@ impl SpectrumAnalyzer {
         rms
     }
 
-    fn snapshot_spatial(&mut self) {
-        self.visualizer.spatial = SpatialSnapshot::default();
-        let slots = self
-            .spatial_snapshots
-            .as_mut()
-            .expect("spatial demand prepares slots");
-        let n = self.frequency.len();
-        let slot = if let Some(index) = slots
-            .iter_mut()
-            .position(|slot| Arc::get_mut(slot).is_some())
-        {
-            &mut slots[index]
+    fn snapshot_frequency(&mut self) -> bool {
+        let demand = self.visualizer.demand;
+        if !demand.spatial_spectrum && !demand.spectrogram {
+            return false;
+        }
+        // Release our handle before looking for a free slot. If readers hold
+        // them all, keep spatial, band energy and the base spectrum current.
+        self.visualizer.spectrogram = SpectrumSnapshot::default();
+        let mut spectrum = self.spectrogram_snapshots.as_mut().and_then(|slots| {
+            let index = slots
+                .iter_mut()
+                .position(|slot| Arc::get_mut(slot).is_some())?;
+            Some(&mut slots[index])
+        });
+        let mut spatial = if demand.spatial_spectrum {
+            self.visualizer.spatial = SpatialSnapshot::default();
+            let slots = self
+                .spatial_snapshots
+                .as_mut()
+                .expect("spatial demand prepares slots");
+            let index = slots
+                .iter_mut()
+                .position(|slot| Arc::get_mut(slot).is_some());
+            Some(if let Some(index) = index {
+                &mut slots[index]
+            } else {
+                // Hand the retained storage over to its readers and publish fresh bins.
+                slots.rotate_left(1);
+                let slot = slots.last_mut().unwrap();
+                *slot = Arc::new(Vec::with_capacity(self.frequency.len() / 2));
+                slot
+            })
         } else {
-            // Every cached slot is still visible to a reader. Hand one over to
-            // its readers and replace it so this frame still has fresh bins.
-            slots.rotate_left(1);
-            let slot = slots.last_mut().unwrap();
-            *slot = Arc::new(Vec::with_capacity(n / 2));
-            slot
+            None
         };
-        let bins = Arc::get_mut(slot).unwrap();
-        bins.clear();
+        let n = self.frequency.len();
         let normalization_squared = self.normalization * self.normalization;
-        bins.extend((1..=n / 2).map(|bin| {
+        let spatial_bin = |bin: usize, endpoint_gain: f32| {
             let packed = self.frequency[bin];
             let partner = self.frequency[n - bin].conj();
             let left = (packed + partner) * 0.5;
@@ -476,9 +487,8 @@ impl SpectrumAnalyzer {
             let left_power = left.norm_sqr();
             let right_power = right.norm_sqr();
             let total = left_power + right_power;
-            let endpoint_gain = if bin == n / 2 { 0.25 } else { 1.0 };
             let power = total * 0.5 * endpoint_gain;
-            SpatialBin {
+            let spatial = SpatialBin {
                 frequency_hz: bin as f32 * self.sample_rate as f32 / n as f32,
                 pan: if total > 0.0 {
                     ((right_power - left_power) / total).clamp(-1.0, 1.0)
@@ -486,38 +496,57 @@ impl SpectrumAnalyzer {
                     0.0
                 },
                 power: calibrated_spatial_power(power, normalization_squared),
-            }
-        }));
-        self.visualizer.spatial = SpatialSnapshot::from_shared(Arc::clone(slot));
-    }
-
-    fn snapshot_spectrogram(&mut self) -> bool {
-        // Only mutate a uniquely owned slot, after releasing our old handle.
-        self.visualizer.spectrogram = SpectrumSnapshot::default();
-        let Some(slots) = &mut self.spectrogram_snapshots else {
-            return false;
+            };
+            (spatial, total)
         };
-        for slot in slots {
-            if let Some(levels) = Arc::get_mut(slot) {
-                let n = self.frequency.len();
-                for (bin, level) in (1..=n / 2).zip(levels) {
-                    // The packed FFT's conjugate pair yields mean channel
-                    // power even for opposite-phase stereo. Match the base
-                    // spectrum's coherent gain and single-sided Nyquist gain.
-                    let endpoint_gain = if bin == n / 2 { 0.25 } else { 1.0 };
-                    let pair_power =
-                        self.frequency[bin].norm_sqr() + self.frequency[n - bin].norm_sqr();
-                    if self.visualizer.demand.band_energy {
-                        self.bin_powers[bin - 1] = pair_power;
-                    }
-                    let power = pair_power * 0.25 * endpoint_gain;
-                    *level = (power.sqrt() * self.normalization).max(1e-7).log10() * 20.0;
-                }
-                self.visualizer.spectrogram = SpectrumSnapshot::from_shared(Arc::clone(slot));
-                return true;
+        let endpoint = |bin| if bin == n / 2 { 0.25 } else { 1.0 };
+        let mut spectrum_level = |bin: usize, pair_power: f32, endpoint_gain: f32| {
+            if demand.band_energy {
+                self.bin_powers[bin - 1] = pair_power;
             }
+            let power = pair_power * 0.25 * endpoint_gain;
+            (power.sqrt() * self.normalization).max(1e-7).log10() * 20.0
+        };
+        let packed_power =
+            |bin: usize| self.frequency[bin].norm_sqr() + self.frequency[n - bin].norm_sqr();
+        match (spatial.as_deref_mut(), spectrum.as_deref_mut()) {
+            (Some(spatial), Some(spectrum)) => {
+                let bins = Arc::get_mut(spatial).unwrap();
+                bins.clear();
+                for (bin, level) in (1..=n / 2).zip(Arc::get_mut(spectrum).unwrap()) {
+                    let gain = endpoint(bin);
+                    let (spatial, total) = spatial_bin(bin, gain);
+                    bins.push(spatial);
+                    // Packed conjugate-pair power is twice the sum of the two
+                    // channel powers, including the repeated Nyquist partner.
+                    let pair_power = total * 2.0;
+                    let pair_power = if pair_power.is_finite() {
+                        pair_power
+                    } else {
+                        packed_power(bin)
+                    };
+                    *level = spectrum_level(bin, pair_power, gain);
+                }
+            }
+            (Some(spatial), None) => {
+                let bins = Arc::get_mut(spatial).unwrap();
+                bins.clear();
+                bins.extend((1..=n / 2).map(|bin| spatial_bin(bin, endpoint(bin)).0));
+            }
+            (None, Some(spectrum)) => {
+                for (bin, level) in (1..=n / 2).zip(Arc::get_mut(spectrum).unwrap()) {
+                    *level = spectrum_level(bin, packed_power(bin), endpoint(bin));
+                }
+            }
+            (None, None) => {}
         }
-        // Slow consumers retain every slot: omit only the optional full FFT.
+        if let Some(slot) = spatial {
+            self.visualizer.spatial = SpatialSnapshot::from_shared(Arc::clone(slot));
+        }
+        if let Some(slot) = spectrum {
+            self.visualizer.spectrogram = SpectrumSnapshot::from_shared(Arc::clone(slot));
+            return true;
+        }
         false
     }
 
@@ -1086,7 +1115,11 @@ mod tests {
             true,
         );
         assert!(analyzer.spectrogram_snapshots.is_none());
-        analyzer.set_visualizer_demand(SPECTROGRAM_DEMAND);
+        let demand = VisualizerDemand {
+            spatial_spectrum: true,
+            ..SPECTROGRAM_DEMAND
+        };
+        analyzer.set_visualizer_demand(demand);
         let pointers = analyzer
             .spectrogram_snapshots
             .as_ref()
@@ -1124,7 +1157,8 @@ mod tests {
         let rms = analyzer.transform();
         analyzer.publish(&mut frame, rms, Duration::from_secs(4));
         assert!(frame.visualizer.spectrogram.is_empty());
-        assert_eq!(frame.visualizer.demand, SPECTROGRAM_DEMAND);
+        assert_eq!(frame.visualizer.demand, demand);
+        assert_eq!(frame.visualizer.spatial.last().unwrap().power, 1e-14);
         assert_eq!(frame.sequence, previous_sequence + 1);
         assert_eq!(frame.sample_time, Duration::from_secs(4));
         assert_eq!(frame.spectrum_db, analyzer.levels);
@@ -1132,6 +1166,8 @@ mod tests {
         assert_eq!([frame.rms_left, frame.rms_right], [0.75, 0.5]);
         for (snapshot, expected_db) in &retained {
             assert!((snapshot.visualizer.spectrogram[1023] - expected_db).abs() < 0.01);
+            let spatial_db = 10.0 * snapshot.visualizer.spatial[1023].power.log10();
+            assert!((spatial_db - expected_db).abs() < 0.01);
         }
         let released = retained.remove(0).0.visualizer.spectrogram.as_ptr();
         let rms = analyzer.transform();
@@ -1390,10 +1426,21 @@ mod tests {
                 analyzer.push(samples);
             }
         }
+        // Combined spatial and spectrogram demand reuses reconstructed channel
+        // power. It is equivalent to packed FFT power up to f32 rounding.
+        let assert_db_close = |actual: &[f32], expected: &[f32]| {
+            assert_eq!(actual.len(), expected.len());
+            for (index, (&actual, &expected)) in actual.iter().zip(expected).enumerate() {
+                assert!(
+                    (actual - expected).abs() < 0.0001,
+                    "level {index}: {actual} vs {expected} dB"
+                );
+            }
+        };
         let rms = combined.transform();
         for analyzer in &mut separate {
             assert_eq!(analyzer.transform(), rms);
-            assert_eq!(analyzer.levels, combined.levels);
+            assert_db_close(&combined.levels, &analyzer.levels);
         }
         let payload = &combined.visualizer;
         assert_eq!(payload.density, separate[0].visualizer.density);
@@ -1411,7 +1458,6 @@ mod tests {
             assert_eq!(actual.pan, expected.pan);
             assert_eq!(actual.power, expected.power);
         }
-        assert_eq!(payload.band_rms, separate[2].visualizer.band_rms);
         for (band, (frequency, amplitude)) in tones.into_iter().enumerate() {
             assert!((payload.band_rms[band] - amplitude / 2.0_f32.sqrt()).abs() < 0.0001);
             let bin = payload
@@ -1430,10 +1476,21 @@ mod tests {
             frame.visualizer.spatial.len(),
             separate[1].visualizer.spatial.len()
         );
-        assert_eq!(frame.visualizer.band_rms, separate[2].visualizer.band_rms);
-        assert_eq!(
-            frame.visualizer.spectrogram,
-            separate[4].visualizer.spectrogram
+        for (band, (actual, expected)) in frame
+            .visualizer
+            .band_rms
+            .into_iter()
+            .zip(separate[2].visualizer.band_rms)
+            .enumerate()
+        {
+            assert!(
+                (actual - expected).abs() < 1e-6,
+                "band {band} RMS: {actual} vs {expected}"
+            );
+        }
+        assert_db_close(
+            &frame.visualizer.spectrogram,
+            &separate[4].visualizer.spectrogram,
         );
         let mut pcm_frame = AnalysisFrame::default();
         separate[3].publish(&mut pcm_frame, rms, Duration::from_millis(125));
@@ -1848,7 +1905,10 @@ mod tests {
 
     #[test]
     fn spatial_nyquist_uses_single_sided_endpoint_normalization() {
-        let mut analyzer = visualizer_analyzer(SPATIAL_DEMAND);
+        let mut analyzer = visualizer_analyzer(VisualizerDemand {
+            spectrogram: true,
+            ..SPATIAL_DEMAND
+        });
         for i in 0..512 {
             analyzer.push([if i % 2 == 0 { 0.5 } else { -0.5 }, 0.0]);
         }
@@ -1858,6 +1918,10 @@ mod tests {
         assert_eq!(nyquist.pan, -1.0);
         assert!((nyquist.power - 0.125).abs() < 1e-5);
         assert!((10.0 * nyquist.power.log10() - analyzer.levels.last().unwrap()).abs() < 0.001);
+        assert!(
+            (analyzer.visualizer.spectrogram.last().unwrap() - 10.0 * 0.125_f32.log10()).abs()
+                < 0.001
+        );
     }
 
     #[test]

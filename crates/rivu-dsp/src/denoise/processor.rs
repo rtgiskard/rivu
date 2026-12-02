@@ -270,6 +270,7 @@ struct ImpulseRepair {
     radius: usize,
     floor: f32,
     data: Vec<f32>,
+    head: usize,
     filled: usize,
     processed: u64,
     frame: Vec<f32>,
@@ -285,6 +286,7 @@ impl ImpulseRepair {
             radius,
             floor,
             data: vec![0.0; (2 * radius + 1) * channels],
+            head: 0,
             filled: radius,
             processed: 0,
             frame: vec![0.0; channels],
@@ -293,9 +295,11 @@ impl ImpulseRepair {
 
     fn push(&mut self, frame: &[f32], final_frames: Option<u64>) -> Result<bool> {
         let c = self.channels;
-        self.data[self.filled * c..(self.filled + 1) * c].copy_from_slice(frame);
+        let len = 2 * self.radius + 1;
+        let tail = window_index(self.head, self.filled, len) * c;
+        self.data[tail..tail + c].copy_from_slice(frame);
         self.filled += 1;
-        if self.filled < 2 * self.radius + 1 {
+        if self.filled < len {
             return Ok(false);
         }
         let interior = self.processed >= self.radius as u64
@@ -303,9 +307,9 @@ impl ImpulseRepair {
         if interior {
             self.repair()?;
         }
-        self.frame
-            .copy_from_slice(&self.data[self.radius * c..(self.radius + 1) * c]);
-        self.data.copy_within(c.., 0);
+        let center = window_index(self.head, self.radius, len) * c;
+        self.frame.copy_from_slice(&self.data[center..center + c]);
+        self.head = window_index(self.head, 1, len);
         self.filled -= 1;
         self.processed += 1;
         Ok(true)
@@ -315,17 +319,21 @@ impl ImpulseRepair {
         let r = self.radius;
         let c = self.channels;
         let floor = self.floor;
+        let head = self.head;
+        let sample = |frame, ch| window_index(head, frame, 2 * r + 1) * c + ch;
         for ch in 0..c {
-            let left = self.data[(r - 1) * c + ch];
-            let center = self.data[r * c + ch];
+            let left = self.data[sample(r - 1, ch)];
+            let center = self.data[sample(r, ch)];
             let mut differences = [0.0_f32; 32];
             let mut count = 0;
             for i in 1..r {
-                differences[count] = (self.data[i * c + ch] - self.data[(i - 1) * c + ch]).abs();
+                differences[count] =
+                    (self.data[sample(i, ch)] - self.data[sample(i - 1, ch)]).abs();
                 count += 1;
             }
             for i in r + self.config.max_width + 1..2 * r + 1 {
-                differences[count] = (self.data[i * c + ch] - self.data[(i - 1) * c + ch]).abs();
+                differences[count] =
+                    (self.data[sample(i, ch)] - self.data[sample(i - 1, ch)]).abs();
                 count += 1;
             }
             ensure!(
@@ -343,7 +351,7 @@ impl ImpulseRepair {
                 continue;
             }
             for width in 1..=self.config.max_width {
-                let right = self.data[(r + width) * c + ch];
+                let right = self.data[sample(r + width, ch)];
                 let allowed_drift =
                     self.config.threshold * scale + (1.0 - self.config.transient_protection) * jump;
                 ensure!(
@@ -355,7 +363,7 @@ impl ImpulseRepair {
                 }
                 // A sustained step or broad onset does not return to its local
                 // baseline within max_width and therefore cannot enter here.
-                let following = self.data[(r + width + 1) * c + ch];
+                let following = self.data[sample(r + width + 1, ch)];
                 ensure!(
                     (following - right).is_finite(),
                     "denoise repair context overflow"
@@ -365,9 +373,10 @@ impl ImpulseRepair {
                 }
                 for i in 0..width {
                     let t = (i + 1) as f32 / (width + 1) as f32;
-                    self.data[(r + i) * c + ch] = left + t * (right - left);
+                    let index = sample(r + i, ch);
+                    self.data[index] = left + t * (right - left);
                     ensure!(
-                        self.data[(r + i) * c + ch].is_finite(),
+                        self.data[index].is_finite(),
                         "denoise repair interpolation overflow"
                     );
                 }
@@ -380,9 +389,15 @@ impl ImpulseRepair {
     fn reset(&mut self) {
         self.data.fill(0.0);
         self.frame.fill(0.0);
+        self.head = 0;
         self.filled = self.radius;
         self.processed = 0;
     }
+}
+
+fn window_index(head: usize, offset: usize, len: usize) -> usize {
+    let index = head + offset;
+    if index < len { index } else { index - len }
 }
 
 /// Streaming finite-file denoiser. `process_block` appends zero or more frames;

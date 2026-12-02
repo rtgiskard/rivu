@@ -11,7 +11,7 @@ use futures::{
 use rivu_audio::{AudioRenderSnapshot, RenderEvent};
 use rivu_protocol::{
     audio::{
-        ExpectedSource, IO_TIMEOUT, PlaybackRange, Request, Response, VERSION, address,
+        ExpectedSource, IO_TIMEOUT, PcmFrame, PlaybackRange, Request, Response, VERSION, address,
         encode_frame_into, read_frame, write_frame,
     },
     model::Query,
@@ -32,8 +32,8 @@ const MAX_CLIENTS: usize = 8;
 const BUFFERED_CHUNKS: usize = 2;
 const CHUNK_FRAMES: usize = 4096;
 const CHUNK_BYTES: usize = 32 * 1024;
-// One filling and two queued. Only encoded bytes are held by the socket write.
-const PCM_BUFFERS: usize = BUFFERED_CHUNKS + 1;
+// A producer buffer, two queued frames, and the frame held by the socket writer.
+const PCM_BUFFERS: usize = BUFFERED_CHUNKS + 2;
 
 pub(crate) struct AudioServer {
     shutdown: Sender<()>,
@@ -299,13 +299,19 @@ async fn capture(
     Ok((snapshot, config))
 }
 
+#[derive(Debug)]
+enum RenderChunk {
+    Control(Response),
+    Pcm(PcmFrame),
+}
+
 struct PcmBatcher {
-    chunks: Sender<Response>,
-    available: Receiver<Vec<f32>>,
+    chunks: Sender<RenderChunk>,
+    available: Receiver<PcmFrame>,
     cancelled: Arc<AtomicBool>,
     channels: usize,
     sample_limit: usize,
-    pending: Option<Vec<f32>>,
+    pending: Option<PcmFrame>,
     media_start: f64,
     media_step: f64,
     sequence: u64,
@@ -314,8 +320,8 @@ struct PcmBatcher {
 impl PcmBatcher {
     fn new(
         channels: usize,
-        chunks: Sender<Response>,
-        available: Receiver<Vec<f32>>,
+        chunks: Sender<RenderChunk>,
+        available: Receiver<PcmFrame>,
         cancelled: Arc<AtomicBool>,
     ) -> Result<Self> {
         ensure!(channels != 0, "Audio renderer omitted channels");
@@ -336,8 +342,8 @@ impl PcmBatcher {
 
     fn push(&mut self, start: f64, step: f64, samples: &[f32]) -> Result<()> {
         if let Some(pending) = &self.pending {
-            let expected =
-                self.media_start + (pending.len() / self.channels) as f64 * self.media_step;
+            let expected = self.media_start
+                + (pending.sample_count() / self.channels) as f64 * self.media_step;
             // Absorb arithmetic rounding, never a one-sample timeline jump.
             if step != self.media_step || (start - expected).abs() > step * 0.25 {
                 self.flush()?;
@@ -355,10 +361,10 @@ impl PcmBatcher {
                 self.media_step = step;
             }
             let pending = self.pending.as_mut().expect("acquired PCM buffer");
-            let take = (self.sample_limit - pending.len()).min(samples.len() - offset);
-            pending.extend_from_slice(&samples[offset..offset + take]);
+            let take = (self.sample_limit - pending.sample_count()).min(samples.len() - offset);
+            pending.append(&samples[offset..offset + take])?;
             offset += take;
-            if pending.len() == self.sample_limit {
+            if pending.sample_count() == self.sample_limit {
                 self.flush()?;
             }
         }
@@ -370,14 +376,10 @@ impl PcmBatcher {
             !self.cancelled.load(Ordering::Acquire),
             "Audio render cancelled"
         );
-        if let Some(samples) = self.pending.take() {
+        if let Some(mut frame) = self.pending.take() {
             self.sequence += 1;
-            self.chunks.send_blocking(Response::Pcm {
-                sequence: self.sequence,
-                media_start: self.media_start,
-                media_step: self.media_step,
-                samples,
-            })?;
+            frame.finish(self.sequence, self.media_start, self.media_step)?;
+            self.chunks.send_blocking(RenderChunk::Pcm(frame))?;
         }
         Ok(())
     }
@@ -436,16 +438,16 @@ async fn stream_render(
                         )?;
                         for _ in 0..PCM_BUFFERS {
                             initial_buffers
-                                .send_blocking(Vec::<f32>::with_capacity(batcher.sample_limit))?;
+                                .send_blocking(PcmFrame::with_capacity(batcher.sample_limit))?;
                         }
                         batch = Some(batcher);
-                        tx.send_blocking(Response::Start {
+                        tx.send_blocking(RenderChunk::Control(Response::Start {
                             source,
                             identity: format.source_identity,
                             sample_rate: format.sample_rate,
                             layout,
                             duration: format.duration,
-                        })?;
+                        }))?;
                     }
                     RenderEvent::Pcm {
                         media_start,
@@ -461,7 +463,10 @@ async fn stream_render(
                         if let Some(batch) = &mut batch {
                             batch.flush()?;
                         }
-                        tx.send_blocking(Response::Complete { frames, duration })?
+                        tx.send_blocking(RenderChunk::Control(Response::Complete {
+                            frames,
+                            duration,
+                        }))?;
                     }
                 }
                 Ok(())
@@ -482,8 +487,8 @@ async fn stream_render(
 
 struct RenderOutput {
     cancelled: Arc<AtomicBool>,
-    chunks: Receiver<Response>,
-    buffers: Sender<Vec<f32>>,
+    chunks: Receiver<RenderChunk>,
+    buffers: Sender<PcmFrame>,
 }
 impl RenderOutput {
     fn cancel(&self) {
@@ -515,7 +520,7 @@ impl RenderOutput {
             enum Event {
                 Stop,
                 Work(Result<Result<()>>),
-                Chunk(std::result::Result<Response, async_channel::RecvError>),
+                Chunk(std::result::Result<RenderChunk, async_channel::RecvError>),
             }
             let event = futures::select_biased! {
                 _ = stopped.recv().fuse() => Event::Stop,
@@ -535,12 +540,17 @@ impl RenderOutput {
                 Event::Chunk(Ok(chunk)) => {
                     let written = {
                         let sending = async {
-                            encode_frame_into(&chunk, bytes)?;
-                            if let Response::Pcm { mut samples, .. } = chunk {
-                                samples.clear();
-                                let _ = self.buffers.try_send(samples);
+                            match chunk {
+                                RenderChunk::Control(response) => {
+                                    send(writer, &response, bytes).await
+                                }
+                                RenderChunk::Pcm(mut frame) => {
+                                    frame.write(writer).await?;
+                                    frame.clear();
+                                    let _ = self.buffers.try_send(frame);
+                                    Ok(())
+                                }
                             }
-                            write_frame(writer, bytes).await
                         }
                         .fuse();
                         futures::pin_mut!(sending);
