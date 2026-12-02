@@ -521,6 +521,39 @@ fn tagged_mp3(primary_track: u8, secondary_track: u8) -> Vec<u8> {
 }
 
 #[test]
+fn same_id3_request_normalizes_before_becoming_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("canonical.mp3");
+    let mut original = tagged_mp3(1, 2);
+    let mut trailer = original.split_off(original.len() - 128);
+    trailer[33..49].copy_from_slice(b"Secondary artist");
+    fs::write(&path, &original).unwrap();
+    let patch = TagPatch {
+        title: Some("Primary".into()),
+        ..Default::default()
+    };
+    // The initial v2.4 tag already has the title but lacks canonical padding.
+    assert!(edit_file(&path, &patch).unwrap().changed());
+    let canonical = fs::read(&path).unwrap();
+    let inode = fs::metadata(&path).unwrap().ino();
+    let (report, source) = edit_file_with_source(&path, &patch).unwrap();
+    assert!(!report.changed());
+    assert_eq!(report.tags.title.as_deref(), Some("Primary"));
+    assert_eq!(fs::metadata(&path).unwrap().ino(), inode);
+    assert_written_source(&report, &source, &path);
+
+    // An exact match at the head of the file cannot excuse a secondary tag.
+    fs::write(&path, [canonical, trailer].concat()).unwrap();
+    let report = edit_file(&path, &patch).unwrap();
+    assert!(report.changed());
+    assert_eq!(report.tags.artist.as_deref(), Some("Secondary artist"));
+    use lofty::file::AudioFile;
+    let parsed =
+        lofty::mpeg::MpegFile::read_from(&mut File::open(&path).unwrap(), options(false)).unwrap();
+    assert!(parsed.id3v1().is_none());
+}
+
+#[test]
 fn title_only_mp3_edit_preserves_effective_track_over_id3v1() {
     use lofty::file::AudioFile;
 
@@ -1043,8 +1076,50 @@ fn same_value_id3_edit_normalizes_versions_utf8_and_then_is_idempotent() {
         assert_written_source(&unchanged, &source, &path);
         assert_eq!(fs::metadata(&path).unwrap().ino(), inode);
         assert_eq!(fs::read(&path).unwrap(), saved);
+
+        // Moving the matching ID3 chunk ahead of audio requires normalization
+        // again because Lofty relocates nonterminal chunks.
+        let data = saved
+            .windows(10)
+            .position(|w| w == b"data\x02\0\0\0\0\x40")
+            .unwrap();
+        let after_data = data + 10;
+        let nonterminal = [
+            &saved[..data],
+            &saved[after_data..],
+            &saved[data..after_data],
+        ]
+        .concat();
+        fs::write(&path, nonterminal).unwrap();
+        assert!(edit_file(&path, &patch).unwrap().changed());
+        assert_eq!(fs::read(&path).unwrap(), saved);
     }
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
+}
+
+#[test]
+fn same_wav_edit_repairs_oversized_terminal_id3_chunk() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("large-tag.wav");
+    let mut title = vec![b'A'; 8193];
+    title[0] = 3;
+    fs::write(&path, tagged_wav(&frame(b"TIT2", &title), false)).unwrap();
+    edit_file(&path, &TagPatch::default()).unwrap();
+    let canonical = fs::read(&path).unwrap();
+    assert!(!edit_file(&path, &TagPatch::default()).unwrap().changed());
+
+    let id3 = canonical.windows(4).position(|w| w == b"ID3 ").unwrap();
+    let size = u32::from_le_bytes(canonical[id3 + 4..id3 + 8].try_into().unwrap());
+    assert_eq!(canonical.len(), id3 + 8 + size as usize + 1);
+
+    // Interpret the terminal pad as a payload byte. The serialized tag is
+    // still a matching prefix, but the enclosing chunk now claims more bytes.
+    let mut oversize = canonical.clone();
+    oversize[id3 + 4..id3 + 8].copy_from_slice(&(size + 1).to_le_bytes());
+
+    fs::write(&path, oversize).unwrap();
+    assert!(edit_file(&path, &TagPatch::default()).unwrap().changed());
+    assert_eq!(fs::read(&path).unwrap(), canonical);
 }
 
 #[test]
@@ -1128,5 +1203,9 @@ fn aiff_text_is_transferred_to_id3v24_and_audio_is_unchanged() {
             .windows(audio.len())
             .any(|w| w == audio)
     );
-    assert!(!edit_file(&path, &TagPatch::default()).unwrap().changed());
+    let saved = fs::read(&path).unwrap();
+    let (repeat, source) = edit_file_with_source(&path, &TagPatch::default()).unwrap();
+    assert!(!repeat.changed());
+    assert_written_source(&repeat, &source, &path);
+    assert_eq!(fs::read(&path).unwrap(), saved);
 }

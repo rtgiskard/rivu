@@ -11,7 +11,7 @@ use lofty::{
 use serde::Serialize;
 use std::{
     fs::{self, File, Metadata},
-    io::{BufReader, Read, Seek},
+    io::{self, BufReader, Read, Seek, Write},
     os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
 };
@@ -274,11 +274,20 @@ fn read_target(file: &mut File, kind: FileType) -> Result<(Tag, Vec<TagType>)> {
     Ok((target, secondary))
 }
 
-fn write_target(tag: Tag, secondary: &[TagType], file: &mut File) -> Result<()> {
-    let options = WriteOptions::new()
+fn write_options() -> WriteOptions {
+    WriteOptions::new()
         .use_id3v23(false)
         .lossy_text_encoding(false)
-        .parse_options(options(true).implicit_conversions(true));
+        .parse_options(options(true).implicit_conversions(true))
+}
+
+enum NativeTarget {
+    Id3(Id3v2Tag),
+    Other(Tag),
+}
+
+fn write_target(tag: NativeTarget, secondary: &[TagType], file: &mut File) -> Result<()> {
+    let options = write_options();
     // Lofty's remove_others option currently has no writer implementation.
     // Explicit removals also cover read-only leading ID3 tags in FLAC/APE/MPC.
     for kind in secondary {
@@ -286,29 +295,9 @@ fn write_target(tag: Tag, secondary: &[TagType], file: &mut File) -> Result<()> 
         kind.remove_from(file, options)?;
     }
     file.rewind()?;
-    if tag.tag_type() == TagType::Id3v2 {
-        let original: Id3v2Tag = tag.into();
-        let mut frames: Vec<_> = original.into_iter().collect();
-        frames.sort_by(|left, right| left.id_str().cmp(right.id_str()));
-        let mut normalized = Id3v2Tag::new();
-        for mut frame in frames {
-            if frame.id().is_outdated() {
-                continue;
-            }
-            match &mut frame {
-                Frame::Text(t) => t.encoding = TextEncoding::UTF8,
-                Frame::UserText(t) => t.encoding = TextEncoding::UTF8,
-                Frame::Comment(t) => t.encoding = TextEncoding::UTF8,
-                Frame::UnsynchronizedText(t) => t.encoding = TextEncoding::UTF8,
-                Frame::UserUrl(t) => t.encoding = TextEncoding::UTF8,
-                Frame::KeyValue(t) => t.encoding = TextEncoding::UTF8,
-                _ => {}
-            }
-            normalized.insert(frame);
-        }
-        normalized.save_to(file, options)?;
-    } else {
-        match tag.tag_type() {
+    match tag {
+        NativeTarget::Id3(tag) => tag.save_to(file, options)?,
+        NativeTarget::Other(tag) => match tag.tag_type() {
             TagType::Ape => lofty::ape::ApeTag::from(tag).save_to(file, options)?,
             TagType::VorbisComments => {
                 // Lofty's vendor extraction reorders remaining generic items.
@@ -324,9 +313,81 @@ fn write_target(tag: Tag, secondary: &[TagType], file: &mut File) -> Result<()> 
             }
             TagType::Mp4Ilst => lofty::mp4::Ilst::from(tag).save_to(file, options)?,
             _ => anyhow::bail!("Unsupported native metadata target"),
-        }
+        },
     }
     Ok(())
+}
+
+fn normalize_id3(tag: Tag) -> Id3v2Tag {
+    let original: Id3v2Tag = tag.into();
+    let mut frames: Vec<_> = original.into_iter().collect();
+    frames.sort_by(|left, right| left.id_str().cmp(right.id_str()));
+    let mut normalized = Id3v2Tag::new();
+    for mut frame in frames {
+        if frame.id().is_outdated() {
+            continue;
+        }
+        match &mut frame {
+            Frame::Text(t) => t.encoding = TextEncoding::UTF8,
+            Frame::UserText(t) => t.encoding = TextEncoding::UTF8,
+            Frame::Comment(t) => t.encoding = TextEncoding::UTF8,
+            Frame::UnsynchronizedText(t) => t.encoding = TextEncoding::UTF8,
+            Frame::UserUrl(t) => t.encoding = TextEncoding::UTF8,
+            Frame::KeyValue(t) => t.encoding = TextEncoding::UTF8,
+            _ => {}
+        }
+        normalized.insert(frame);
+    }
+    normalized
+}
+
+fn has_canonical_id3(file: &mut File, tag: &Id3v2Tag) -> Result<bool> {
+    file.rewind()?;
+    // Match the leading bytes using the same serializer as the native writer.
+    let mut comparison = Id3Comparison {
+        file,
+        wrote_bytes: false,
+        matches: true,
+    };
+    tag.dump_to(&mut comparison, write_options())?;
+    Ok(comparison.matches && comparison.wrote_bytes)
+}
+
+struct Id3Comparison<'a> {
+    file: &'a mut File,
+    wrote_bytes: bool,
+    matches: bool,
+}
+
+impl Write for Id3Comparison<'_> {
+    fn write(&mut self, expected: &[u8]) -> io::Result<usize> {
+        let len = expected.len();
+        if !self.matches {
+            return Ok(len);
+        }
+        self.wrote_bytes |= len != 0;
+        let mut actual = [0; 8192];
+        for bytes in expected.chunks(actual.len()) {
+            let actual = &mut actual[..bytes.len()];
+            if !read_probe_bytes(self.file, actual)? || actual != bytes {
+                self.matches = false;
+                break;
+            }
+        }
+        Ok(len)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn read_probe_bytes(file: &mut File, bytes: &mut [u8]) -> io::Result<bool> {
+    match file.read_exact(bytes) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 fn validate_requested(after: &crate::Tags, patch: &TagPatch) -> Result<()> {
@@ -494,29 +555,46 @@ fn edit_file_inner(
     let kind = detect(&file)?.context("Unsupported metadata write format")?;
     let (mut tag, secondary) = read_target(&mut file, kind)?;
     let mut hasher = capture_source.then(blake3::Hasher::new);
-    if tag.tag_type() != TagType::Id3v2 && secondary.is_empty() {
-        let mut current = crate::Tags::default();
+    let id3 = tag.tag_type() == TagType::Id3v2;
+    let can_skip_write = !id3 || matches!(kind, FileType::Mpeg | FileType::Aac);
+    let mut current = crate::Tags::default();
+    let same_requested = can_skip_write && secondary.is_empty() && {
         crate::fill_missing(&mut current, &tag);
-        if validate_requested(&current, patch).is_ok() {
-            if let Some(hasher) = &mut hasher {
-                file.rewind()?;
-                hasher.update_reader(&mut file)?;
-            }
-            let source = hasher
-                .map(|hasher| WrittenSource::new(&original, *hasher.finalize().as_bytes()))
-                .transpose()?;
-            validate(&target, &file, &original)?;
-            return Ok((
-                EditReport {
-                    path: path.to_owned(),
-                    outcome: EditOutcome::Unchanged,
-                    tags: current,
-                },
-                source,
-            ));
+        validate_requested(&current, patch).is_ok()
+    };
+    let native = if !id3 && same_requested {
+        None
+    } else {
+        patch_tag(&mut tag, patch);
+        Some(if id3 {
+            NativeTarget::Id3(normalize_id3(tag))
+        } else {
+            NativeTarget::Other(tag)
+        })
+    };
+    let unchanged = match native.as_ref() {
+        None => true,
+        Some(NativeTarget::Id3(tag)) if same_requested => has_canonical_id3(&mut file, tag)?,
+        _ => false,
+    };
+    if unchanged {
+        if let Some(hasher) = &mut hasher {
+            file.rewind()?;
+            hasher.update_reader(&mut file)?;
         }
+        let source = hasher
+            .map(|hasher| WrittenSource::new(&original, *hasher.finalize().as_bytes()))
+            .transpose()?;
+        validate(&target, &file, &original)?;
+        return Ok((
+            EditReport {
+                path: path.to_owned(),
+                outcome: EditOutcome::Unchanged,
+                tags: current,
+            },
+            source,
+        ));
     }
-    patch_tag(&mut tag, patch);
     validate(&target, &file, &original)?;
     let mut output = tempfile::Builder::new()
         .prefix(".rivu-metadata-")
@@ -527,8 +605,12 @@ fn edit_file_inner(
         "Cannot preserve source ownership with atomic replacement"
     );
     copy_source(&mut file, output.as_file_mut())?;
-    write_target(tag, &secondary, output.as_file_mut())
-        .context("Writing native metadata to temporary copy")?;
+    write_target(
+        native.expect("changed tags have a native target"),
+        &secondary,
+        output.as_file_mut(),
+    )
+    .context("Writing native metadata to temporary copy")?;
     let after = crate::read_descriptive_tags(output.as_file(), crate::TagEncoding::Declared)?
         .context("Written file lost metadata format")?;
     validate_requested(&after, patch)?;
