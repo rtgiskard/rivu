@@ -163,7 +163,7 @@ impl Drop for CompletionGuard {
 }
 
 pub(crate) struct StartupConfig {
-    pub(crate) settings: Config,
+    pub(crate) settings: crate::config::ValidatedConfig,
     from_disk: bool,
 }
 
@@ -199,10 +199,14 @@ impl CoreRuntime {
         config_path
             .to_str()
             .context("Configuration path is not valid UTF-8; IPC requires UTF-8 paths")?;
-        let loaded = crate::config::load_if_present(config_path)?;
+        let loaded =
+            crate::config::load_if_present(config_path, crate::config::ValidatedConfig::from_toml)?;
         Ok(StartupConfig {
             from_disk: loaded.is_some(),
-            settings: loaded.unwrap_or_default(),
+            settings: match loaded {
+                Some(settings) => settings,
+                None => Config::default().into_validated()?,
+            },
         })
     }
 
@@ -262,14 +266,14 @@ impl CoreRuntime {
         // database projections independently of optional device enumeration,
         // which runs through the application's bounded blocking executor.
         let store = Store::open(&data_dir.join("library.db"))?;
-        store.set_track_cache_query_batch_size(settings.query_batch_size);
+        store.set_track_cache_query_batch_size(settings.config().query_batch_size);
         tracing::debug!("store_ready");
-        let engine = AudioEngine::new(settings.media_read_buffer_mib)?;
+        let engine = AudioEngine::new(settings.config().media_read_buffer_mib)?;
         tracing::info!("audio_engine_ready");
         let (sender, receiver) = async_channel::bounded(64);
         let (control, shutdown_receiver) = CoreLifecycle::new();
         let shared = Arc::new(RwLock::new(CoreState::default()));
-        let preferences = settings::Preferences::new(Arc::new(settings), from_disk);
+        let preferences = settings::Preferences::new(settings, from_disk);
         let initial = {
             let mut state = CoreState::default();
             state.configuration.config_path = config_path.to_path_buf();

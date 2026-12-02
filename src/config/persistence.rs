@@ -19,7 +19,10 @@ pub trait ConfigPersistence: Sized {
 }
 
 /// Only absence selects defaults; unreadable and invalid files remain errors.
-pub(crate) fn load_if_present(path: &Path) -> Result<Option<Config>> {
+pub(crate) fn load_if_present<T>(
+    path: &Path,
+    parse: impl FnOnce(&str) -> Result<T>,
+) -> Result<Option<T>> {
     let contents = match rivu_format::config::read_toml(path) {
         Ok(contents) => contents,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
@@ -28,14 +31,14 @@ pub(crate) fn load_if_present(path: &Path) -> Result<Option<Config>> {
                 .with_context(|| format!("cannot read configuration {}", path.display()));
         }
     };
-    rivu_format::config::from_toml(&contents)
+    parse(&contents)
         .map(Some)
         .with_context(|| format!("invalid configuration {}", path.display()))
 }
 
 impl ConfigPersistence for Config {
     fn load(path: &Path) -> Result<Self> {
-        Ok(load_if_present(path)?.unwrap_or_default())
+        Ok(load_if_present(path, rivu_format::config::from_toml)?.unwrap_or_default())
     }
 
     /// Validate, patch, and atomically replace the destination using a

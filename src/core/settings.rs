@@ -1,4 +1,5 @@
 use super::*;
+use crate::config::ValidatedConfig;
 
 pub(super) struct LiveControls {
     pub(super) volume: f32,
@@ -12,7 +13,7 @@ pub(super) struct LiveControls {
 /// Runtime preferences own desired values; published DTOs are observations only.
 /// High-frequency controls never clone the graph or invalidate configuration.
 pub(super) struct Preferences {
-    settings: Arc<Config>,
+    settings: ValidatedConfig,
     published_settings: Arc<ConfigSettings>,
     live: LiveControls,
     saved: Option<Arc<Config>>,
@@ -20,17 +21,18 @@ pub(super) struct Preferences {
 }
 
 impl Preferences {
-    pub(super) fn new(settings: Arc<Config>, from_disk: bool) -> Self {
+    pub(super) fn new(settings: ValidatedConfig, from_disk: bool) -> Self {
+        let config = settings.config();
         let live = LiveControls {
-            volume: settings.volume,
-            shuffle: settings.shuffle,
-            repeat: settings.repeat,
-            output_device: settings.output_device.clone(),
+            volume: config.volume,
+            shuffle: config.shuffle,
+            repeat: config.repeat,
+            output_device: config.output_device.clone(),
             speed: 1.0,
         };
-        let saved = from_disk.then(|| Arc::clone(&settings));
+        let saved = from_disk.then(|| Arc::clone(config));
         Self {
-            published_settings: Arc::new(ConfigSettings::from(settings.as_ref())),
+            published_settings: Arc::new(ConfigSettings::from(config.as_ref())),
             settings,
             live,
             saved,
@@ -39,7 +41,7 @@ impl Preferences {
     }
 
     pub(super) fn settings(&self) -> &Arc<Config> {
-        &self.settings
+        self.settings.config()
     }
 
     pub(super) fn published_settings(&self) -> &Arc<ConfigSettings> {
@@ -71,7 +73,7 @@ impl Preferences {
     }
 
     pub(super) fn checkpoint(&self) -> Config {
-        let mut config = self.settings.as_ref().clone();
+        let mut config = self.settings().as_ref().clone();
         config.volume = self.live.volume;
         config.shuffle = self.live.shuffle;
         config.repeat = self.live.repeat;
@@ -79,27 +81,32 @@ impl Preferences {
         config
     }
 
-    fn checkpoint_snapshot(&self) -> Arc<Config> {
-        if self.settings.volume == self.live.volume
-            && self.settings.shuffle == self.live.shuffle
-            && self.settings.repeat == self.live.repeat
-            && self.settings.output_device == self.live.output_device
+    fn checkpoint_snapshot(&self) -> Result<ValidatedConfig> {
+        let settings = self.settings();
+        if settings.volume == self.live.volume
+            && settings.shuffle == self.live.shuffle
+            && settings.repeat == self.live.repeat
+            && settings.output_device == self.live.output_device
         {
-            Arc::clone(&self.settings)
+            Ok(self.settings.clone())
         } else {
-            Arc::new(self.checkpoint())
+            self.validate_settings(self.checkpoint())
         }
     }
 
-    pub(super) fn accept(&mut self, settings: Arc<Config>) {
-        self.live.volume = settings.volume;
-        self.live.shuffle = settings.shuffle;
-        self.live.repeat = settings.repeat;
-        self.live.output_device.clone_from(&settings.output_device);
-        if !Arc::ptr_eq(&self.settings, &settings)
-            && !self.published_settings.matches_config(&settings)
+    pub(super) fn validate_settings(&self, candidate: Config) -> Result<ValidatedConfig> {
+        self.settings.with_settings(candidate)
+    }
+
+    pub(super) fn accept(&mut self, settings: ValidatedConfig) {
+        let config = settings.config();
+        self.live.volume = config.volume;
+        self.live.shuffle = config.shuffle;
+        self.live.repeat = config.repeat;
+        self.live.output_device.clone_from(&config.output_device);
+        if !Arc::ptr_eq(self.settings(), config) && !self.published_settings.matches_config(config)
         {
-            self.published_settings = Arc::new(ConfigSettings::from(settings.as_ref()));
+            self.published_settings = Arc::new(ConfigSettings::from(config.as_ref()));
         }
         self.settings = settings;
     }
@@ -128,13 +135,13 @@ impl Core {
             // Only explicit draft changes override the owner's execution-time state.
             let mut config = self.preferences.checkpoint();
             patch.apply_to(&mut config);
-            return self.configure(Arc::new(config));
+            return self.configure(config);
         }
         if let ConfigMutation::Material(change) = change {
             let mut config = self.preferences.checkpoint();
             change.apply_to(&mut config.material);
-            let config = Arc::new(config);
-            self.write_config(&config)?;
+            let config = self.preferences.validate_settings(config)?;
+            self.write_validated_config(&config)?;
             self.preferences.accept(config);
             return Ok(());
         }
@@ -170,12 +177,12 @@ impl Core {
             ConfigMutation::Material(_) => unreachable!(),
         }
         // Quick mutations leave the already-admitted processing graph intact.
-        config.validate_settings()?;
+        let config = self.preferences.validate_settings(config)?;
         if visualization_changed {
             self.engine.ensure_command_capacity(1)?;
         }
         // Quick controls change desired memory state; Apply or shutdown persists it.
-        self.preferences.accept(Arc::new(config));
+        self.preferences.accept(config);
         if roots_changed {
             self.state.library.structure_revision =
                 self.state.library.structure_revision.wrapping_add(1);
@@ -189,17 +196,13 @@ impl Core {
         }
         Ok(())
     }
-    fn configure(&mut self, mut config: Arc<Config>) -> Result<()> {
+    fn configure(&mut self, config: Config) -> Result<()> {
         anyhow::ensure!(
             config.processing_bypassed == self.preferences.settings().processing_bypassed,
             "Playback bypass changes require ProcessingBypass commands"
         );
-        anyhow::ensure!(
-            config.processing_graph == self.preferences.settings().processing_graph,
-            "Processing graph changes require revision-checked ProcessingGraphEdit commands"
-        );
-        let roots = config.validate_settings()?;
-        Arc::make_mut(&mut config).library_roots = roots;
+        let validated = self.preferences.validate_settings(config)?;
+        let config = validated.config();
         let roots_changed = config.library_roots != self.preferences.settings().library_roots;
         let previous = self.preferences.settings();
         let output_changed = config.output_device != self.preferences.live().output_device
@@ -235,11 +238,11 @@ impl Core {
             audio::ffmpeg_status().unwrap_or_else(|error| format!("unavailable: {error:#}"))
         };
         if let Some(logging) = self.logging.clone() {
-            logging.reconfigure_with(&crate::config::logging_options(&config), || {
-                self.write_config(&config).map(|_| ())
+            logging.reconfigure_with(&crate::config::logging_options(config), || {
+                self.write_validated_config(&validated).map(|_| ())
             })?;
         } else {
-            self.write_config(&config)?;
+            self.write_validated_config(&validated)?;
         }
         // Persistence and logging have committed the desired settings.
         // Audio delivery may partially succeed; never roll this state back.
@@ -248,7 +251,7 @@ impl Core {
         self.set_shuffle(config.shuffle);
         self.set_repeat(config.repeat);
         self.state.system.ffmpeg_status = ffmpeg_status;
-        self.preferences.accept(config);
+        self.preferences.accept(validated);
         if roots_changed {
             self.state.library.structure_revision =
                 self.state.library.structure_revision.wrapping_add(1);
@@ -280,7 +283,7 @@ impl Core {
 
     pub(in crate::core) fn write_validated_config(
         &mut self,
-        config: &crate::config::ValidatedConfig,
+        config: &ValidatedConfig,
     ) -> Result<bool> {
         self.write_config_with(config.config(), |path, baseline| {
             crate::config::save_validated_config(config, path, baseline)
@@ -327,8 +330,8 @@ impl Core {
     }
 
     pub(in crate::core) fn flush_config(&mut self) -> Result<bool> {
-        let config = self.preferences.checkpoint_snapshot();
-        let saved = self.write_config(&config)?;
+        let config = self.preferences.checkpoint_snapshot()?;
+        let saved = self.write_validated_config(&config)?;
         if saved {
             self.preferences.accept(config);
         }

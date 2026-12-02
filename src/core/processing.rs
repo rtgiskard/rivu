@@ -207,8 +207,8 @@ impl Core {
             };
             self.commit_processing_bypass_source(selection.id, pcm, &mut None, config)?;
         } else {
-            let config = Arc::new(config);
-            self.write_config(&config)?;
+            let config = self.preferences.validate_settings(config)?;
+            self.write_validated_config(&config)?;
             self.preferences.accept(config);
             if monitor_enabled {
                 self.engine
@@ -652,7 +652,7 @@ impl Core {
             self.engine.ensure_command_capacity(1)?;
         }
         self.write_validated_config(&config)?;
-        self.preferences.accept(config.into_config());
+        self.preferences.accept(config);
         if equalizer_changed {
             self.engine
                 .send(AudioCommand::Equalizer(Arc::new(
@@ -1415,13 +1415,19 @@ impl Core {
                     .is_some_and(|config| config.equalizer.enabled),
             ),
         )?;
-        let config = config.map(Arc::new);
+        let config = config
+            .map(|config| self.preferences.validate_settings(config))
+            .transpose()?;
         let previous = config.as_ref().map(|_| self.preferences.checkpoint());
         if let Some(config) = config.as_ref() {
-            self.write_config(config)?;
+            self.write_validated_config(config)?;
         }
         let replacement = self.prepare_source_replacement().and_then(|replacement| {
-            if let Some(config) = config.as_ref().filter(|config| config.equalizer.enabled) {
+            if let Some(config) = config
+                .as_ref()
+                .map(|config| config.config())
+                .filter(|config| config.equalizer.enabled)
+            {
                 let mut equalizer = config.equalizer.clone();
                 equalizer.enabled = !config.processing_bypassed;
                 if let Err(error) = self

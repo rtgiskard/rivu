@@ -771,9 +771,10 @@ impl Config {
         material_budget_bytes(self.gpu_material_budget_mib)
     }
 
-    /// Validate a candidate before admitting a processing settings change.
-    pub fn into_validated(self) -> Result<ValidatedConfig> {
-        self.validate()?;
+    /// Validate a candidate and normalize its configured library roots.
+    pub fn into_validated(mut self) -> Result<ValidatedConfig> {
+        self.library_roots = self.validate_settings()?;
+        self.processing_graph.validate()?;
         Ok(ValidatedConfig(Arc::new(self)))
     }
 
@@ -1076,15 +1077,27 @@ impl Config {
 }
 
 /// An immutable configuration candidate that has passed settings and graph validation.
+#[derive(Clone)]
 pub struct ValidatedConfig(Arc<Config>);
 
 impl ValidatedConfig {
+    /// Parse and validate the current grouped TOML configuration.
+    pub fn from_toml(contents: &str) -> Result<Self> {
+        from_toml(contents).map(|config| Self(Arc::new(config)))
+    }
+
     pub fn config(&self) -> &Arc<Config> {
         &self.0
     }
 
-    pub fn into_config(self) -> Arc<Config> {
-        self.0
+    /// Admit settings while reusing the proof for the unchanged processing graph.
+    pub fn with_settings(&self, mut candidate: Config) -> Result<Self> {
+        ensure!(
+            candidate.processing_graph == self.0.processing_graph,
+            "Processing graph changes require revision-checked ProcessingGraphEdit commands"
+        );
+        candidate.library_roots = candidate.validate_settings()?;
+        Ok(Self(Arc::new(candidate)))
     }
 
     /// Patch TOML without revalidating this candidate. The original and the
@@ -1251,7 +1264,8 @@ fn parse_config_document(contents: &str) -> Result<toml_edit::Document<&str>> {
 fn config_from_document<S: AsRef<str>>(
     document: impl Into<toml_edit::de::Deserializer<S>>,
 ) -> Result<Config> {
-    let config = decode_config_document(document)?;
+    let mut config = decode_config_document(document)?;
+    config.library_roots = config.validate_settings()?;
     config.processing_graph.validate()?;
     Ok(config)
 }
@@ -1266,7 +1280,6 @@ fn decode_config_document<S: AsRef<str>>(
     if config.ui_font.is_empty() {
         config.ui_font = DEFAULT_UI_FONT.to_owned();
     }
-    config.library_roots = config.validate_settings()?;
     Ok(config)
 }
 
@@ -1300,8 +1313,8 @@ fn update_toml_impl(
     candidate_is_validated: bool,
 ) -> Result<String> {
     let document = parse_config_document(contents)?;
-    // toml_edit's deserializer consumes its tree. Clone once before into_mut
-    // materializes decoration: raw input stays borrowed and comments stay spans.
+    // Clone before into_mut materializes decoration: the original still borrows
+    // raw input and represents comments as spans.
     let original = config_from_document(document.clone())?;
     let baseline = baseline.unwrap_or(&original);
     if !candidate_is_validated {
@@ -1315,6 +1328,7 @@ fn update_toml_impl(
     // Validate the composed fields by consuming the edited tree, not reparsing
     // its text (or cloning the now-owned decoration for another decoder).
     let merged = decode_config_document(document)?;
+    merged.validate_settings()?;
     if matches!(graph_patch, edit::Patch::Merged) {
         merged.processing_graph.validate()?;
     }

@@ -1754,13 +1754,14 @@ fn scan_keeps_distinct_configured_aliases_of_the_same_directory() {
 #[test]
 fn scan_of_one_root_ignores_an_unavailable_configured_root() {
     let (directory, mut core) = fixture();
+    let outside = tempfile::tempdir().unwrap();
     let source = directory.path().join("1.wav");
     write_pcm(&source);
     let duration_before = core.track(1).unwrap().duration;
     edit_preferences(&mut core, |config| {
         config
             .library_roots
-            .push(directory.path().join("offline/Music"))
+            .push(outside.path().join("offline/Music"))
     });
     core.command(Command::Scan {
         paths: vec![source.clone()],

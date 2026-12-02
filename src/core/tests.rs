@@ -126,10 +126,12 @@ pub(super) fn fixture_with_database(duration: Option<f64>) -> (tempfile::TempDir
     let (relocation_tx, relocation_rx) = async_channel::bounded(1);
     let tasks = TaskRuntime::start().unwrap();
     let preferences = super::settings::Preferences::new(
-        Arc::new(Config {
+        Config {
             library_roots: vec![directory.path().to_path_buf()],
             ..Config::default()
-        }),
+        }
+        .into_validated()
+        .unwrap(),
         false,
     );
     preferences.project(&mut state);
@@ -186,7 +188,7 @@ pub(super) fn fixture_with_database(duration: Option<f64>) -> (tempfile::TempDir
 fn edit_preferences(core: &mut Core, edit: impl FnOnce(&mut Config)) {
     let mut config = core.preferences.checkpoint();
     edit(&mut config);
-    core.preferences.accept(Arc::new(config));
+    core.preferences.accept(config.into_validated().unwrap());
     core.preferences.project(&mut core.state);
 }
 

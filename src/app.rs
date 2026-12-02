@@ -194,7 +194,7 @@ impl App {
         let signals =
             Signals::new([Signal::Int, Signal::Term]).context("Registering shutdown signals")?;
         let config = CoreRuntime::load_startup_config(&config_path)?;
-        let settings = &config.settings;
+        let settings = config.settings.config().as_ref();
         let artwork_limit_bytes = settings.artwork_file_limit_mib as usize * 1024 * 1024;
         #[cfg(feature = "gui")]
         let tray_enabled = settings.tray_enabled;

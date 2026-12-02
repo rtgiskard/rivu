@@ -764,6 +764,32 @@ fn graph_update_validates_original_and_unchecked_candidate_before_patching() {
 }
 
 #[test]
+fn validated_settings_save_rejects_invalid_out_of_band_changes() {
+    let original = "[library]\nscan_max_depth = 2\n[playback]\nvolume_percent = 25\n";
+    let baseline = ValidatedConfig::from_toml(original).unwrap();
+    let mut edited = baseline.config().as_ref().clone();
+    edited.visualization_enabled = !edited.visualization_enabled;
+    let validated = baseline.with_settings(edited).unwrap();
+    let external = "[playback]\nvolume_percent = 40 # external edit\n";
+    let updated = validated
+        .update_toml(external, Some(baseline.config()))
+        .unwrap();
+    assert!(updated.contains("volume_percent = 40 # external edit"));
+    let read_back = from_toml(&updated).unwrap();
+    assert_eq!(
+        read_back.visualization_enabled,
+        validated.config().visualization_enabled
+    );
+    let mut edited = validated.config().as_ref().clone();
+    edited.scan_max_depth = 1;
+    let validated = baseline.with_settings(edited).unwrap();
+    let error = validated
+        .update_toml("[library]\nscan_max_depth = 0\n", Some(baseline.config()))
+        .unwrap_err();
+    assert!(error.to_string().contains("library.scan_max_depth"));
+}
+
+#[test]
 fn graph_candidate_admission_checks_revision_then_graph_then_settings() {
     let mut config = Config::default();
     config.ui_language.clear();
