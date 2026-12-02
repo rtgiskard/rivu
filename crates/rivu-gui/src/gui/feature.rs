@@ -35,7 +35,7 @@ impl FeatureContext {
 impl FeatureContext {
     /// English labels over a live frontend handle, as feature tests need.
     pub(super) fn for_test(handle: FrontendHandle) -> Self {
-        let i18n = Arc::new(Localizer::new("en-US"));
+        let i18n = Arc::new(Localizer::new("en"));
         let labels = i18n
             .fixed_texts()
             .map(|(id, text)| (id.to_owned(), SharedString::from(text.to_owned())))

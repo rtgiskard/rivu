@@ -81,7 +81,7 @@ fn unversioned_current_files_load_without_being_rewritten() {
     let config = Config::load(&path).unwrap();
     assert_eq!(config.volume, 0.25);
     assert_eq!(config.repeat, RepeatMode::One);
-    assert_eq!(config.ui_language, "zh-CN");
+    assert_eq!(config.ui_language, "zh");
     assert_eq!(config.query_batch_size, 42);
     assert_eq!(fs::read(&path).unwrap(), contents.as_bytes());
     config.save(&path).unwrap();
@@ -235,14 +235,36 @@ fn interface_theme_names_round_trip_strictly() {
 fn interface_language_normalizes_and_round_trips_without_resolving_auto() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("config.toml");
-    for (input, expected) in [("AUTO", "auto"), ("en_us", "en-US"), ("ZH_cn", "zh-CN")] {
+    let fresh = directory.path().join("fresh.toml");
+    for (input, expected) in [
+        ("AUTO", "auto"),
+        ("EN", "en"),
+        ("ZH", "zh"),
+        ("en-US", "en"),
+        ("zh-CN", "zh"),
+        ("en_us", "en"),
+        ("ZH_cn", "zh"),
+        ("JA", "ja"),
+        ("KO", "ko"),
+        ("ES", "es"),
+        ("FR", "fr"),
+    ] {
         write_current_config(&path, format!("[interface]\nlanguage = '{input}'\n")).unwrap();
         let config = Config::load(&path).unwrap();
         assert_eq!(config.ui_language, expected);
         config.save(&path).unwrap();
+        if expected != "auto" {
+            config.save(&fresh).unwrap();
+            assert!(
+                std::fs::read_to_string(&fresh)
+                    .unwrap()
+                    .contains(&format!("language = \"{expected}\""))
+            );
+            std::fs::remove_file(&fresh).unwrap();
+        }
         assert_eq!(Config::load(&path).unwrap(), config);
     }
-    for value in ["", "fr-FR", "zh-TW", "zh-Hant"] {
+    for value in ["", "de-DE", "zh-TW", "zh-Hant"] {
         write_current_config(&path, format!("[interface]\nlanguage = '{value}'\n")).unwrap();
         assert!(Config::load(&path).is_err());
     }
@@ -601,7 +623,7 @@ fn save_reload_replaces_file_and_leaves_no_temporary_files() {
         },
         ui_font: "Noto Sans".to_owned(),
         ui_font_size_pt: 18,
-        ui_language: "zh-CN".to_owned(),
+        ui_language: "zh".to_owned(),
         ui_theme: Theme::TokyoNight,
         material: rivu_format::config::MaterialPreferences {
             selected: rivu_format::config::MaterialPreset::Glass,

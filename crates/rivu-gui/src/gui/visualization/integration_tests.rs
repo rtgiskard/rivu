@@ -89,7 +89,7 @@ fn presentation_hiding_retains_pending_and_completed_full_previews(cx: &mut gpui
         cx.new(|cx| {
             VisualizerRuntime::new(
                 runtime.handle.clone(),
-                Arc::new(Localizer::new("en-US")),
+                Arc::new(Localizer::new("en")),
                 waveform.clone(),
                 cx.new(|_| crate::gui::animation_frames::AnimationFrames::default()),
                 cx,

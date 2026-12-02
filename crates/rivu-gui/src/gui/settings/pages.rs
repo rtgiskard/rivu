@@ -13,6 +13,7 @@ use rivu_format::config::ArtworkDirection;
 use rivu_format::config::ArtworkMode;
 use rivu_format::config::AudioVisualizerStyle;
 use rivu_format::config::LogLevel;
+use rivu_format::config::PRESENTATION_LANGUAGES;
 use rivu_format::config::ReplayGainPeakPolicy;
 use rivu_format::config::SpectrumStyle;
 use rivu_format::config::VisualizationPalette;
@@ -577,29 +578,25 @@ impl Settings {
             .dropdown_button(
                 ChoiceSelect::new(
                     "settings-language",
-                    match self.model.draft.ui_language.as_str() {
-                        "en-US" => SharedString::from("English"),
-                        "zh-CN" => SharedString::from("简体中文"),
-                        _ => self.tr("settings-language-auto"),
-                    },
+                    PRESENTATION_LANGUAGES
+                        .iter()
+                        .find(|(tag, _)| *tag == self.model.draft.ui_language)
+                        .map_or_else(
+                            || self.tr("settings-language-auto"),
+                            |(_, name)| SharedString::from(*name),
+                        ),
                 )
                 .with_hint(self.tr("settings-language-restart")),
                 self.tr("settings-language"),
                 Measured::Language,
                 cx,
                 |this, _, _| {
-                    let values = ["auto", "en-US", "zh-CN"];
-                    let selected = values
+                    let selected = PRESENTATION_LANGUAGES
                         .iter()
-                        .position(|value| *value == this.model.draft.ui_language)
-                        .unwrap_or(0);
-                    let labels = [
-                        this.i18n.text("settings-language-auto"),
-                        "English",
-                        "简体中文",
-                    ];
-                    let items = labels
-                        .into_iter()
+                        .position(|(tag, _)| *tag == this.model.draft.ui_language)
+                        .map_or(0, |index| index + 1);
+                    let items = std::iter::once(this.i18n.text("settings-language-auto"))
+                        .chain(PRESENTATION_LANGUAGES.iter().map(|(_, name)| *name))
                         .enumerate()
                         .map(|(index, label)| {
                             ChoiceItem::new(SettingChoice::Language(index), label.to_owned())

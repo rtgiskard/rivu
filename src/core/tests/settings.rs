@@ -711,7 +711,7 @@ fn changed_apply_and_exit_preserve_comments_and_untouched_normalized_settings() 
         let loaded = Config::load(&path).unwrap();
         assert_eq!(loaded.volume, 0.25);
         assert_eq!(loaded.query_batch_size, 42);
-        assert_eq!(loaded.ui_language, "zh-CN");
+        assert_eq!(loaded.ui_language, "zh");
         let document: toml::Table = toml::from_str(&saved).unwrap();
         assert!(document.get("visualizations").is_none());
         assert!(document.get("logging").is_none());

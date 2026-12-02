@@ -186,14 +186,17 @@ Playback keys: link:04_playback.adoc#keyboard-controls[Keyboard controls].
 
 === Language
 
-`interface.language` selects the GUI and tray presentation language: `auto`
-(default), `en-US`, or `zh-CN`. Translations are embedded; no language pack
-installation is needed.
+`interface.language` selects the GUI and tray presentation language. The default
+is `auto`. Set `en` for English, `zh` for Simplified Chinese, `ja` for
+Japanese, `ko` for Korean, `es` for Spanish, or `fr` for French. Translations are
+embedded in the application.
 `auto` uses the first nonempty `LC_ALL`, `LC_MESSAGES`, or `LANG` value, ignoring
-encoding and modifier suffixes. English and Simplified Chinese are supported;
-unavailable languages, including Traditional Chinese, fall back to English.
-Explicit configuration values are `auto`, `en-US`, or `zh-CN` (case-insensitive;
-underscores are accepted and normalized to hyphens); other values are errors.
+encoding and modifier suffixes. Regional variants of English, Japanese, Korean,
+Spanish, and French use their shared translation. Unavailable languages, including
+Traditional Chinese, fall back to English.
+Explicit configuration values are case-insensitive. The legacy values `en-US`
+and `zh-CN` (also with underscores) are accepted and normalized to `en` and `zh`.
+Other values are errors.
 Choose Language in Settings → Interface → Appearance & layout, then Apply to save.
 Restart the GUI to apply the saved language to its windows. The tray keeps the
 Core service's startup language and requires restarting that service.

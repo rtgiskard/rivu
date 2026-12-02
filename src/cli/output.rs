@@ -740,7 +740,7 @@ mod tests {
 
     #[test]
     fn library_text_escapes_columns_and_appends_localized_flags() {
-        let i18n = rivu_presentation::i18n::Localizer::for_cli("zh-CN");
+        let i18n = rivu_presentation::i18n::Localizer::for_cli("zh");
         let mut bytes = Vec::new();
         super::write_track_fields(
             &mut bytes,
@@ -937,7 +937,7 @@ mod tests {
         let path = directory.path();
         seed_playlist_targets(path, 0).unwrap();
         let _service = FrontendFixture::start(path, &path.join("config.toml")).unwrap();
-        let i18n = rivu_presentation::i18n::Localizer::for_cli("en-US");
+        let i18n = rivu_presentation::i18n::Localizer::for_cli("en");
         super::list_queue(&i18n, path, false).unwrap();
         let mut session = rivu_client::client_session(path);
         let initial = session

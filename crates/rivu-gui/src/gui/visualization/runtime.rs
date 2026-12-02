@@ -883,7 +883,7 @@ mod tests {
         cx.new(|cx| {
             VisualizerRuntime::new(
                 runtime.handle.clone(),
-                Arc::new(Localizer::new("en-US")),
+                Arc::new(Localizer::new("en")),
                 waveform,
                 cx.new(|_| crate::gui::animation_frames::AnimationFrames::default()),
                 cx,

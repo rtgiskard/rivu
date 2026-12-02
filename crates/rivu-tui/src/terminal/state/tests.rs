@@ -21,7 +21,7 @@ fn type_command(ui: &mut UiState, state: &TuiSnapshot, command: &str) -> KeyActi
 pub(in crate::terminal) fn queue_replace_tui() -> TuiState {
     let mut state = query_snapshot();
     state.queue.total = 2;
-    let mut tui = TuiState::new(state, Arc::new(Localizer::for_terminal("en-US")));
+    let mut tui = TuiState::new(state, Arc::new(Localizer::for_terminal("en")));
     let mut rows = PagedList::default();
     rows.set_viewport(2);
     rows.insert(
@@ -1154,7 +1154,7 @@ fn notices_preserve_actionable_failures_across_operation_feedback() {
 fn playback_transitions_and_track_changes_leave_footer_notices_untouched() {
     let mut tui = TuiState::new(
         TuiSnapshot::default(),
-        Arc::new(Localizer::for_terminal("en-US")),
+        Arc::new(Localizer::for_terminal("en")),
     );
     for status in [
         PlaybackStatus::Playing,
@@ -1183,7 +1183,7 @@ fn queue_pages_keep_global_navigation_and_duplicate_occurrence_actions() {
     let mut state = TuiSnapshot::default();
     state.queue.total = 200_000;
     Arc::make_mut(&mut state.configuration).query_batch_size = 3;
-    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en-US")));
+    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
     tui.ui.page_size = 4;
     tui.ui.queue.selection.select(Some(50_000));
     *tui.ui.queue.selection.offset_mut() = 49_999;
@@ -1222,7 +1222,7 @@ fn queue_rejects_delayed_pages_and_selection_lookups_after_navigation() {
     let mut state = TuiSnapshot::default();
     state.queue.total = 30;
     Arc::make_mut(&mut state.configuration).query_batch_size = 3;
-    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en-US")));
+    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
     let delayed = tui.ui.query_request(&state).unwrap();
     assert!(matches!(
         delayed.demand.query(),
@@ -1316,7 +1316,7 @@ fn queue_mutations_relocate_selected_occurrence_and_clamp_deleted_selection() {
     let mut state = TuiSnapshot::default();
     state.queue.total = 12;
     Arc::make_mut(&mut state.configuration).query_batch_size = 3;
-    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en-US")));
+    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
     tui.ui.queue.selection.select(Some(8));
     load_queue(&mut tui.ui, &state);
     state.queue.total = 11;
@@ -1374,7 +1374,7 @@ fn queue_mutations_relocate_selected_occurrence_and_clamp_deleted_selection() {
 #[test]
 fn empty_queue_changes_wait_for_occurrence_rows_before_actions() {
     let mut state = TuiSnapshot::default();
-    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en-US")));
+    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
     assert!(tui.ui.query_request(&state).is_none());
     state.queue.total = 2;
     state.queue.revision = 1;
@@ -1526,7 +1526,7 @@ fn other_header_tracks_unfiltered_membership_and_rejects_stale_results() {
     for roots in [vec![], vec![PathBuf::from("/music")]] {
         let mut state = query_snapshot();
         Arc::make_mut(&mut state.configuration).library_roots = roots.clone();
-        let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en-US")));
+        let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
         tui.ui.view = View::Tree(LibraryTree::new(&roots));
         render_view(&mut tui.ui);
         tui.ui.prepare_local_view(&state);
@@ -1573,7 +1573,7 @@ fn other_header_tracks_unfiltered_membership_and_rejects_stale_results() {
 fn other_header_selection_survives_membership_refresh() {
     let mut state = query_snapshot();
     Arc::make_mut(&mut state.configuration).library_roots = vec![PathBuf::from("/music")];
-    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en-US")));
+    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
     tui.ui.view = View::Tree(LibraryTree::new(&state.configuration.library_roots));
     render_view(&mut tui.ui);
     load_visible(&mut tui.ui, &state);
@@ -1627,7 +1627,7 @@ fn local_forest_restores_far_root_and_other_tracks_identities_after_refresh() {
             .rev()
             .map(|i| format!("/root-{i:02}").into())
             .collect();
-        let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en-US")));
+        let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
         tui.ui.view = View::Tree(LibraryTree::new(&state.configuration.library_roots));
         load_visible(&mut tui.ui, &state);
         let View::Tree(tree) = &mut tui.ui.view else {
@@ -1699,7 +1699,7 @@ pub(in crate::terminal) fn query_snapshot() -> TuiSnapshot {
 
 pub(super) fn playlist_title_request() -> (TuiState, TuiSnapshot, QueryRequest) {
     let mut state = query_snapshot();
-    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en-US")));
+    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
     tui.ui.view = playlist_view(1);
     load_visible(&mut tui.ui, &state);
     state.library.playlist_revision += 1;
@@ -1790,7 +1790,7 @@ fn recent_search_clear_and_cached_playback_updates_follow_selection_rules() {
     let mut second = recent_entry(2, 20);
     second.title = "keep second".into();
     state.library.history = Arc::new(vec![first, second, recent_entry(3, 30)]);
-    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en-US")));
+    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
     tui.ui.key_action(KeyEvent::from(KeyCode::BackTab), &state);
     tui.ui.open_search();
     tui.ui.search.query = "KEEP".into();
@@ -1854,7 +1854,7 @@ fn recent_refresh_preserves_selected_track_across_reorder_and_hidden_updates() {
         recent_entry(2, 20),
         recent_entry(3, 30),
     ]);
-    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en-US")));
+    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
     tui.ui.key_action(KeyEvent::from(KeyCode::BackTab), &state);
     let View::Recent(recent) = &tui.ui.view else {
         unreachable!()
@@ -1938,7 +1938,7 @@ fn tabs_wrap_in_both_directions_and_ignore_retired_shortcuts() {
 fn tab_round_trip_moves_cached_pages_and_preserves_subpage_coordinates() {
     let mut state = query_snapshot();
     Arc::make_mut(&mut state.library.playlist_entry_revisions).insert(5, 0);
-    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en-US")));
+    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
     tui.ui.queue.set_viewport(3);
     load_queue(&mut tui.ui, &state);
     for _ in 0..7 {
@@ -2043,7 +2043,7 @@ fn tab_round_trip_moves_cached_pages_and_preserves_subpage_coordinates() {
 #[test]
 fn switching_tabs_rejects_old_completion_even_after_returning_to_same_page() {
     let state = query_snapshot();
-    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en-US")));
+    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
     let old = tui.ui.query_request(&state).unwrap();
     tui.ui.key_action(KeyEvent::from(KeyCode::Tab), &state);
     assert!(tui.ui.reads.requested.is_none());
@@ -2062,7 +2062,7 @@ fn switching_tabs_rejects_old_completion_even_after_returning_to_same_page() {
 #[test]
 fn hidden_pages_invalidate_without_cancelling_visible_queue_and_handle_deletion() {
     let state = query_snapshot();
-    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en-US")));
+    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
     tui.ui.view = View::Tree(LibraryTree {
         directory: "/music".into(),
         ..LibraryTree::default()
@@ -2118,7 +2118,7 @@ fn hidden_pages_invalidate_without_cancelling_visible_queue_and_handle_deletion(
 fn hidden_pages_follow_page_size_and_library_root_changes() {
     let mut state = query_snapshot();
     Arc::make_mut(&mut state.configuration).library_roots = vec!["/one".into()];
-    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en-US")));
+    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
     tui.ui.key_action(KeyEvent::from(KeyCode::Tab), &state);
     load_visible(&mut tui.ui, &state);
     tui.ui.key_action(KeyEvent::from(KeyCode::Tab), &state);
@@ -2202,7 +2202,7 @@ fn unrelated_updates_preserve_pending_and_loaded_terminal_pages() {
         playlist_view(1),
     ] {
         let state = query_snapshot();
-        let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en-US")));
+        let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
         tui.ui.view = view;
         let request = tui.ui.query_request(&state).unwrap();
         let mut next = state.clone();
@@ -2243,7 +2243,7 @@ fn unrelated_updates_preserve_pending_and_loaded_terminal_pages() {
 fn directory_pages_refresh_for_metadata_and_structure_but_not_publication() {
     for metadata in [true, false] {
         let state = query_snapshot();
-        let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en-US")));
+        let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
         tui.ui.view = View::Tree(LibraryTree {
             directory: "/music".into(),
             ..LibraryTree::default()
@@ -2284,7 +2284,7 @@ fn directory_pages_refresh_for_metadata_and_structure_but_not_publication() {
 #[test]
 fn playlist_metadata_refresh_keeps_occurrence_and_compact_lookup_scope() {
     let state = query_snapshot();
-    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en-US")));
+    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
     tui.ui.view = playlist_view(1);
     load_visible(&mut tui.ui, &state);
     let mut next = state.clone();
@@ -2348,7 +2348,7 @@ fn playlist_metadata_refresh_keeps_occurrence_and_compact_lookup_scope() {
 #[test]
 fn deleted_playlist_returns_to_summaries_and_rejects_pending_rows() {
     let state = query_snapshot();
-    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en-US")));
+    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
     tui.ui.view = playlist_view(1);
     let request = tui.ui.query_request(&state).unwrap();
     let mut next = state.clone();
@@ -2369,7 +2369,7 @@ fn deleted_playlist_returns_to_summaries_and_rejects_pending_rows() {
 #[test]
 fn terminal_page_demand_tracks_offsets_and_rejects_old_batch_sizes() {
     let state = query_snapshot();
-    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en-US")));
+    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
     tui.ui.view = View::Playlists(PagedList::default());
     let first = tui.ui.query_request(&state).unwrap();
     assert!(tui.ui.apply_query(&state, &first, Ok(response(&first, 12))));
@@ -2393,7 +2393,7 @@ fn terminal_page_demand_tracks_offsets_and_rejects_old_batch_sizes() {
 #[test]
 fn failed_playlist_pages_ignore_retry_keys_and_recover_after_reopening() {
     let state = query_snapshot();
-    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en-US")));
+    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
     tui.ui.view = View::Playlists(PagedList::default());
     let request = tui.ui.query_request(&state).unwrap();
     assert!(tui.ui.apply_query(
@@ -2452,7 +2452,7 @@ fn playlist_reorder_preserves_unrelated_terminal_views() {
         View::Playlists(PagedList::default()),
         playlist_view(2),
     ] {
-        let mut tui = TuiState::new(snapshot.clone(), Arc::new(Localizer::for_terminal("en-US")));
+        let mut tui = TuiState::new(snapshot.clone(), Arc::new(Localizer::for_terminal("en")));
         tui.ui.view = view;
         load_visible(&mut tui.ui, &snapshot);
         let mut next = snapshot.clone();
@@ -2467,7 +2467,7 @@ fn terminal_playlist_reorder_relocates_identity_and_rejects_stale_results() {
     let mut snapshot = TuiSnapshot::default();
     Arc::make_mut(&mut snapshot.configuration).query_batch_size = 1;
     Arc::make_mut(&mut snapshot.library.playlist_entry_revisions).insert(1, 0);
-    let mut tui = TuiState::new(snapshot, Arc::new(Localizer::for_terminal("en-US")));
+    let mut tui = TuiState::new(snapshot, Arc::new(Localizer::for_terminal("en")));
     tui.ui.view = playlist_view(1);
     let first = tui.ui.query_request(&tui.snapshot).unwrap();
     assert!(
@@ -2610,7 +2610,7 @@ fn every_queried_view_renders_across_batches_without_resetting_scroll() {
 
 fn other_tracks_pending_selection_regression(revisions: bool) {
     let mut state = query_snapshot();
-    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en-US")));
+    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
     let mut tree = LibraryTree {
         other_tracks: true,
         ..LibraryTree::default()
@@ -2712,7 +2712,7 @@ fn other_tracks_selection_survives_consecutive_revisions_before_locate() {
 fn other_tracks_selection_survives_changes_between_locate_and_page() {
     for revision_change in [false, true] {
         let mut state = query_snapshot();
-        let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en-US")));
+        let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
         let mut tree = LibraryTree {
             other_tracks: true,
             ..LibraryTree::default()
@@ -2988,7 +2988,7 @@ fn leaving_query_editor_restores_page_bindings() {
 
 #[test]
 fn help_owns_navigation_without_touching_the_underlying_queue() {
-    for language in ["en-US", "zh-CN"] {
+    for language in ["en", "zh"] {
         let state = TuiSnapshot::default();
         let mut ui = UiState::new(Arc::new(Localizer::for_terminal(language)));
         ui.queue.total = 100;
@@ -3033,7 +3033,7 @@ fn boundary_navigation_queries_unloaded_pages_and_rejects_old_demands() {
     let mut state = TuiSnapshot::default();
     state.queue.total = 100;
     Arc::make_mut(&mut state.configuration).query_batch_size = 3;
-    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en-US")));
+    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
     let old = tui.ui.query_request(&state).unwrap();
     tui.ui.key_action(KeyEvent::from(KeyCode::End), &state);
     let last = tui.ui.query_request(&state).unwrap();
@@ -3141,7 +3141,7 @@ fn details_containers_are_not_tracks_and_query_editor_owns_i() {
 fn bitrate_tui() -> TuiState {
     let mut state = query_snapshot();
     state.queue.total = 3;
-    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en-US")));
+    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
     tui.ui.queue.set_viewport(2);
     tui.ui.queue.insert(
         0,
@@ -3242,7 +3242,7 @@ fn bitrate_late_page_responses_are_rejected_and_retried_at_the_new_stamp() {
         playlist_view(1),
     ] {
         let state = query_snapshot();
-        let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en-US")));
+        let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
         tui.ui.view = view;
         let pending = tui.ui.query_request(&state).unwrap();
         let delayed = response(&pending, 12);
@@ -3396,7 +3396,7 @@ fn bitrate_stale_or_future_response_stamps_park_until_retry_or_new_revision() {
 #[test]
 fn bitrate_changes_leave_summary_pages_and_requests_untouched() {
     let state = query_snapshot();
-    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en-US")));
+    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
     tui.ui.view = View::Playlists(PagedList::default());
     let first = tui.ui.query_request(&state).unwrap();
     assert!(tui.ui.apply_query(&state, &first, Ok(response(&first, 12))));
@@ -3475,7 +3475,7 @@ fn bitrate_details_reject_late_reads_and_preserve_scroll_during_retry() {
 #[test]
 fn bitrate_changes_do_not_retire_playlist_location_lookups() {
     let state = query_snapshot();
-    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en-US")));
+    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
     tui.ui.view = playlist_view(1);
     let View::PlaylistDetail { detail, .. } = &mut tui.ui.view else {
         unreachable!()
@@ -3514,7 +3514,7 @@ fn bitrate_changes_do_not_retire_playlist_location_lookups() {
 fn external_playlist_rename_refreshes_active_and_cached_titles_without_reloading_entries() {
     for cached in [false, true] {
         let state = query_snapshot();
-        let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en-US")));
+        let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
         tui.ui.view = playlist_view(1);
         load_visible(&mut tui.ui, &state);
         tui.ui.key_action(KeyEvent::from(KeyCode::Down), &state);
@@ -3581,7 +3581,7 @@ fn external_playlist_rename_refreshes_active_and_cached_titles_without_reloading
 fn failed_playlist_entries_do_not_block_title_refresh_or_retry_after_it() {
     for prefetch in [false, true] {
         let state = query_snapshot();
-        let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en-US")));
+        let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
         tui.ui.view = playlist_view(1);
         if prefetch {
             let first = tui.ui.query_request(&state).unwrap();
@@ -3857,7 +3857,7 @@ fn explicit_request_reopens_retired_details() {
 #[test]
 fn malformed_title_response_cannot_overwrite_entries_or_block_page_loading() {
     let state = query_snapshot();
-    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en-US")));
+    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
     tui.ui.view = playlist_view(1);
     load_visible(&mut tui.ui, &state);
     let mut next = state.clone();
@@ -3967,7 +3967,7 @@ fn pending_directory_read_rejects_same_path_after_a_new_generation() {
 
 fn iteration_details_tui(source: usize) -> TuiState {
     let state = query_snapshot();
-    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en-US")));
+    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
     tui.ui.view = match source {
         0 => View::Queue,
         1 => playlist_view(1),
@@ -4194,7 +4194,7 @@ fn deleted_background_playlist_cannot_retire_or_unpark_foreground_details() {
 #[test]
 fn help_hides_page_demand_and_skips_stale_rows_without_losing_queue_identity() {
     let state = query_snapshot();
-    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en-US")));
+    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
     load_queue(&mut tui.ui, &state);
     let selected_id = tui.ui.queue.selected().unwrap().id;
     tui.ui.show_help = true;
@@ -4217,7 +4217,7 @@ fn help_hides_page_demand_and_skips_stale_rows_without_losing_queue_identity() {
 #[test]
 fn returning_to_the_same_page_offset_rejects_its_earlier_submission() {
     let state = query_snapshot();
-    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en-US")));
+    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
     let first = tui.ui.query_request(&state).unwrap();
     tui.ui.queue.selection.select(Some(8));
     let middle = tui.ui.query_request(&state).unwrap();
@@ -4245,7 +4245,7 @@ fn list_refresh_retains_display_but_not_actions_and_expires_without_reply() {
         playlist_view(1),
     ] {
         let state = query_snapshot();
-        let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en-US")));
+        let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
         tui.ui.view = view;
         render_view(&mut tui.ui);
         load_visible(&mut tui.ui, &state);

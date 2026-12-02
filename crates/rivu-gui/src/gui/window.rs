@@ -1416,7 +1416,7 @@ mod state_tests {
                 save_handle,
                 artwork,
                 Default::default(),
-                Arc::new(Localizer::new("en-US")),
+                Arc::new(Localizer::new("en")),
                 window,
                 cx,
             );

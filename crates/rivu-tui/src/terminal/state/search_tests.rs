@@ -152,7 +152,7 @@ fn filtered_queue_actions_use_occurrences_and_refresh_uses_filtered_offsets() {
     let mut state = query_snapshot();
     Arc::make_mut(&mut state.configuration).query_batch_size = 1;
     state.queue.total = 20;
-    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en-US")));
+    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
     submit(&mut tui.ui, &state, "duplicate");
     let first = tui.ui.query_request(&state).unwrap();
     assert!(
@@ -244,7 +244,7 @@ fn filtered_queue_actions_use_occurrences_and_refresh_uses_filtered_offsets() {
 #[test]
 fn playlist_query_and_occurrence_lookup_keep_playlist_scope_and_filtered_offset() {
     let state = query_snapshot();
-    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en-US")));
+    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
     tui.ui.view = playlist_view(1);
     submit(&mut tui.ui, &state, "song");
     let first = tui.ui.query_request(&state).unwrap();
@@ -335,7 +335,7 @@ fn directory_search_keeps_directory_semantics_and_clears_on_opening_target() {
 #[test]
 fn directory_refresh_locates_selected_track_with_same_query() {
     let state = query_snapshot();
-    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en-US")));
+    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
     tui.ui.view = View::Tree(LibraryTree {
         directory: "/music".into(),
         ..LibraryTree::default()
@@ -423,7 +423,7 @@ fn recent_filters_only_titles_locally_and_preserves_same_query_selection() {
             favorite: false,
         },
     ]);
-    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en-US")));
+    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
     let mut recent = RecentTracks::default();
     recent.sync(&state, "");
     tui.ui.view = View::Recent(recent);
@@ -589,7 +589,7 @@ fn empty_queue_search_never_leaves_an_unloadable_result_page() {
 fn playlist_metadata_filter_changes_relocate_the_selected_occurrence_before_refilling() {
     for navigate_after_locate in [false, true] {
         let state = query_snapshot();
-        let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en-US")));
+        let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
         tui.ui.view = playlist_view(1);
         submit(&mut tui.ui, &state, "song");
         let first = tui.ui.query_request(&state).unwrap();

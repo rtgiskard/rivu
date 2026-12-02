@@ -947,7 +947,7 @@ mod tests {
                     save.handle(),
                     manager.clone(),
                     std::rc::Weak::new(),
-                    Arc::new(Localizer::new("en-US")),
+                    Arc::new(Localizer::new("en")),
                     window,
                     cx,
                 );

@@ -513,7 +513,7 @@ fn absent_version_uses_current_schema_and_serializes_explicitly() {
         "[interface]\nlanguage = 'ZH_cn'\nquery_batch_size = 42\n[playback]\nvolume_percent = 25\nrepeat = 'one'\n",
     )
     .unwrap();
-    assert_eq!(config.ui_language, "zh-CN");
+    assert_eq!(config.ui_language, "zh");
     assert_eq!(config.query_batch_size, 42);
     assert_eq!(config.volume, 0.25);
     assert_eq!(config.repeat, RepeatMode::One);
@@ -554,7 +554,7 @@ fn explicit_versions_gate_current_fields_and_syntax_errors_keep_the_parse_cause(
 fn grouped_round_trip_uses_shared_defaults_validation_and_normalization() {
     let text = "schema_version = 2\n[library]\nroots = ['/Music/Z/../Z', '/Music/A/./']\n[interface]\nlanguage = 'ZH_cn'\nfont = ''\n[playback]\nrepeat = 'one'\nvolume_percent = 25\n";
     let config = from_toml(text).unwrap();
-    assert_eq!(config.ui_language, "zh-CN");
+    assert_eq!(config.ui_language, "zh");
     assert_eq!(config.ui_font, Config::default().ui_font);
     assert_eq!(config.repeat, RepeatMode::One);
     assert_eq!(config.volume, 0.25);

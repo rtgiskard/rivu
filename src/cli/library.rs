@@ -615,7 +615,7 @@ mod tests {
         let path = directory.path().join("source.wav");
         fs::write(&path, wav())?;
         let mut result = audio::probe_details(&path, false, false)?;
-        for locale in ["en-US", "zh-CN"] {
+        for locale in ["en", "zh"] {
             let i18n = Localizer::for_cli(locale);
             let unknown = i18n.text("core-unknown");
             for (channels, rate, expected_channels, expected_rate) in
@@ -647,7 +647,7 @@ mod tests {
         let mut result = audio::probe_details(&path, false, false)?;
         result.info.title = "音楽 café e\u{301} 🎵\\literal\tline\nnext\x1b[31m".into();
         let text = format_probe(
-            &Localizer::for_cli("en-US"),
+            &Localizer::for_cli("en"),
             Path::new("音楽/\x1bsong\n.flac"),
             &result,
             "disabled",
@@ -699,7 +699,7 @@ mod tests {
         use std::{ffi::OsString, os::unix::ffi::OsStringExt};
 
         let directory = tempfile::tempdir()?;
-        let i18n = Localizer::for_cli("en-US");
+        let i18n = Localizer::for_cli("en");
         for (parent, filename) in [
             (b"parent".to_vec(), b"source\xff.wav".to_vec()),
             (b"parent\xff".to_vec(), b"source.wav".to_vec()),
@@ -734,7 +734,7 @@ mod tests {
         let config = directory.path().join("invalid.toml");
         fs::write(&config, "not valid configuration [")?;
         let data_dir = directory.path().join("no-server");
-        let i18n = Localizer::for_cli("en-US");
+        let i18n = Localizer::for_cli("en");
 
         for mode in [OutputMode::Text, OutputMode::Json] {
             run(&i18n, &data_dir, &config, title_edit(&path, None), mode)?;

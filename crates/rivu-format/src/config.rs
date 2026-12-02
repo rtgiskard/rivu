@@ -492,7 +492,7 @@ macro_rules! config_fields {
         /// Maximum nested scene-filter layers, applied at runtime.
         pub gpu_filter_max_depth: u32,
         pub library_columns: LibraryColumns,
-        /// Startup presentation language: auto, en-US, or zh-CN.
+        /// Startup presentation language: auto or a supported language tag.
         pub ui_language: String,
         /// Shared GUI and TUI color preset, independent of visualization colors.
         pub ui_theme: Theme,
@@ -833,8 +833,11 @@ impl Config {
             );
         }
         ensure!(
-            matches!(self.ui_language.as_str(), "auto" | "en-US" | "zh-CN"),
-            "interface.language must be auto, en-US, or zh-CN; got {}",
+            self.ui_language == "auto"
+                || PRESENTATION_LANGUAGES
+                    .iter()
+                    .any(|(tag, _)| *tag == self.ui_language),
+            "interface.language has an unsupported value: {}",
             self.ui_language
         );
         ensure!(
@@ -1141,18 +1144,33 @@ impl Theme {
     }
 }
 
+/// Supported presentation language tags and their native names.
+pub const PRESENTATION_LANGUAGES: [(&str, &str); 6] = [
+    ("en", "English"),
+    ("zh", "简体中文"),
+    ("ja", "日本語"),
+    ("ko", "한국어"),
+    ("es", "Español"),
+    ("fr", "Français"),
+];
+
 /// Canonicalize supported configuration values; preserve unknown values so
 /// configuration validation can reject them rather than silently changing intent.
 pub fn normalize_language(language: &str) -> &str {
     if language.eq_ignore_ascii_case("auto") {
-        "auto"
-    } else if language.eq_ignore_ascii_case("en-US") || language.eq_ignore_ascii_case("en_US") {
-        "en-US"
-    } else if language.eq_ignore_ascii_case("zh-CN") || language.eq_ignore_ascii_case("zh_CN") {
-        "zh-CN"
-    } else {
-        language
+        return "auto";
     }
+    for (hyphenated, underscored, canonical) in [("en-US", "en_US", "en"), ("zh-CN", "zh_CN", "zh")]
+    {
+        if language.eq_ignore_ascii_case(hyphenated) || language.eq_ignore_ascii_case(underscored) {
+            return canonical;
+        }
+    }
+    PRESENTATION_LANGUAGES
+        .iter()
+        .map(|(tag, _)| *tag)
+        .find(|tag| tag.eq_ignore_ascii_case(language))
+        .unwrap_or(language)
 }
 
 /// Normalize an absolute logical path without resolving symlinks or requiring it to exist.

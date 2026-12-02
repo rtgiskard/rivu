@@ -1074,7 +1074,7 @@ mod tests {
                 save_handle,
                 artwork,
                 Default::default(),
-                Arc::new(rivu_presentation::i18n::Localizer::new("en-US")),
+                Arc::new(rivu_presentation::i18n::Localizer::new("en")),
                 window,
                 cx,
             );

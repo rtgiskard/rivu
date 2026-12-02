@@ -716,7 +716,7 @@ mod tests {
                 save_handle,
                 artwork,
                 Default::default(),
-                std::sync::Arc::new(Localizer::new("en-US")),
+                std::sync::Arc::new(Localizer::new("en")),
                 window,
                 cx,
             );

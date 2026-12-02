@@ -98,7 +98,7 @@ fn queue_replacement_confirmation_uses_status_row_without_hiding_notices() {
 
 #[test]
 fn status_row_shows_speed_only_when_not_normal() {
-    let ui = UiState::new(Arc::new(Localizer::for_terminal("en-US")));
+    let ui = UiState::new(Arc::new(Localizer::for_terminal("en")));
     let colors = TerminalColors::new(rivu_presentation::theme::Theme::default());
     let mut state = TuiSnapshot::default();
     let mut terminal = Terminal::new(TestBackend::new(80, 1)).unwrap();
@@ -127,7 +127,7 @@ fn status_row_shows_speed_only_when_not_normal() {
 fn current_error_overrides_retained_scan_but_not_active_scan_or_notice() {
     use rivu_protocol::model::{ScanPhase, ScanProgress};
 
-    let mut ui = UiState::new(Arc::new(Localizer::for_terminal("en-US")));
+    let mut ui = UiState::new(Arc::new(Localizer::for_terminal("en")));
     let colors = TerminalColors::new(rivu_presentation::theme::Theme::default());
     let mut state = TuiSnapshot::default();
     state.system.scan_progress = Some(ScanProgress {
@@ -178,7 +178,7 @@ fn command_prompt_keeps_unicode_cursor_in_bounds() {
         (long_input.as_str(), 40, true),
         (long_input.as_str(), 120, true),
     ] {
-        let mut ui = UiState::new(Arc::new(Localizer::for_terminal("en-US")));
+        let mut ui = UiState::new(Arc::new(Localizer::for_terminal("en")));
         ui.command_input = Some(input.to_owned());
         let mut terminal = Terminal::new(TestBackend::new(width, 18)).unwrap();
         terminal
@@ -216,7 +216,7 @@ fn command_prompt_keeps_unicode_cursor_in_bounds() {
 
 #[test]
 fn recent_renders_filtered_source_indices() {
-    let i18n = Localizer::for_terminal("en-US");
+    let i18n = Localizer::for_terminal("en");
     let colors = TerminalColors::new(rivu_presentation::theme::Theme::default());
     let mut recent = RecentTracks {
         source: Arc::new(vec![
@@ -259,7 +259,7 @@ fn recent_renders_filtered_source_indices() {
 
 #[test]
 fn recent_refreshes_count_and_live_timestamp_without_losing_selection() {
-    let i18n = Localizer::for_terminal("en-US");
+    let i18n = Localizer::for_terminal("en");
     let colors = TerminalColors::new(rivu_presentation::theme::Theme::default());
     let mut recent = RecentTracks {
         source: Arc::new(vec![rivu_protocol::model::HistoryEntry {
@@ -298,7 +298,7 @@ fn recent_refreshes_count_and_live_timestamp_without_losing_selection() {
 fn long_detail_errors_scroll_independently_and_loading_preserves_ready_position() {
     let state = TuiSnapshot::default();
     for width in [2, 7, 40, 80] {
-        let mut ui = UiState::new(Arc::new(Localizer::for_terminal("en-US")));
+        let mut ui = UiState::new(Arc::new(Localizer::for_terminal("en")));
         ui.details_active = true;
         ui.details = Details {
             target: Some(2),
@@ -403,7 +403,7 @@ fn iteration_detail_fields_keep_label_and_value_visible_at_widths_one_through_fo
 #[test]
 fn iteration_details_refresh_replaced_error_and_container_text() {
     for container in [false, true] {
-        let mut ui = UiState::new(Arc::new(Localizer::for_terminal("en-US")));
+        let mut ui = UiState::new(Arc::new(Localizer::for_terminal("en")));
         ui.details_active = true;
         ui.details.target = (!container).then_some(7);
         ui.details.source_label = "shell-panel-queue";
@@ -459,7 +459,7 @@ fn details_wrap_without_splitting_graphemes() {
 
 #[test]
 fn help_hierarchy_wraps_and_scrolls_read_only_in_current_context() {
-    for (language, width) in [("en-US", 96), ("zh-CN", 28)] {
+    for (language, width) in [("en", 96), ("zh", 28)] {
         let mut ui = UiState::new(Arc::new(Localizer::for_terminal(language)));
         ui.show_help = true;
         let state = TuiSnapshot::default();
@@ -520,7 +520,7 @@ fn details_refresh_after_metadata_changes_without_reopening() {
     let state = TuiSnapshot::default();
     let mut track = full_track(2);
     track.title = "Original title".into();
-    let mut ui = UiState::new(Arc::new(Localizer::for_terminal("en-US")));
+    let mut ui = UiState::new(Arc::new(Localizer::for_terminal("en")));
     ui.details_active = true;
     ui.details = Details {
         target: Some(2),
@@ -563,7 +563,7 @@ fn retained_detail_layout_survives_refresh_until_replacement_or_expiry() {
         );
         let mut track = full_track(2);
         track.title = "Original title".into();
-        let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en-US")));
+        let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
         tui.ui.details_active = true;
         tui.ui.details = Details {
             target: Some(2),
@@ -821,7 +821,7 @@ fn playback_markers_follow_occurrence_and_status_not_selection() {
                     frame.area(),
                     &state,
                     &mut page,
-                    &Localizer::for_terminal("en-US"),
+                    &Localizer::for_terminal("en"),
                     TerminalColors::new(state.configuration.ui_theme),
                 )
             })
@@ -885,7 +885,7 @@ pub(in crate::terminal) fn render_view(ui: &mut UiState) -> String {
 
 #[test]
 fn retained_rows_size_columns_until_replaced_trimmed_or_cleared_and_resize_refits_them() {
-    let i18n = Localizer::for_terminal("en-US");
+    let i18n = Localizer::for_terminal("en");
     let colors = TerminalColors::new(rivu_presentation::theme::Theme::default());
     let render = |page: &mut PagedList<LibraryRow>, width, mode| {
         let mut terminal = Terminal::new(TestBackend::new(width, 3)).unwrap();
@@ -997,7 +997,7 @@ fn larger_reported_size_requests_newly_visible_rows_before_drawing() {
     let mut state = TuiSnapshot::default();
     state.queue.total = 100;
     Arc::make_mut(&mut state.configuration).query_batch_size = 2;
-    let mut tui = TuiState::new(state, Arc::new(Localizer::for_terminal("en-US")));
+    let mut tui = TuiState::new(state, Arc::new(Localizer::for_terminal("en")));
     commit_layout(Rect::new(0, 0, 80, 8), &mut tui.ui);
     load_queue(&mut tui.ui, &tui.snapshot);
     assert!(tui.ui.prepare_query_request(&tui.snapshot).is_none());
@@ -1066,7 +1066,7 @@ fn smaller_draw_frame_reflows_the_selection_after_a_larger_layout_commit() {
 #[test]
 fn missing_titles_use_shared_fallback_in_lists_playback_and_details() {
     let colors = TerminalColors::new(rivu_presentation::theme::Theme::default());
-    let i18n = Arc::new(Localizer::for_terminal("en-US"));
+    let i18n = Arc::new(Localizer::for_terminal("en"));
     let title = "";
     let cue_number = Some(3);
     let expected = "night.live · #03";

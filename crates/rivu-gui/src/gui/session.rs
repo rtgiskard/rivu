@@ -191,7 +191,7 @@ mod tests {
             runtime.handle.clone(),
             LoadedLayouts::load(directory.path().join("layout.json")),
             Arc::new(ArtworkManager::new(directory.path())),
-            Arc::new(Localizer::new("en-US")),
+            Arc::new(Localizer::new("en")),
         );
         cx.update(|cx| {
             rivu_ui::input::Input::init(cx);

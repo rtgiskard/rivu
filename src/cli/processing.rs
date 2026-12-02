@@ -458,7 +458,7 @@ mod tests {
 
     #[test]
     fn verbose_processing_source_shows_localized_graph_mode() {
-        let cli = Localizer::for_cli("zh-CN");
+        let cli = Localizer::for_cli("zh");
         for (mode, key) in [
             (GraphExecutionMode::Auto, "processing-graph-auto-short"),
             (GraphExecutionMode::Offline, "processing-graph-offline"),

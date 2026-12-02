@@ -19,6 +19,7 @@ use rivu_format::config::ArtworkStyle;
 use rivu_format::config::AudioVisualizerStyle;
 use rivu_format::config::Config;
 use rivu_format::config::LogLevel;
+use rivu_format::config::PRESENTATION_LANGUAGES;
 use rivu_format::config::SpectrumBarLayout;
 use rivu_format::config::SpectrumStyle;
 use rivu_format::config::VisualizationPalette;
@@ -2286,7 +2287,10 @@ impl Settings {
         match item.value {
             SettingChoice::Theme(value) => self.model.draft.ui_theme = value,
             SettingChoice::Language(index) => {
-                self.model.draft.ui_language = ["auto", "en-US", "zh-CN"][index].to_owned()
+                self.model.draft.ui_language = index
+                    .checked_sub(1)
+                    .map_or("auto", |index| PRESENTATION_LANGUAGES[index].0)
+                    .to_owned();
             }
             SettingChoice::Device(device_index) => {
                 if device_index == 0 {

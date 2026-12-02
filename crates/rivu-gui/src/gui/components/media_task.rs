@@ -356,7 +356,7 @@ mod tests {
 
     #[test]
     fn failed_import_keeps_each_commit_and_the_complete_task_error() {
-        let i18n = Localizer::new("en-US");
+        let i18n = Localizer::new("en");
         for (library_committed, playlist_id) in [(false, None), (true, None), (true, Some(42))] {
             let status = ScanTaskStatus {
                 library_committed,
@@ -389,7 +389,7 @@ mod tests {
 
     #[test]
     fn non_failed_import_retains_outcome_but_not_error() {
-        let i18n = Localizer::new("en-US");
+        let i18n = Localizer::new("en");
         for phase in [ScanPhase::Completed, ScanPhase::Cancelled] {
             let mut status = failed_import();
             status.progress.phase = phase;
@@ -408,7 +408,7 @@ mod tests {
 
     #[test]
     fn timeout_feedback_is_not_replaced_when_worker_finishes() {
-        let i18n = Localizer::new("en-US");
+        let i18n = Localizer::new("en");
         let mut slot = super::TaskDetailsSlot { details: None };
         assert!(slot.publish(|| TaskDetails::from_reply(ScanPhase::Failed, true, None, &i18n)));
         assert!(!slot.publish(|| panic!("late worker result published")));
@@ -420,7 +420,7 @@ mod tests {
 
     #[test]
     fn stale_or_unavailable_result_never_supplies_copy_or_commit_evidence() {
-        let i18n = Localizer::new("en-US");
+        let i18n = Localizer::new("en");
         let status = failed_import();
         for (phase, reply) in [
             (

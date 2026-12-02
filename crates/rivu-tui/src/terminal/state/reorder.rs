@@ -355,7 +355,7 @@ mod tests {
         snapshot.queue.total = 3;
         snapshot.queue.revision = 23;
         snapshot.queue.structure_revision = 23;
-        let mut tui = TuiState::new(snapshot, Arc::new(Localizer::for_terminal("en-US")));
+        let mut tui = TuiState::new(snapshot, Arc::new(Localizer::for_terminal("en")));
         tui.ui.queue.set_viewport(3);
         tui.ui.queue.insert(
             0,
@@ -554,7 +554,7 @@ mod tests {
         Arc::make_mut(&mut snapshot.configuration).query_batch_size = 4;
         Arc::make_mut(&mut snapshot.library.playlist_entry_revisions)
             .extend((71..75).map(|id| (id, 1)));
-        let mut tui = TuiState::new(snapshot, Arc::new(Localizer::for_terminal("en-US")));
+        let mut tui = TuiState::new(snapshot, Arc::new(Localizer::for_terminal("en")));
         let mut catalog = PagedList::default();
         catalog.insert(0, 4, 4, (71..75).map(summary).collect());
         tui.ui.view = View::Playlists(catalog);
@@ -620,7 +620,7 @@ mod tests {
                 let total = 2 * limit + 2;
                 Arc::make_mut(&mut snapshot.library.playlist_entry_revisions)
                     .extend((70..70 + total as i64).map(|id| (id, 1)));
-                let mut tui = TuiState::new(snapshot, Arc::new(Localizer::for_terminal("en-US")));
+                let mut tui = TuiState::new(snapshot, Arc::new(Localizer::for_terminal("en")));
                 let mut catalog = PagedList::default();
                 catalog.selection.select(Some(limit));
                 catalog.set_viewport(4);

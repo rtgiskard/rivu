@@ -90,7 +90,7 @@ mod tests {
 
     #[test]
     fn empty_history_title_is_localized_in_gui_and_terminal() {
-        for (language, expected) in [("en-US", "Untitled"), ("zh-CN", "无标题")] {
+        for (language, expected) in [("en", "Untitled"), ("zh", "无标题")] {
             for i18n in [Localizer::new(language), Localizer::for_terminal(language)] {
                 assert_eq!(history_title("", &i18n), expected);
                 assert_eq!(history_title("My track", &i18n), "My track");

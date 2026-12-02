@@ -3,53 +3,27 @@ use fluent_bundle::{FluentArgs, FluentResource, FluentValue, concurrent::FluentB
 use rivu_protocol::model::PlaybackStatus;
 use std::collections::HashMap;
 
-const EN: &str = concat!(
-    include_str!("../data/locales/en-US/core.ftl"),
-    "\n",
-    include_str!("../data/locales/en-US/gui-shell.ftl"),
-    "\n",
-    include_str!("../data/locales/en-US/gui-settings.ftl"),
-    "\n",
-    include_str!("../data/locales/en-US/gui-library.ftl"),
-    "\n",
-    include_str!("../data/locales/en-US/terminal.ftl"),
-    "\n",
-);
-const ZH: &str = concat!(
-    include_str!("../data/locales/zh-CN/core.ftl"),
-    "\n",
-    include_str!("../data/locales/zh-CN/gui-shell.ftl"),
-    "\n",
-    include_str!("../data/locales/zh-CN/gui-settings.ftl"),
-    "\n",
-    include_str!("../data/locales/zh-CN/gui-library.ftl"),
-    "\n",
-    include_str!("../data/locales/zh-CN/terminal.ftl"),
-    "\n",
-);
+use rivu_format::config::PRESENTATION_LANGUAGES;
 
-const EN_CLI: &str = include_str!("../data/locales/en-US/core.ftl");
-const ZH_CLI: &str = include_str!("../data/locales/zh-CN/core.ftl");
-const EN_TERMINAL: &str = concat!(
-    include_str!("../data/locales/en-US/core.ftl"),
-    "\n",
-    include_str!("../data/locales/en-US/gui-shell.ftl"),
-    "\n",
-    include_str!("../data/locales/en-US/gui-library.ftl"),
-    "\n",
-    include_str!("../data/locales/en-US/terminal.ftl"),
-    "\n",
-);
-const ZH_TERMINAL: &str = concat!(
-    include_str!("../data/locales/zh-CN/core.ftl"),
-    "\n",
-    include_str!("../data/locales/zh-CN/gui-shell.ftl"),
-    "\n",
-    include_str!("../data/locales/zh-CN/gui-library.ftl"),
-    "\n",
-    include_str!("../data/locales/zh-CN/terminal.ftl"),
-    "\n",
-);
+macro_rules! catalogs {
+    ($($tag:literal),+ $(,)?) => {
+        fn resources(tag: &str) -> Option<[&'static str; 3]> {
+            macro_rules! file {
+                ($locale:literal, $name:literal) => { include_str!(concat!("../data/locales/", $locale, "/", $name, ".ftl")) };
+            }
+            match tag {
+                $( $tag => Some([
+                    concat!(file!($tag, "core"), "\n", file!($tag, "gui-shell"), "\n", file!($tag, "gui-settings"), "\n", file!($tag, "gui-library"), "\n", file!($tag, "terminal")),
+                    file!($tag, "core"),
+                    concat!(file!($tag, "core"), "\n", file!($tag, "gui-shell"), "\n", file!($tag, "gui-library"), "\n", file!($tag, "terminal")),
+                ]), )+
+                _ => None,
+            }
+        }
+    };
+}
+
+catalogs!("en", "zh", "ja", "ko", "es", "fr");
 
 pub use rivu_format::config::normalize_language;
 
@@ -58,7 +32,7 @@ fn environment_language<'a>(values: impl IntoIterator<Item = Option<&'a str>>) -
         .into_iter()
         .flatten()
         .find(|value| !value.is_empty())
-        .unwrap_or("en-US");
+        .unwrap_or("en");
     let tag = value
         .split(['.', '@'])
         .next()
@@ -71,9 +45,15 @@ fn environment_language<'a>(values: impl IntoIterator<Item = Option<&'a str>>) -
         || tag == "zh-hans"
         || tag.starts_with("zh-hans-")
     {
-        "zh-CN"
+        "zh"
     } else {
-        "en-US"
+        let base = tag.split('-').next().unwrap_or_default();
+        PRESENTATION_LANGUAGES
+            .iter()
+            .find_map(|&(supported, _)| {
+                (supported == base && supported != "zh").then_some(supported)
+            })
+            .unwrap_or("en")
     }
 }
 
@@ -88,33 +68,34 @@ pub struct Localizer {
 impl Localizer {
     /// GUI resources, including the keyboard labels shared with the terminal.
     pub fn new(language: &str) -> Self {
-        Self::for_resources(language, EN, ZH)
+        Self::for_resources(language, 0)
     }
 
     /// CLI help, control-command output, and headless-core startup messages only.
     pub fn for_cli(language: &str) -> Self {
-        Self::for_resources(language, EN_CLI, ZH_CLI)
+        Self::for_resources(language, 1)
     }
 
     /// Terminal and shared shell/library labels, without GUI settings resources.
     pub fn for_terminal(language: &str) -> Self {
-        Self::for_resources(language, EN_TERMINAL, ZH_TERMINAL)
+        Self::for_resources(language, 2)
     }
 
-    fn for_resources(language: &str, english: &str, translated: &str) -> Self {
-        let language = match normalize_language(language) {
-            "auto" => {
-                let values = ["LC_ALL", "LC_MESSAGES", "LANG"].map(|key| std::env::var(key).ok());
-                environment_language(values.iter().map(|value| value.as_deref()))
-            }
-            "zh-CN" => "zh-CN",
-            _ => "en-US",
+    fn for_resources(language: &str, surface: usize) -> Self {
+        let language = normalize_language(language);
+        let language = if language == "auto" {
+            let values = ["LC_ALL", "LC_MESSAGES", "LANG"].map(|key| std::env::var(key).ok());
+            environment_language(values.iter().map(|value| value.as_deref()))
+        } else {
+            PRESENTATION_LANGUAGES
+                .iter()
+                .find_map(|&(tag, _)| (tag == language).then_some(tag))
+                .unwrap_or("en")
         };
-        Self::with_resources(
-            language,
-            english,
-            (language == "zh-CN").then_some(translated),
-        )
+        let english = resources("en").expect("English resources")[surface];
+        let translated = (language != "en")
+            .then(|| resources(language).expect("supported language resources")[surface]);
+        Self::with_resources(language, english, translated)
     }
 
     fn with_resources(language: &'static str, english: &str, translated: Option<&str>) -> Self {
@@ -267,46 +248,55 @@ mod tests {
 
     #[test]
     fn language_normalization_and_environment_precedence_are_deterministic() {
-        assert_eq!(normalize_language("ZH_cn"), "zh-CN");
-        assert_eq!(normalize_language("EN_us"), "en-US");
+        assert_eq!(normalize_language("ZH_cn"), "zh");
+        assert_eq!(normalize_language("EN_us"), "en");
         assert_eq!(normalize_language("AUTO"), "auto");
         assert_eq!(normalize_language("fr-FR"), "fr-FR");
         assert_eq!(
             environment_language([Some(""), Some("zh_CN.UTF-8"), Some("en_US")]),
-            "zh-CN"
+            "zh"
         );
-        assert_eq!(
-            environment_language([Some("C"), Some("zh_CN"), None]),
-            "en-US"
-        );
+        assert_eq!(environment_language([Some("C"), Some("zh_CN"), None]), "en");
         assert_eq!(
             environment_language([None, None, Some("zh-Hans@variant")]),
-            "zh-CN"
+            "zh"
         );
         for tag in ["zh-TW", "zh-HK", "zh-MO", "zh-Hant", "zh-Hant-CN"] {
-            assert_eq!(environment_language([Some(tag)]), "en-US");
+            assert_eq!(environment_language([Some(tag)]), "en");
         }
-        assert_eq!(environment_language([None, None, None]), "en-US");
-        assert_eq!(Localizer::new("unsupported").language(), "en-US");
-        assert_eq!(Localizer::for_cli("unsupported").language(), "en-US");
-        assert_eq!(Localizer::for_terminal("unsupported").language(), "en-US");
+        for (tag, expected) in [
+            ("ja_JP.UTF-8", "ja"),
+            ("ko_KR", "ko"),
+            ("es_MX", "es"),
+            ("fr_CA", "fr"),
+        ] {
+            assert_eq!(environment_language([Some(tag)]), expected);
+        }
+        assert_eq!(environment_language([None, None, None]), "en");
+        assert_eq!(Localizer::new("unsupported").language(), "en");
+        assert_eq!(Localizer::for_cli("unsupported").language(), "en");
+        assert_eq!(Localizer::for_terminal("unsupported").language(), "en");
     }
 
     #[test]
     fn embedded_catalogs_are_complete_and_format_without_errors() {
-        for (english, translated, constructor) in [
-            (EN, ZH, Localizer::new as fn(&str) -> Localizer),
-            (EN_CLI, ZH_CLI, Localizer::for_cli),
-            (EN_TERMINAL, ZH_TERMINAL, Localizer::for_terminal),
-        ] {
-            let english = signatures(english);
-            assert_eq!(
-                english,
-                signatures(translated),
-                "both languages need identical IDs and named arguments"
-            );
-            for language in ["en-US", "zh-CN"] {
+        for (surface, constructor) in [
+            Localizer::new as fn(&str) -> Localizer,
+            Localizer::for_cli,
+            Localizer::for_terminal,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let english = signatures(resources("en").unwrap()[surface]);
+            for (language, _) in PRESENTATION_LANGUAGES {
+                assert_eq!(
+                    english,
+                    signatures(resources(language).unwrap()[surface]),
+                    "{language}: message IDs and arguments must match English"
+                );
                 let localizer = constructor(language);
+                assert_eq!(localizer.language(), language);
                 for (id, names) in &english {
                     let args = names
                         .iter()
@@ -323,25 +313,24 @@ mod tests {
 
     #[test]
     fn presentation_owners_keep_independent_languages() {
-        let gui = Localizer::new("zh-CN");
-        let cli = Localizer::for_cli("en-US");
-        let terminal = Localizer::for_terminal("en-US");
-        assert_eq!(gui.language(), "zh-CN");
-        assert_eq!(cli.language(), "en-US");
-        assert_eq!(terminal.language(), "en-US");
+        let gui = Localizer::new("zh");
+        let cli = Localizer::for_cli("en");
+        let terminal = Localizer::for_terminal("en");
+        assert_eq!(gui.language(), "zh");
+        assert_eq!(cli.language(), "en");
+        assert_eq!(terminal.language(), "en");
         assert_ne!(gui.text("playback-play"), cli.text("playback-play"));
     }
 
     #[test]
     #[should_panic(expected = "invalid arguments for Fluent ID dynamic")]
     fn missing_named_arguments_are_not_silently_accepted() {
-        Localizer::with_resources("en-US", "dynamic = Hello { $name }\n", None)
-            .format("dynamic", &[]);
+        Localizer::with_resources("en", "dynamic = Hello { $name }\n", None).format("dynamic", &[]);
     }
 
     #[test]
     fn named_arguments_preserve_user_text() {
-        let localizer = Localizer::with_resources("zh-CN", "value = { $path }\n", None);
+        let localizer = Localizer::with_resources("zh", "value = { $path }\n", None);
         let path = "My 音乐/{name}";
         assert_eq!(localizer.format("value", &[("path", path.into())]), path);
     }
@@ -349,7 +338,7 @@ mod tests {
     #[test]
     fn missing_translation_uses_english_per_message() {
         let localizer = Localizer::with_resources(
-            "zh-CN",
+            "zh",
             "fixed = English\ndynamic = Hello { $name }\n",
             Some("fixed = 中文\n"),
         );

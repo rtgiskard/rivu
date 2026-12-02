@@ -581,7 +581,7 @@ mod tests {
                         directory.path(),
                     )),
                     Default::default(),
-                    Arc::new(Localizer::new("en-US")),
+                    Arc::new(Localizer::new("en")),
                     window,
                     cx,
                 );

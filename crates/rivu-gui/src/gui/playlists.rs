@@ -2268,7 +2268,7 @@ mod playlist_drag_tests {
     #[test]
     fn playlist_drop_rejects_empty_groups_and_selected_targets() {
         let drag = PlaylistDrag {
-            i18n: std::sync::Arc::new(rivu_presentation::i18n::Localizer::new("en-US")),
+            i18n: std::sync::Arc::new(rivu_presentation::i18n::Localizer::new("en")),
             playlist_id: 8,
             entry_ids: std::cell::OnceCell::from(vec![7, 40, 2]),
             track_ids: std::cell::OnceCell::from(vec![9, 9, 3]),
@@ -2325,7 +2325,7 @@ mod playlist_drag_tests {
             projection::GuiSnapshot,
         };
         let drag = || PlaylistDrag {
-            i18n: std::sync::Arc::new(rivu_presentation::i18n::Localizer::new("en-US")),
+            i18n: std::sync::Arc::new(rivu_presentation::i18n::Localizer::new("en")),
             playlist_id: 8,
             entry_ids: std::cell::OnceCell::from(vec![7, 40, 2]),
             track_ids: std::cell::OnceCell::from(vec![9, 9, 3]),
@@ -2471,7 +2471,7 @@ mod content_menu_keyboard_tests {
                             save_handle,
                             artwork,
                             Default::default(),
-                            Arc::new(rivu_presentation::i18n::Localizer::new("en-US")),
+                            Arc::new(rivu_presentation::i18n::Localizer::new("en")),
                             window,
                             cx,
                         );

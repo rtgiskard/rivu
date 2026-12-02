@@ -779,7 +779,7 @@ mod tests {
 
     #[test]
     fn shuffle_menu_item_uses_native_checkmark_without_changing_label() {
-        let i18n = Localizer::new("en-US");
+        let i18n = Localizer::new("en");
         let mut menu = TrayMenuState {
             playing: false,
             shuffle: false,
@@ -896,7 +896,7 @@ mod tests {
             navigation: Default::default(),
             shutting_down: false,
         };
-        let i18n = Localizer::new("en-US");
+        let i18n = Localizer::new("en");
         let mut data = TrayData {
             snapshot: baseline.clone(),
             menu_revision: 1,
