@@ -2972,7 +2972,7 @@ pub(super) mod tests {
         opus_file_with_mapping(false)
     }
 
-    fn opus_page(file: &mut File, sequence: u32, flags: u8, granule: u64, packets: &[&[u8]]) {
+    fn ogg_page(file: &mut File, sequence: u32, flags: u8, granule: u64, packets: &[&[u8]]) {
         let mut page = Vec::new();
         page.extend_from_slice(b"OggS\0");
         page.push(flags);
@@ -3015,8 +3015,8 @@ pub(super) mod tests {
             header[18] = 1;
             header.extend_from_slice(&[1, 0, 0]);
         }
-        opus_page(file.as_file_mut(), 0, 2, 0, &[&header]);
-        opus_page(file.as_file_mut(), 1, 0, 0, &[b"OpusTags\0\0\0\0\0\0\0\0"]);
+        ogg_page(file.as_file_mut(), 0, 2, 0, &[&header]);
+        ogg_page(file.as_file_mut(), 1, 0, 0, &[b"OpusTags\0\0\0\0\0\0\0\0"]);
         let total = 96_000 + usize::from(preskip);
         let packets = total.div_ceil(960);
         let mut encoded = [0_u8; 4000];
@@ -3036,7 +3036,7 @@ pub(super) mod tests {
                 }
             });
             let count = encoder.encode_float(&input, &mut encoded).unwrap();
-            opus_page(
+            ogg_page(
                 file.as_file_mut(),
                 index as u32 + 2,
                 if index + 1 == packets { 4 } else { 0 },
@@ -3069,8 +3069,8 @@ pub(super) mod tests {
         // 312 samples of pre-skip; the EOS granule puts encoded origin at 688
         // and presented PCM at 1000..1648, not at media time zero.
         header[10..12].copy_from_slice(&312_u16.to_le_bytes());
-        opus_page(file.as_file_mut(), 0, 2, 0, &[&header]);
-        opus_page(file.as_file_mut(), 1, 0, 0, &[b"OpusTags\0\0\0\0\0\0\0\0"]);
+        ogg_page(file.as_file_mut(), 0, 2, 0, &[&header]);
+        ogg_page(file.as_file_mut(), 1, 0, 0, &[b"OpusTags\0\0\0\0\0\0\0\0"]);
         let mut encoder =
             opus::Encoder::new(48_000, opus::Channels::Mono, opus::Application::Audio).unwrap();
         let mut decoder = opus::Decoder::new(48_000, opus::Channels::Mono).unwrap();
@@ -3095,7 +3095,7 @@ pub(super) mod tests {
             expected.extend_from_slice(&decoded[if index == 0 { 312 } else { 0 }..]);
             packets.push(packet);
         }
-        opus_page(file.as_file_mut(), 2, 4, 1960, &[&packets[0], &packets[1]]);
+        ogg_page(file.as_file_mut(), 2, 4, 1960, &[&packets[0], &packets[1]]);
 
         let mut source =
             Source::open(file.path(), PROBE_BUFFER_LEN, DecoderHint::Native, false).unwrap();
@@ -3586,13 +3586,7 @@ pub(super) mod tests {
             "DATE=2024-09".to_owned(),
             "REPLAYGAIN_TRACK_PEAK=0.8".to_owned(),
         ];
-        let mut payload = Vec::new();
-        payload.extend_from_slice(&0_u32.to_le_bytes()); // Empty vendor string.
-        payload.extend_from_slice(&(comments.len() as u32).to_le_bytes());
-        for comment in comments {
-            payload.extend_from_slice(&(comment.len() as u32).to_le_bytes());
-            payload.extend_from_slice(comment.as_bytes());
-        }
+        let payload = flac_comments(comments.iter().map(String::as_str));
         let mut file = tempfile::Builder::new().suffix(".flac").tempfile().unwrap();
         file.write_all(b"fLaC\0\0\0\x22").unwrap();
         file.write_all(&bytes[8..42]).unwrap();
@@ -3601,6 +3595,157 @@ pub(super) mod tests {
             .unwrap();
         file.write_all(&payload).unwrap();
         file.write_all(&bytes[42..]).unwrap();
+        file
+    }
+
+    fn flac_comments<'a>(comments: impl ExactSizeIterator<Item = &'a str>) -> Vec<u8> {
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&0_u32.to_le_bytes()); // Empty vendor string.
+        payload.extend_from_slice(&(comments.len() as u32).to_le_bytes());
+        for comment in comments {
+            payload.extend_from_slice(&(comment.len() as u32).to_le_bytes());
+            payload.extend_from_slice(comment.as_bytes());
+        }
+        payload
+    }
+
+    #[test]
+    fn mono_flac_preserves_declared_position() {
+        let audio = constant_flac_file(8000, 1);
+        let bytes = std::fs::read(audio.path()).unwrap();
+        let mut source =
+            Source::open(audio.path(), PROBE_BUFFER_LEN, DecoderHint::Native, false).unwrap();
+        assert_eq!(source.layout(), [Channel::FrontCenter]);
+        let samples = decode_remaining(&mut source);
+        assert_eq!(samples, vec![-5000.0 / 32768.0; 8000]);
+
+        for (mask, expected) in [
+            ("0X0001", Channel::FrontLeft),
+            ("0x8", Channel::Lfe),
+            ("0x3", Channel::FrontCenter),
+        ] {
+            let comment = format!("waveformatextensible_channel_mask={mask}");
+            // Exhaust the ordinary metadata item budget before the explicit FL mask.
+            let mut comments = if expected == Channel::FrontLeft {
+                vec!["COMMENT=x"; 4096]
+            } else {
+                Vec::new()
+            };
+            comments.push(&comment);
+            let payload = flac_comments(comments.into_iter());
+            let mut block = vec![0x84]; // Final FLAC metadata block.
+            block.extend_from_slice(&(payload.len() as u32).to_be_bytes()[1..]);
+            block.extend_from_slice(&payload);
+
+            let mut flac = tempfile::Builder::new().suffix(".flac").tempfile().unwrap();
+            flac.write_all(b"fLaC\0\0\0\x22").unwrap();
+            flac.write_all(&bytes[8..42]).unwrap();
+            flac.write_all(&block).unwrap();
+            flac.write_all(&bytes[42..]).unwrap();
+
+            let mut ogg = tempfile::Builder::new().suffix(".oga").tempfile().unwrap();
+            let mut identification = b"\x7fFLAC\x01\x00\x00\x01fLaC\0\0\0\x22".to_vec();
+            identification.extend_from_slice(&bytes[8..42]);
+            ogg_page(ogg.as_file_mut(), 0, 2, 0, &[&identification]);
+            ogg_page(ogg.as_file_mut(), 1, 0, 0, &[&block]);
+            ogg_page(ogg.as_file_mut(), 2, 4, 8000, &[&bytes[42..]]);
+
+            let mut mkv = tempfile::Builder::new().suffix(".mka").tempfile().unwrap();
+            let mut private = bytes[..42].to_vec();
+            private[4] = 0; // A comment block follows STREAMINFO.
+            private.extend_from_slice(&block);
+            mkv.write_all(&matroska_flac_fixture(&private, &bytes[42..]))
+                .unwrap();
+
+            for file in [&flac, &ogg, &mkv] {
+                let mut source =
+                    Source::open(file.path(), PROBE_BUFFER_LEN, DecoderHint::Native, false)
+                        .unwrap();
+                assert_eq!(source.layout(), [expected]);
+                assert_eq!(decode_remaining(&mut source), samples);
+            }
+        }
+    }
+
+    #[test]
+    fn mono_iso_media_preserves_declared_position() {
+        // 160 samples of the FFmpeg sine source at 8 kHz. The MP4 carries a
+        // FLAC LFE mask in dfLa, and the MOV carries a front-left chan bitmap.
+        for (bytes, suffix, expected) in [
+            (
+                include_bytes!("../tests/fixtures/mono-lfe-flac.mp4").as_slice(),
+                ".mp4",
+                Channel::Lfe,
+            ),
+            (
+                include_bytes!("../tests/fixtures/mono-left-pcm.mov").as_slice(),
+                ".mov",
+                Channel::FrontLeft,
+            ),
+        ] {
+            let mut file = tempfile::Builder::new().suffix(suffix).tempfile().unwrap();
+            file.write_all(bytes).unwrap();
+            let mut source =
+                Source::open(file.path(), PROBE_BUFFER_LEN, DecoderHint::Native, false).unwrap();
+            assert_eq!(source.layout(), [expected]);
+            assert_eq!(decode_remaining(&mut source).len(), 160);
+        }
+    }
+
+    #[test]
+    fn mono_mov_rejects_unsupported_explicit_position() {
+        let mut bytes = include_bytes!("../tests/fixtures/mono-left-pcm.mov").to_vec();
+        let chan = bytes.windows(4).position(|bytes| bytes == b"chan").unwrap();
+        // Core Audio bitmap bit 21 names top side left, which Rivu cannot route.
+        bytes[chan + 12..chan + 16].copy_from_slice(&(1_u32 << 21).to_be_bytes());
+        let mut file = tempfile::Builder::new().suffix(".mov").tempfile().unwrap();
+        file.write_all(&bytes).unwrap();
+        let error = Source::open(file.path(), PROBE_BUFFER_LEN, DecoderHint::Native, false)
+            .err()
+            .expect("unsupported explicit speaker position must fail");
+        assert!(
+            error.chain().any(|cause| cause
+                .to_string()
+                .contains("unsupported or unspecified speaker position")),
+            "{error:#}"
+        );
+    }
+
+    fn matroska_flac_fixture(codec_private: &[u8], frame: &[u8]) -> Vec<u8> {
+        fn element(id: u32, payload: &[u8]) -> Vec<u8> {
+            let id_bytes = id.to_be_bytes();
+            let mut bytes = id_bytes[(id.leading_zeros() / 8) as usize..].to_vec();
+            bytes.extend_from_slice(&((1_u64 << 56) | payload.len() as u64).to_be_bytes());
+            bytes.extend_from_slice(payload);
+            bytes
+        }
+
+        let mut header = element(0x4282, b"matroska");
+        header.extend(element(0x4287, &[4])); // DocTypeVersion.
+        header.extend(element(0x4285, &[2])); // DocTypeReadVersion.
+        let mut file = element(0x1a45_dfa3, &header);
+
+        let mut audio = element(0xb5, &8000_f64.to_be_bytes());
+        audio.extend(element(0x9f, &[1])); // Channels.
+        audio.extend(element(0x6264, &[16])); // BitDepth.
+        let mut track = element(0xd7, &[1]); // TrackNumber.
+        track.extend(element(0x73c5, &[1])); // TrackUID.
+        track.extend(element(0x83, &[2])); // Audio track.
+        track.extend(element(0x86, b"A_FLAC"));
+        track.extend(element(0x63a2, codec_private));
+        track.extend(element(0xe1, &audio));
+
+        let mut block = vec![0x81, 0, 0, 0x80]; // Track 1, time zero, keyframe.
+        block.extend_from_slice(frame);
+        let mut cluster = element(0xe7, &[0]); // Cluster timestamp.
+        cluster.extend(element(0xa3, &block));
+        let mut info = element(0x002a_d7b1, &1_000_000_u32.to_be_bytes());
+        info.extend(element(0x4d80, b"rivu-test")); // MuxingApp.
+        info.extend(element(0x5741, b"rivu-test")); // WritingApp.
+        let mut segment = element(0x1549_a966, &info);
+        segment.extend(element(0x1654_ae6b, &element(0xae, &track)));
+        segment.extend(element(0x1f43_b675, &cluster));
+        file.extend(element(0x1853_8067, &segment));
         file
     }
 
@@ -4503,6 +4648,43 @@ pub(super) mod tests {
             &cancelled,
         )
         .unwrap_err();
+    }
+
+    #[test]
+    fn mono_wave_preserves_declared_position() {
+        use std::io::Write as _;
+
+        for (channel_mask, expected) in [
+            (None, Channel::FrontCenter),
+            (Some(0_u32), Channel::FrontCenter),
+            (Some(1), Channel::FrontLeft),
+        ] {
+            let extensible = channel_mask.is_some();
+            let fmt_size = if extensible { 40_u32 } else { 16_u32 };
+            let mut file = tempfile::Builder::new().suffix(".wav").tempfile().unwrap();
+            file.write_all(b"RIFF").unwrap();
+            file.write_all(&(22 + fmt_size).to_le_bytes()).unwrap();
+            file.write_all(b"WAVEfmt ").unwrap();
+            file.write_all(&fmt_size.to_le_bytes()).unwrap();
+            let tag = if extensible { 0xfffe_u16 } else { 1 };
+            file.write_all(&tag.to_le_bytes()).unwrap();
+            file.write_all(&[1, 0, 0x80, 0x3e, 0, 0, 0, 0x7d, 0, 0, 2, 0, 16, 0])
+                .unwrap();
+            if let Some(channel_mask) = channel_mask {
+                file.write_all(&[22, 0, 16, 0]).unwrap(); // Extension size and valid bits.
+                file.write_all(&channel_mask.to_le_bytes()).unwrap();
+                file.write_all(&[
+                    1, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b,
+                    0x71, // PCM GUID.
+                ])
+                .unwrap();
+            }
+            file.write_all(b"data\x02\0\0\0\0\x40").unwrap();
+            let mut source =
+                Source::open(file.path(), PROBE_BUFFER_LEN, DecoderHint::Native, false).unwrap();
+            assert_eq!(decode_remaining(&mut source), [0.5]);
+            assert_eq!(source.layout(), [expected]);
+        }
     }
 
     #[cfg(feature = "ffmpeg")]

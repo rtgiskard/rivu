@@ -104,6 +104,15 @@ impl FlacDecoder {
 
         // Read the stream information block.
         let info = StreamInfo::read(&mut BufReader::new(extra_data))?;
+        let channels = params
+            .channels
+            .as_ref()
+            .filter(|channels| {
+                matches!(channels, symphonia_core::audio::Channels::Positioned(_))
+                    && channels.count() == info.channels.count()
+            })
+            .cloned()
+            .unwrap_or(info.channels);
 
         // Clone the codec parameters so that the parameters can be supplemented and/or amended.
         let mut params = params.clone();
@@ -113,13 +122,13 @@ impl FlacDecoder {
             .with_sample_rate(info.sample_rate)
             .with_bits_per_sample(info.bits_per_sample)
             .with_max_frames_per_packet(u64::from(info.block_len_max))
-            .with_channels(info.channels.clone());
+            .with_channels(channels.clone());
 
         if let Some(md5) = info.md5 {
             params.with_verification_code(VerificationCheck::Md5(md5));
         }
 
-        let spec = AudioSpec::new(info.sample_rate, info.channels.clone());
+        let spec = AudioSpec::new(info.sample_rate, channels);
         let buf = AudioBuffer::new(spec, usize::from(info.block_len_max));
 
         // TODO: Verify packet integrity if the demuxer is not.

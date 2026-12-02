@@ -102,6 +102,9 @@ symphonia-format-isomp4 = { path = "vendor/symphonia-format-isomp4" }
 symphonia-format-mkv = { path = "vendor/symphonia-format-mkv" }
 symphonia-format-ogg = { path = "vendor/symphonia-format-ogg" }
 symphonia-format-riff = { path = "vendor/symphonia-format-riff" }
+# Preserve mono channel counts without inventing speaker positions.
+symphonia-bundle-mp3 = { path = "vendor/symphonia-bundle-mp3" }
+symphonia-common = { path = "vendor/symphonia-common" }
 
 # Pinned GPUI extensions maintained together in the independent renderer repository.
 [patch."https://github.com/zed-industries/zed"]

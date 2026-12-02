@@ -27,6 +27,7 @@ use symphonia_core::codecs::subtitle::well_known::CODEC_ID_MOV_TEXT;
 use symphonia_core::codecs::video::{VideoCodecId, VideoCodecParameters, VideoExtraData};
 use symphonia_core::codecs::{CodecParameters, CodecProfile};
 
+use crate::atoms::chan::ChanAtom;
 use crate::atoms::{
     AlacAtom, Atom, AtomHeader, AtomIterator, AtomType, AvcCAtom, Dac3Atom, Dec3Atom, DoviAtom,
     EsdsAtom, FlacAtom, HvcCAtom, OpusAtom, ReadAtom, Result, WaveAtom, decode_error,
@@ -298,8 +299,13 @@ impl Atom for AudioSampleEntry {
             }
         };
 
+        let mut mono_position = None;
+
         while let Some(entry_header) = it.next_header()? {
             match entry_header.atom_type {
+                AtomType::ChannelLayout if is_pcm_codec => {
+                    mono_position = it.read_atom::<ChanAtom>()?.mono_position.or(mono_position);
+                }
                 AtomType::Esds => {
                     let atom = it.read_atom::<EsdsAtom>()?;
                     atom.fill_audio_sample_entry(&mut entry)?;
@@ -334,6 +340,10 @@ impl Atom for AudioSampleEntry {
                     debug!("unknown audio sample entry sub-atom: {:?}.", entry_header.atom_type());
                 }
             }
+        }
+
+        if let Some(position) = mono_position.filter(|_| entry.num_channels == 1) {
+            entry.channels = Some(Channels::Positioned(position));
         }
 
         // A MP3 sample entry has no codec-specific atom.
@@ -432,7 +442,7 @@ fn lpcm_codec_id(bits_per_sample: u32, lpcm_flags: u32) -> AudioCodecId {
 /// Gets the audio channels for a version 0 or 1 sample entry.
 fn pcm_channels(num_channels: u32) -> Result<Channels> {
     match num_channels {
-        1 => Ok(Channels::Positioned(Position::FRONT_LEFT)),
+        1 => Ok(Channels::Discrete(1)),
         2 => Ok(Channels::Positioned(Position::FRONT_LEFT | Position::FRONT_RIGHT)),
         _ => decode_error("isomp4: invalid number of channels"),
     }
@@ -442,6 +452,10 @@ fn pcm_channels(num_channels: u32) -> Result<Channels> {
 fn lpcm_channels(num_channels: u32) -> Result<Channels> {
     if num_channels < 1 {
         return decode_error("isomp4: invalid number of channels");
+    }
+
+    if num_channels == 1 {
+        return Ok(Channels::Discrete(1));
     }
 
     if num_channels > 32 {

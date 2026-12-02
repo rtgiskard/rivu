@@ -25,7 +25,7 @@ fn flac_channels_to_channels(channels: u32) -> Channels {
     debug_assert!(channels > 0 && channels < 9);
 
     let positions = match channels {
-        1 => Position::FRONT_LEFT,
+        1 => return Channels::Discrete(1),
         2 => Position::FRONT_LEFT | Position::FRONT_RIGHT,
         3 => Position::FRONT_LEFT | Position::FRONT_RIGHT | Position::FRONT_CENTER,
         4 => {

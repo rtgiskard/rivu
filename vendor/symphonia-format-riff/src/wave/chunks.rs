@@ -334,6 +334,7 @@ impl WaveFormatChunk {
                 // channel components.
                 map_amb_channel_count(num_channels)?
             }
+            _ if num_channels == 1 && channel_mask == 0 => Channels::Discrete(1),
             _ => {
                 // For PCM audio, use the channel mask and number of channels to map to positioned
                 // channels.
@@ -722,6 +723,10 @@ fn test_fix_channel_mask() {
 
 /// Map a WAVE channel count to a set of channels.
 fn map_wave_channel_count(count: u16) -> Result<Channels> {
+    if count == 1 {
+        return Ok(Channels::Discrete(1));
+    }
+
     // There must be atleast one channel.
     (1..)
         .contains(&count)

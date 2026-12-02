@@ -369,49 +369,86 @@ fn parse_vorbis_comment(buf: &[u8]) -> Result<ParsedComment> {
     }
 }
 
+pub(super) fn for_each_comment<B: ReadBytes>(
+    reader: &mut B,
+    mut visit: impl FnMut(&mut B, &[u8], usize) -> Result<()>,
+) -> Result<()> {
+    let vendor_len = reader.read_u32()?;
+    reader.ignore_bytes(u64::from(vendor_len))?;
+    let num_comments = reader.read_u32()?;
+
+    // Fit the technical key, separator, hexadecimal prefix, optional plus, and eight digits.
+    let mut prefix = [0; flac::CHANNEL_MASK_KEY.len() + 1 + 2 + 1 + 8];
+    for _ in 0..num_comments {
+        let len = reader.read_u32()? as usize;
+        let prefix_len = len.min(prefix.len());
+        let prefix = &mut prefix[..prefix_len];
+        reader.read_buf_exact(prefix)?;
+        visit(reader, prefix, len - prefix_len)?;
+    }
+    Ok(())
+}
+
 pub fn read_vorbis_comment<B: ReadBytes>(
     reader: &mut B,
     builder: &mut MetadataBuilder,
     side_data: &mut Vec<MetadataSideData>,
 ) -> Result<()> {
+    read_vorbis_comment_with_masks(reader, builder, side_data, None)
+}
+
+pub(super) fn read_vorbis_comment_with_masks<B: ReadBytes>(
+    reader: &mut B,
+    builder: &mut MetadataBuilder,
+    side_data: &mut Vec<MetadataSideData>,
+    mut masks: Option<&mut flac::FlacChannelMasks>,
+) -> Result<()> {
     let _scope = crate::budget::Scope::new(Default::default());
-    // Read the vendor string length in bytes.
-    let vendor_len = reader.read_u32()?;
-
-    // Ignore the vendor string.
-    reader.ignore_bytes(u64::from(vendor_len))?;
-
-    // Map of chapter number to a vector of chapter information.
     let mut chapters: BTreeMap<u32, Vec<ChapterInfo>> = Default::default();
 
-    // Read the number of comments.
-    let num_comments = reader.read_u32()? as usize;
+    for_each_comment(reader, |reader, prefix, remaining| {
+        // Short masks are already complete. Long masks are checked on either path below.
+        if remaining == 0 {
+            if let Some(masks) = masks.as_deref_mut() {
+                masks.add_comment(prefix);
+            }
+        }
 
-    // Read each comment.
-    for _ in 0..num_comments {
-        // Read the comment string length in bytes.
-        let comment_length = reader.read_u32()?;
-
-        // Identify picture comments from a small stack prefix before allocating
-        // the encoded value. Native audio does not need to decode their base64.
-        let mut prefix = [0_u8; 32];
-        let prefix_len = (comment_length as usize).min(prefix.len());
-        reader.read_buf_exact(&mut prefix[..prefix_len])?;
-        let key = prefix[..prefix_len].split(|byte| *byte == b'=').next().unwrap_or_default();
+        let key = prefix.split(|byte| *byte == b'=').next().unwrap_or_default();
         let is_visual = key.eq_ignore_ascii_case(b"metadata_block_picture")
             || key.eq_ignore_ascii_case(b"coverart");
-        let admitted = if is_visual { crate::budget::encoded_visual(comment_length as usize) }
-            else { crate::budget::text(comment_length as usize) };
+        let len = prefix.len() + remaining;
+        let admitted = if is_visual { crate::budget::encoded_visual(len) }
+            else { crate::budget::text(len) };
         if !admitted {
-            reader.ignore_bytes(u64::from(comment_length) - prefix_len as u64)?;
-            continue;
+            if remaining != 0 {
+                if let Some(masks) = masks.as_deref_mut() {
+                    masks.read_comment(reader, prefix, remaining)?;
+                }
+                else {
+                    reader.ignore_bytes(remaining as u64)?;
+                }
+            }
+            return Ok(());
         }
-        let mut comment_data = vec![0; comment_length as usize].into_boxed_slice();
-        comment_data[..prefix_len].copy_from_slice(&prefix[..prefix_len]);
-        reader.read_buf_exact(&mut comment_data[prefix_len..])?;
+
+        let data;
+        let comment = if remaining == 0 {
+            prefix
+        }
+        else {
+            let mut buf = vec![0; len];
+            buf[..prefix.len()].copy_from_slice(prefix);
+            reader.read_buf_exact(&mut buf[prefix.len()..])?;
+            if let Some(masks) = masks.as_deref_mut() {
+                masks.add_comment(&buf);
+            }
+            data = buf;
+            &data
+        };
 
         // Parse the Vorbis comment and handle the parsed output.
-        match parse_vorbis_comment(&comment_data) {
+        match parse_vorbis_comment(comment) {
             Ok(parsed) => match parsed {
                 ParsedComment::Tag(raw) => {
                     // Comment was a tag.
@@ -429,7 +466,8 @@ pub fn read_vorbis_comment<B: ReadBytes>(
             },
             Err(err) => warn!("{err}"),
         }
-    }
+        Ok(())
+    })?;
 
     // If chapter information is present, try to build a chapter group.
     if !chapters.is_empty() {

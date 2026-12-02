@@ -27,6 +27,7 @@ use symphonia_core::codecs::video::{
 use symphonia_core::codecs::{CodecId, CodecParameters, CodecProfile};
 use symphonia_core::errors::{Error, Result, decode_error};
 use symphonia_core::io::{BufReader, ReadBytes};
+use symphonia_metadata::embedded::flac::{FlacChannelMasks, read_flac_channel_masks};
 
 use crate::lacing::read_xiph_sizes;
 use crate::segment::TrackElement;
@@ -88,7 +89,7 @@ fn make_audio_codec_params(
     if let Some(codec_private) = track.codec_private {
         let extra_data = match id {
             CODEC_ID_VORBIS => vorbis_extra_data_from_codec_private(&codec_private)?,
-            CODEC_ID_FLAC => flac_extra_data_from_codec_private(&codec_private)?,
+            CODEC_ID_FLAC => flac_extra_data_from_codec_private(&codec_private, &mut codec_params)?,
             _ => codec_private,
         };
 
@@ -220,7 +221,10 @@ fn vorbis_extra_data_from_codec_private(extra: &[u8]) -> Result<Box<[u8]>> {
     .into_boxed_slice())
 }
 
-fn flac_extra_data_from_codec_private(codec_private: &[u8]) -> Result<Box<[u8]>> {
+fn flac_extra_data_from_codec_private(
+    codec_private: &[u8],
+    params: &mut AudioCodecParameters,
+) -> Result<Box<[u8]>> {
     let mut reader = BufReader::new(codec_private);
 
     let marker = reader.read_quad_bytes()?;
@@ -228,23 +232,36 @@ fn flac_extra_data_from_codec_private(codec_private: &[u8]) -> Result<Box<[u8]>>
         return decode_error("mkv (flac): missing flac stream marker");
     }
 
-    // The codec private data contains all header/matadata blocks. Extract the stream information
-    // block (typically the first).
+    let mut stream_info = None;
+    let mut masks = FlacChannelMasks::default();
     loop {
         let header = MetadataBlockHeader::read(&mut reader)?;
-
+        let block = reader.read_buf_bytes_ref(header.block_len as usize)?;
         match header.block_type {
-            MetadataBlockType::StreamInfo => {
-                // Ensure the stream information block is the expected size.
-                if !StreamInfo::is_valid_size(u64::from(header.block_len)) {
-                    return decode_error("isomp4 (flac): invalid stream info block length");
+            MetadataBlockType::StreamInfo if stream_info.is_none() => {
+                if !StreamInfo::is_valid_size(block.len() as u64) {
+                    return decode_error("mkv (flac): invalid stream info block length");
                 }
-
-                break Ok(reader.read_boxed_slice_exact(header.block_len as usize)?);
+                let info = StreamInfo::read(&mut BufReader::new(block))?;
+                params.with_channels(info.channels);
+                stream_info = Some(block);
             }
-            _ => reader.ignore_bytes(u64::from(header.block_len))?,
+            MetadataBlockType::VorbisComment => {
+                read_flac_channel_masks(&mut BufReader::new(block), &mut masks)?;
+            }
+            _ => (),
+        }
+        if header.is_last || reader.pos() == codec_private.len() as u64 {
+            break;
         }
     }
+    let Some(stream_info) = stream_info else {
+        return decode_error("mkv (flac): missing stream info block");
+    };
+    if let Some(layout) = params.channels.as_ref().and_then(|ch| masks.layout(ch.count())) {
+        params.with_channels(layout);
+    }
+    Ok(stream_info.into())
 }
 
 fn get_codec_id(track: &TrackElement) -> Option<CodecId> {

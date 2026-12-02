@@ -11,7 +11,7 @@ use symphonia_core::errors::{Result, decode_error};
 /// Get the mapping 0 channel listing for the given number of channels.
 pub fn vorbis_channels_to_channels(num_channels: u8) -> Option<Channels> {
     let positions = match num_channels {
-        1 => Position::FRONT_LEFT,
+        1 => return Some(Channels::Discrete(1)),
         2 => Position::FRONT_LEFT | Position::FRONT_RIGHT,
         3 => Position::FRONT_LEFT | Position::FRONT_CENTER | Position::FRONT_RIGHT,
         4 => {

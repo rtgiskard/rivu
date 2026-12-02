@@ -7,11 +7,13 @@
 
 //! FLAC metadata block reading.
 
+use std::io::ErrorKind;
 use std::num::NonZeroU8;
 use std::sync::Arc;
 
 use log::warn;
-use symphonia_core::errors::{Result, decode_error};
+use symphonia_core::audio::{Channels, Position};
+use symphonia_core::errors::{Error, Result, decode_error};
 use symphonia_core::formats::VendorDataAttachment;
 use symphonia_core::formats::util::SeekIndex;
 use symphonia_core::io::ReadBytes;
@@ -48,14 +50,100 @@ fn printable_ascii_to_string(bytes: &[u8]) -> Option<String> {
     Some(result)
 }
 
-/// Read a comment metadata block.
+/// Read a comment metadata block, collecting technical channel masks independently of tags.
 pub fn read_flac_comment_block<B: ReadBytes>(
     reader: &mut B,
     builder: &mut MetadataBuilder,
+    masks: &mut FlacChannelMasks,
 ) -> Result<()> {
     // Discard side data.
     let mut side_data = Default::default();
-    vorbis::read_vorbis_comment(reader, builder, &mut side_data)
+    vorbis::read_vorbis_comment_with_masks(reader, builder, &mut side_data, Some(masks))
+}
+
+/// The first valid mask for each FLAC channel count, including when comments precede STREAMINFO.
+#[derive(Default)]
+pub struct FlacChannelMasks([Option<Position>; 9]);
+
+impl FlacChannelMasks {
+    pub fn layout(&self, count: usize) -> Option<Channels> {
+        self.0.get(count).copied().flatten().map(Channels::Positioned)
+    }
+
+    pub(super) fn add_comment(&mut self, comment: &[u8]) {
+        if let Some(mask) = mask_digits(comment).and_then(|digits| append_hex(0, digits)) {
+            self.add_mask(mask);
+        }
+    }
+
+    // Scan a mask in a non-retained comment without allocating its full value. Zero padding is
+    // legal even when the hexadecimal representation is longer than a u32's significant digits.
+    pub(super) fn read_comment<B: ReadBytes>(
+        &mut self,
+        reader: &mut B,
+        prefix: &[u8],
+        mut remaining: usize,
+    ) -> Result<()> {
+        let mut mask = mask_digits(prefix).and_then(|digits| append_hex(0, digits));
+        let mut chunk = [0; 256];
+        while let Some(value) = mask {
+            if remaining == 0 {
+                self.add_mask(value);
+                return Ok(());
+            }
+            let len = remaining.min(chunk.len());
+            reader.read_buf_exact(&mut chunk[..len])?;
+            remaining -= len;
+            mask = append_hex(value, &chunk[..len]);
+        }
+        Ok(reader.ignore_bytes(remaining as u64)?)
+    }
+
+    fn add_mask(&mut self, mask: u32) {
+        let count = mask.count_ones() as usize;
+        if let Some(first) = self.0.get_mut(count).filter(|_| count != 0) {
+            if first.is_none() {
+                *first = Position::from_wave_channel_mask(mask);
+            }
+        }
+    }
+}
+
+pub(super) const CHANNEL_MASK_KEY: &[u8] = b"WAVEFORMATEXTENSIBLE_CHANNEL_MASK";
+
+fn mask_digits(comment: &[u8]) -> Option<&[u8]> {
+    let (key, value) = comment.split_at_checked(CHANNEL_MASK_KEY.len())?;
+    if !key.eq_ignore_ascii_case(CHANNEL_MASK_KEY) {
+        return None;
+    }
+    let digits = value.strip_prefix(b"=0x").or_else(|| value.strip_prefix(b"=0X"))?;
+    // Preserve the optional leading plus previously accepted by u32::from_str_radix.
+    let digits = digits.strip_prefix(b"+").unwrap_or(digits);
+    (!digits.is_empty()).then_some(digits)
+}
+
+fn append_hex(value: u32, digits: &[u8]) -> Option<u32> {
+    digits.iter().try_fold(value, |value, &digit| {
+        Some(value.checked_mul(16)? + char::from(digit).to_digit(16)?)
+    })
+}
+
+/// Read channel masks from a bounded FLAC comment block, discarding masks from malformed blocks.
+pub fn read_flac_channel_masks<B: ReadBytes>(
+    reader: &mut B,
+    masks: &mut FlacChannelMasks,
+) -> Result<()> {
+    let mut parsed = FlacChannelMasks(masks.0);
+    match vorbis::for_each_comment(reader, |reader, prefix, remaining| {
+        parsed.read_comment(reader, prefix, remaining)
+    }) {
+        Ok(()) => *masks = parsed,
+        Err(Error::IoError(err)) if err.kind() == ErrorKind::UnexpectedEof => {
+            warn!("ignoring malformed FLAC comment block while reading channel masks: {err}");
+        }
+        Err(err) => return Err(err),
+    }
+    Ok(())
 }
 
 /// Read a picture metadata block.

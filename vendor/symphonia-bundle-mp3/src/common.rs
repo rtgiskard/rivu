@@ -5,7 +5,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use symphonia_core::audio::{AudioBuffer, AudioSpec, Channels, Position, layouts};
+use symphonia_core::audio::{AudioBuffer, AudioSpec, Channels, layouts};
 use symphonia_core::codecs::audio::AudioCodecId;
 use symphonia_core::codecs::audio::well_known::{CODEC_ID_MP1, CODEC_ID_MP2, CODEC_ID_MP3};
 use symphonia_core::errors::Result;
@@ -74,12 +74,10 @@ impl ChannelMode {
     /// Gets the the channel map.
     #[inline(always)]
     pub fn channels(&self) -> Channels {
-        let positions = match self {
-            ChannelMode::Mono => Position::FRONT_LEFT,
-            _ => Position::FRONT_LEFT | Position::FRONT_RIGHT,
-        };
-
-        Channels::Positioned(positions)
+        match self {
+            ChannelMode::Mono => Channels::Discrete(1),
+            _ => layouts::CHANNEL_LAYOUT_STEREO,
+        }
     }
 }
 
@@ -142,13 +140,7 @@ impl FrameHeader {
     /// Returns a signal specification for the frame.
     #[allow(dead_code)]
     pub fn spec(&self) -> AudioSpec {
-        let channels = match self.n_channels() {
-            1 => layouts::CHANNEL_LAYOUT_MONO,
-            2 => layouts::CHANNEL_LAYOUT_STEREO,
-            _ => unreachable!(),
-        };
-
-        AudioSpec::new(self.sample_rate, channels)
+        AudioSpec::new(self.sample_rate, self.channel_mode.channels())
     }
 
     /// Returns the number of per-channel audio samples in the MPEG frame.

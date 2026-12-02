@@ -8,7 +8,8 @@
 use symphonia_common::xiph::audio::flac::{MetadataBlockHeader, MetadataBlockType, StreamInfo};
 use symphonia_core::codecs::audio::VerificationCheck;
 use symphonia_core::codecs::audio::well_known::CODEC_ID_FLAC;
-use symphonia_core::io::BufReader;
+use symphonia_core::io::{BufReader, ScopedStream};
+use symphonia_metadata::embedded::flac::{FlacChannelMasks, read_flac_channel_masks};
 
 use crate::atoms::stsd::AudioSampleEntry;
 use crate::atoms::{
@@ -38,7 +39,8 @@ impl Atom for FlacAtom {
         }
 
         // The first block must be the stream information block.
-        let block_header = MetadataBlockHeader::read(&mut BufReader::new(&it.read_quad_bytes()?))?;
+        let mut block_header =
+            MetadataBlockHeader::read(&mut BufReader::new(&it.read_quad_bytes()?))?;
 
         if block_header.block_type != MetadataBlockType::StreamInfo {
             return decode_error("isomp4 (flac): first block is not stream info");
@@ -51,7 +53,27 @@ impl Atom for FlacAtom {
         }
 
         let extra_data = it.read_boxed_slice_exact(block_header.block_len as usize)?;
-        let stream_info = StreamInfo::read(&mut BufReader::new(&extra_data))?;
+        let mut stream_info = StreamInfo::read(&mut BufReader::new(&extra_data))?;
+
+        let mut masks = FlacChannelMasks::default();
+        while !block_header.is_last && it.data_left()?.is_some_and(|remaining| remaining != 0) {
+            block_header = MetadataBlockHeader::read(&mut BufReader::new(&it.read_quad_bytes()?))?;
+            let len = u64::from(block_header.block_len);
+
+            if block_header.block_type == MetadataBlockType::VorbisComment {
+                // Check the atom bound before constraining reads to the comment block itself.
+                it.ensure_parent_atom_data(len)?;
+                let mut block = ScopedStream::new(&mut it.reader, len);
+                read_flac_channel_masks(&mut block, &mut masks)?;
+                block.ignore()?;
+            }
+            else {
+                it.ignore_bytes(len)?;
+            }
+        }
+        if let Some(layout) = masks.layout(stream_info.channels.count()) {
+            stream_info.channels = layout;
+        }
 
         Ok(FlacAtom { stream_info, extra_data })
     }

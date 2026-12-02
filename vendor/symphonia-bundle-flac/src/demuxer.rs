@@ -77,6 +77,7 @@ impl<'s> FlacReader<'s> {
     /// Reads all the metadata blocks, returning a fully populated `FlacReader`.
     fn init_with_metadata(mss: MediaSourceStream<'s>, opts: FormatOptions) -> Result<Self> {
         let mut metadata_builder = MetadataBuilder::new(FLAC_METADATA_INFO);
+        let mut masks = FlacChannelMasks::default();
 
         let mut reader = mss;
         let mut track = None;
@@ -121,9 +122,9 @@ impl<'s> FlacReader<'s> {
                         return decode_error("flac: found more than one seek table block");
                     }
                 }
-                // VorbisComment blocks are parsed into Tags.
+                // VorbisComment blocks can contain both tags and the technical channel mask.
                 MetadataBlockType::VorbisComment => {
-                    read_flac_comment_block(&mut block_stream, &mut metadata_builder)?;
+                    read_flac_comment_block(&mut block_stream, &mut metadata_builder, &mut masks)?;
                 }
                 // Cuesheet blocks are parsed into Cues.
                 MetadataBlockType::Cuesheet => {
@@ -173,10 +174,16 @@ impl<'s> FlacReader<'s> {
 
         // A single stream information block is mandatory. So it is an error for track to be `None`
         // after iterating over all metadata blocks.
-        let Some(track) = track
+        let Some(mut track) = track
         else {
             return decode_error("flac: missing stream info block");
         };
+
+        if let Some(CodecParameters::Audio(params)) = &mut track.codec_params {
+            if let Some(layout) = params.channels.as_ref().and_then(|ch| masks.layout(ch.count())) {
+                params.with_channels(layout);
+            }
+        }
 
         // Commit any read metadata to the metadata log.
         let mut metadata = opts.external_data.metadata.unwrap_or_default();

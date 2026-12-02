@@ -20,7 +20,7 @@ use symphonia_core::io::{BufReader, MonitorStream, ReadBytes};
 use symphonia_core::meta::MetadataBuilder;
 use symphonia_core::units::Duration;
 use symphonia_metadata::embedded::flac::{
-    FLAC_METADATA_INFO, read_flac_comment_block, read_flac_picture_block,
+    FLAC_METADATA_INFO, FlacChannelMasks, read_flac_comment_block, read_flac_picture_block,
 };
 
 use log::warn;
@@ -330,9 +330,17 @@ impl Mapper for FlacMapper {
             match header.block_type {
                 MetadataBlockType::VorbisComment => {
                     let mut builder = MetadataBuilder::new(FLAC_METADATA_INFO);
+                    let mut masks = FlacChannelMasks::default();
+                    let block = reader.read_buf_bytes_ref(header.block_len as usize)?;
+                    read_flac_comment_block(&mut BufReader::new(block), &mut builder, &mut masks)?;
 
-                    read_flac_comment_block(&mut reader, &mut builder)?;
-
+                    if let Some(CodecParameters::Audio(params)) = &mut self.track.codec_params {
+                        if let Some(layout) =
+                            params.channels.as_ref().and_then(|ch| masks.layout(ch.count()))
+                        {
+                            params.with_channels(layout);
+                        }
+                    }
                     let rev = builder.build();
 
                     Ok(MapResult::SideData { data: SideData::Metadata { rev, side_data: vec![] } })

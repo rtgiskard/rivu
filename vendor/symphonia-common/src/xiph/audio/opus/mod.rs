@@ -59,64 +59,19 @@ impl OpusHead {
         // The next byte indicates the channel mapping. Most of these values are reserved.
         let channel_mapping = reader.read_byte()?;
 
-        let positions = match channel_mapping {
-            // RTP Mapping
-            0 if channel_count == 1 => Position::FRONT_LEFT,
-            0 if channel_count == 2 => Position::FRONT_LEFT | Position::FRONT_RIGHT,
-            // Vorbis Mapping
-            1 => match channel_count {
-                1 => Position::FRONT_LEFT,
-                2 => Position::FRONT_LEFT | Position::FRONT_RIGHT,
-                3 => Position::FRONT_LEFT | Position::FRONT_CENTER | Position::FRONT_RIGHT,
-                4 => {
-                    Position::FRONT_LEFT
-                        | Position::FRONT_RIGHT
-                        | Position::REAR_LEFT
-                        | Position::REAR_RIGHT
-                }
-                5 => {
-                    Position::FRONT_LEFT
-                        | Position::FRONT_CENTER
-                        | Position::FRONT_RIGHT
-                        | Position::REAR_LEFT
-                        | Position::REAR_RIGHT
-                }
-                6 => {
-                    Position::FRONT_LEFT
-                        | Position::FRONT_CENTER
-                        | Position::FRONT_RIGHT
-                        | Position::REAR_LEFT
-                        | Position::REAR_RIGHT
-                        | Position::LFE1
-                }
-                7 => {
-                    Position::FRONT_LEFT
-                        | Position::FRONT_CENTER
-                        | Position::FRONT_RIGHT
-                        | Position::SIDE_LEFT
-                        | Position::SIDE_RIGHT
-                        | Position::REAR_CENTER
-                        | Position::LFE1
-                }
-                8 => {
-                    Position::FRONT_LEFT
-                        | Position::FRONT_CENTER
-                        | Position::FRONT_RIGHT
-                        | Position::SIDE_LEFT
-                        | Position::SIDE_RIGHT
-                        | Position::REAR_LEFT
-                        | Position::REAR_RIGHT
-                        | Position::LFE1
-                }
-                _ => return decode_error("common (opus): invalid vorbis channel mapping"),
+        let channels = match (channel_mapping, channel_count) {
+            (0, 1) => Channels::Discrete(1),
+            (0, 2) => Channels::Positioned(Position::FRONT_LEFT | Position::FRONT_RIGHT),
+            (1, count) => match super::vorbis::vorbis_channels_to_channels(count) {
+                Some(channels) => channels,
+                None => return decode_error("common (opus): invalid vorbis channel mapping"),
             },
-            // Reserved, and should NOT be supported for playback.
             _ => return unsupported_error("common (opus): unsupported channel mapping family"),
         };
 
         Ok(Self {
             version,
-            channels: Channels::Positioned(positions),
+            channels,
             gain,
             original_sample_rate,
             pre_skip,
