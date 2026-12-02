@@ -493,6 +493,13 @@ impl VisualizerRuntime {
         }
     }
 
+    pub(in crate::gui) fn set_waveform_cursor(&mut self, position: f64, cx: &mut Context<Self>) {
+        if self.position != position {
+            self.position = position;
+            self.notify_panels(false, cx);
+        }
+    }
+
     fn active(&self) -> bool {
         self.visible && !self.shutting_down && self.config.visualization_enabled
     }

@@ -740,11 +740,19 @@ impl FrontendHandle {
         &self,
         change: ConfigMutation,
     ) -> Result<impl Future<Output = CommandDelivery> + use<>> {
+        self.enqueue_command(Command::MutateConfig { change })
+    }
+
+    /// Admit an ordered command now and let the caller await its receipt separately.
+    pub(crate) fn enqueue_command(
+        &self,
+        command: Command,
+    ) -> Result<impl Future<Output = CommandDelivery> + use<>> {
         anyhow::ensure!(self.is_connected(), "GUI is disconnected from Core");
         let (reply, receiver) = oneshot::channel();
         self.commands
             .try_send(CommandRequest {
-                command: Command::MutateConfig { change }.into(),
+                command: command.into(),
                 reply: Some(reply),
             })
             .context("GUI command queue is busy or stopped")?;
@@ -1190,6 +1198,30 @@ mod tests {
             assert!(requests.is_empty());
             *handle.shared.shutdown_admitted.lock() = false;
         }
+    }
+
+    #[test]
+    fn pointer_volume_is_admitted_before_a_later_relative_command() {
+        if rivu_utils::test_support::run_in_subprocess(Duration::from_secs(20)) {
+            return;
+        }
+        let (_directory, runtime) = fixture();
+        let mut handle = runtime.handle.clone();
+        let (commands, requests) = async_channel::bounded(2);
+        handle.commands = commands;
+        let receipt = handle
+            .enqueue_command(Command::Volume { value: 0.25 })
+            .unwrap();
+        handle.send(Command::AdjustVolume { delta: 0.05 }).unwrap();
+        assert!(matches!(
+            requests.try_recv().unwrap().command,
+            AppCommand::Core(Command::Volume { value }) if value == 0.25
+        ));
+        assert!(matches!(
+            requests.try_recv().unwrap().command,
+            AppCommand::Core(Command::AdjustVolume { delta }) if delta == 0.05
+        ));
+        drop(receipt);
     }
 
     #[test]

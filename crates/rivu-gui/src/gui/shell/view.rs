@@ -181,7 +181,7 @@ impl Render for WindowView {
                             if let Some(generation) = cancelled
                                 && this.workspace.interaction.cancel_waveform(generation)
                             {
-                                cx.notify();
+                                this.sync_seek_cursor(cx);
                             }
                         });
                     });

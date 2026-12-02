@@ -135,7 +135,9 @@ fn slider_command(
 #[derive(Default)]
 struct VolumeIntent {
     in_flight: Option<f32>,
+    superseded: bool,
     next: Option<f32>,
+    waiting: Option<futures::future::AbortHandle>,
 }
 
 impl VolumeIntent {
@@ -147,7 +149,7 @@ impl VolumeIntent {
                 Some(value)
             }
             Some(sent) => {
-                self.next = (value != sent).then_some(value);
+                self.next = (self.superseded || value != sent).then_some(value);
                 None
             }
         }
@@ -155,17 +157,23 @@ impl VolumeIntent {
 
     /// Completion of the in-flight command releases the latest waiting target.
     fn finish(&mut self) -> Option<f32> {
+        self.waiting = None;
         self.in_flight = self.next.take();
+        self.superseded = false;
         self.in_flight
     }
 
     /// A relative key intent must not be overwritten by an older unsent pointer value.
     fn discard_next(&mut self) {
+        if let Some(waiting) = self.waiting.take() {
+            waiting.abort();
+        }
         self.next = None;
+        self.superseded = self.in_flight.is_some();
     }
 
     fn target(&self) -> Option<f32> {
-        self.next.or(self.in_flight)
+        self.next.or(self.in_flight.filter(|_| !self.superseded))
     }
 }
 
@@ -278,7 +286,10 @@ impl Playback {
     }
 
     pub(super) fn set_volume(&mut self, value: f32, cx: &mut Context<Self>) {
-        if self.displayed_volume() == value {
+        if self.volume.target().map_or_else(
+            || !self.volume.superseded && self.state.playback.volume == value,
+            |target| target == value,
+        ) {
             return;
         }
         if let Some(value) = self.volume.request(value) {
@@ -292,11 +303,29 @@ impl Playback {
     }
 
     fn dispatch_volume(&mut self, value: f32, cx: &mut Context<Self>) {
-        let handle = self.context.handle().clone();
+        use futures::future::{AbortHandle, Abortable, Either};
+
+        let handle = self.context.handle();
+        let delivery = match handle.enqueue_command(Command::Volume { value }) {
+            Ok(receipt) => Either::Left(async move { Some(receipt.await) }),
+            Err(_) => {
+                let handle = handle.clone();
+                let (abort, registration) = AbortHandle::new_pair();
+                self.volume.waiting = Some(abort);
+                Either::Right(async move {
+                    Abortable::new(
+                        handle.request_command(Command::Volume { value }),
+                        registration,
+                    )
+                    .await
+                    .ok()
+                })
+            }
+        };
         cx.spawn(async move |this, cx| {
-            let delivery = handle.request_command(Command::Volume { value }).await;
+            let delivery = delivery.await;
             let _ = this.update(cx, |this, cx| {
-                if let Err(error) = delivery.observed_result() {
+                if let Some(Err(error)) = delivery.map(|delivery| delivery.observed_result()) {
                     cx.emit(PlaybackEvent::Error(error));
                 }
                 if let Some(next) = this.volume.finish() {
@@ -317,9 +346,6 @@ impl Playback {
         cx: &mut Context<Self>,
     ) {
         self.reconcile(self.context.snapshot(), cx);
-        if matches!(slider, Dragging::Volume(_)) {
-            self.volume.discard_next();
-        }
         if let Some(command) = slider_command(
             slider,
             key,
@@ -332,8 +358,14 @@ impl Playback {
     }
 
     pub(super) fn send(&mut self, command: Command, cx: &mut Context<Self>) {
-        if let Err(error) = self.context.handle().send(command) {
-            cx.emit(PlaybackEvent::Error(format!("{error:#}")));
+        let volume = matches!(
+            &command,
+            Command::AdjustVolume { .. } | Command::Volume { .. }
+        );
+        match self.context.handle().send(command) {
+            Ok(()) if volume => self.volume.discard_next(),
+            Ok(()) => {}
+            Err(error) => cx.emit(PlaybackEvent::Error(format!("{error:#}"))),
         }
         cx.notify();
     }
@@ -1061,7 +1093,9 @@ mod tests {
         assert_eq!(intent.request(0.1), Some(0.1));
         assert_eq!(intent.request(0.9), None);
         intent.discard_next();
-        assert_eq!(intent.target(), Some(0.1));
+        assert_eq!(intent.target(), None);
+        assert_eq!(intent.request(0.1), None);
+        assert_eq!(intent.finish(), Some(0.1));
         assert_eq!(intent.finish(), None);
     }
 

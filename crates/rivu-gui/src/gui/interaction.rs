@@ -445,7 +445,11 @@ impl WindowInteraction {
         if !fraction.is_finite() {
             return false;
         }
-        seek.preview = Some(duration * fraction.clamp(0., 1.));
+        let preview = Some(duration * fraction.clamp(0., 1.));
+        if seek.preview == preview {
+            return false;
+        }
+        seek.preview = preview;
         true
     }
 
@@ -477,10 +481,14 @@ impl WindowInteraction {
             }
             Some(SeekOrigin::Slider { .. }) => return false,
         }
-        self.seek
+        let session = self
+            .seek
             .as_mut()
-            .expect("waveform capture has a seek session")
-            .preview = Some(seconds);
+            .expect("waveform capture has a seek session");
+        if session.preview == Some(seconds) {
+            return false;
+        }
+        session.preview = Some(seconds);
         true
     }
 
@@ -591,6 +599,9 @@ mod tests {
         let mut owner = WindowInteraction::default();
         owner.begin_slider(Dragging::Seek(3), Some(10), Some(100.));
         assert!(owner.update_slider_seek(0.25));
+        assert!(owner.update_slider_seek(-0.25));
+        assert!(!owner.update_slider_seek(-0.5));
+        assert!(!owner.update_slider_seek(0.));
         assert!(owner.update_slider_seek(0.75));
         assert_eq!(
             owner.finish_drag(),

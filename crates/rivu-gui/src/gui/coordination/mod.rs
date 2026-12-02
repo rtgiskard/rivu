@@ -465,7 +465,16 @@ impl WindowView {
                         queue_id,
                     } => {
                         // A later pointer release must not overwrite the keyboard command.
-                        this.cancel_interaction(window, cx);
+                        if matches!(slider, Dragging::Volume(_))
+                            && matches!(
+                                this.workspace.interaction.dragging(),
+                                Some(Dragging::Volume(_))
+                            )
+                        {
+                            this.cancel_volume_drag(cx);
+                        } else {
+                            this.cancel_interaction(window, cx);
+                        }
                         this.playback.update(cx, |playback, cx| {
                             playback.slider_key(*slider, *key, *queue_id, cx);
                         });

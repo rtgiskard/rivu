@@ -274,22 +274,26 @@ impl ScrollbarState {
         }
     }
 
-    fn set_offset(&self, y: Pixels) {
+    fn set_offset(&self, y: Pixels) -> bool {
         let handle = self.scroll.handle();
         let mut offset = handle.offset();
         let value = y.clamp(-self.geometry.max_offset, px(0.));
+        if self.scroll.along(offset) == value {
+            return false;
+        }
         if self.scroll.horizontal() {
             offset.x = value;
         } else {
             offset.y = value;
         }
         handle.set_offset(offset);
+        true
     }
 
-    fn begin(&mut self, y: Pixels) {
+    fn begin(&mut self, y: Pixels) -> bool {
         let offset = self.scroll.offset();
         let Some(thumb) = self.geometry.thumb(offset) else {
-            return;
+            return false;
         };
         let grab_offset = if y >= thumb.top() && y <= thumb.bottom() {
             y - thumb.top()
@@ -301,18 +305,22 @@ impl ScrollbarState {
         self.gesture = Some(Gesture {
             grab_offset: Some(grab_offset),
         });
+        true
     }
 
-    fn move_pointer(&mut self, y: Pixels, left_pressed: bool) -> bool {
+    fn move_pointer(&mut self, y: Pixels, left_pressed: bool) -> (bool, bool) {
         let Some(gesture) = self.gesture else {
-            return false;
+            return (false, false);
         };
-        if !left_pressed {
+        let changed = if !left_pressed {
             self.gesture = None;
-        } else if let Some(grab_offset) = gesture.grab_offset {
-            self.set_offset(self.geometry.offset_for_pointer(y, grab_offset));
-        }
-        true
+            true
+        } else {
+            gesture.grab_offset.is_some_and(|grab_offset| {
+                self.set_offset(self.geometry.offset_for_pointer(y, grab_offset))
+            })
+        };
+        (true, changed)
     }
 
     fn release(&mut self) -> bool {
@@ -387,6 +395,7 @@ impl Element for Scrollbar {
         cx: &mut App,
     ) -> FrameState {
         let geometry = Geometry::read(bounds, &self.scroll);
+        let view = window.current_view();
         let state = window.with_element_state::<Entity<ScrollbarState>, _>(
             id.expect("scrollbar has a stable element id"),
             |state, window| {
@@ -396,12 +405,19 @@ impl Element for Scrollbar {
                         geometry,
                         hovered: false,
                         gesture: None,
-                        _activation: cx.observe_window_activation(window, |state, window, _| {
-                            if !window.is_window_active() {
-                                state.gesture = None;
-                                state.hovered = false;
-                            }
-                        }),
+                        _activation: cx.observe_window_activation(
+                            window,
+                            move |state, window, cx| {
+                                if !window.is_window_active() {
+                                    let changed = state.gesture.is_some() || state.hovered;
+                                    state.gesture = None;
+                                    state.hovered = false;
+                                    if changed {
+                                        App::notify(cx, view);
+                                    }
+                                }
+                            },
+                        ),
                     })
                 });
                 state.update(cx, |retained, _| {
@@ -470,6 +486,9 @@ impl Element for Scrollbar {
             }
         }
 
+        // The scrollbar and viewport share a rendering view. Invalidate that view so
+        // changed offsets also lay out the rows, without refreshing unrelated panels.
+        let view = window.current_view();
         let state = frame.state.clone();
         let hitbox = frame.hitbox.clone();
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
@@ -478,11 +497,12 @@ impl Element for Scrollbar {
                     .as_ref()
                     .is_some_and(|hitbox| hitbox.is_hovered(window))
             {
-                if event.button == MouseButton::Left {
-                    state.update(cx, |state, _| {
+                if event.button == MouseButton::Left
+                    && state.update(cx, |state, _| {
                         state.begin(state.scroll.along(event.position))
-                    });
-                    window.refresh();
+                    })
+                {
+                    App::notify(cx, view);
                 }
                 window.prevent_default();
                 cx.stop_propagation();
@@ -495,19 +515,18 @@ impl Element for Scrollbar {
             if phase != DispatchPhase::Capture {
                 return;
             }
-            let (hover_changed, owned) = state.update(cx, |state, _| {
+            let (changed, owned) = state.update(cx, |state, _| {
                 let hovered = hitbox
                     .as_ref()
                     .is_some_and(|hitbox| hitbox.is_hovered(window));
                 let hover_changed = hovered != state.hovered;
                 state.hovered = hovered;
-                (
-                    hover_changed,
-                    state.move_pointer(state.scroll.along(event.position), event.dragging()),
-                )
+                let (owned, changed) =
+                    state.move_pointer(state.scroll.along(event.position), event.dragging());
+                (hover_changed || changed, owned)
             });
-            if hover_changed || owned {
-                window.refresh();
+            if changed {
+                App::notify(cx, view);
             }
             if owned {
                 cx.stop_propagation();
@@ -520,19 +539,21 @@ impl Element for Scrollbar {
             if phase == DispatchPhase::Capture {
                 let owned = event.button == MouseButton::Left
                     && state.update(cx, |state, _| state.release());
+                if owned {
+                    App::notify(cx, view);
+                }
                 if owned
                     || hitbox
                         .as_ref()
                         .is_some_and(|hitbox| hitbox.is_hovered(window))
                 {
-                    window.refresh();
                     cx.stop_propagation();
                 }
             }
         });
 
         let state = frame.state.clone();
-        window.on_mouse_event(move |_: &MouseExitEvent, phase, window, cx| {
+        window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
             if phase == DispatchPhase::Capture {
                 let changed = state.update(cx, |state, _| {
                     let owned = state.gesture.take().is_some();
@@ -541,7 +562,7 @@ impl Element for Scrollbar {
                     changed
                 });
                 if changed {
-                    window.refresh();
+                    App::notify(cx, view);
                 }
             }
         });
@@ -562,8 +583,9 @@ impl Element for Scrollbar {
                     delta.y
                 };
                 let offset = state.scroll.offset();
-                state.set_offset(offset + delta);
-                window.refresh();
+                if state.set_offset(offset + delta) {
+                    App::notify(cx, view);
+                }
                 cx.stop_propagation();
             }
         });
@@ -623,15 +645,16 @@ mod tests {
         let mut state = state(geometry(100., 1_000.));
         state.begin(px(60.));
         assert_eq!(state.scroll.handle().offset().y, px(-450.));
-        assert!(state.move_pointer(px(500.), true));
+        assert_eq!(state.move_pointer(px(500.), true), (true, true));
         assert_eq!(state.scroll.handle().offset().y, px(-900.));
-        assert!(state.move_pointer(px(-100.), true));
+        assert_eq!(state.move_pointer(px(-100.), true), (true, true));
         assert_eq!(state.scroll.handle().offset().y, px(0.));
         assert!(state.release());
-        assert!(!state.move_pointer(px(60.), true));
+        assert_eq!(state.move_pointer(px(60.), true), (false, false));
         state.begin(px(15.));
         assert_eq!(state.gesture.unwrap().grab_offset, Some(px(5.)));
-        assert!(state.move_pointer(px(53.), true));
+        assert_eq!(state.move_pointer(px(53.), true), (true, true));
+        assert_eq!(state.move_pointer(px(53.), true), (true, false));
         assert_eq!(state.scroll.handle().offset().y, px(-450.));
     }
 
@@ -641,7 +664,7 @@ mod tests {
         state.begin(px(15.));
         state.update_geometry(geometry(80., 1_000.));
         assert_eq!(state.gesture.unwrap().grab_offset, None);
-        assert!(state.move_pointer(px(60.), true));
+        assert_eq!(state.move_pointer(px(60.), true), (true, false));
         assert_eq!(state.scroll.handle().offset().y, px(0.));
         assert!(state.release());
 

@@ -574,8 +574,7 @@ impl WindowView {
                         this.state.queue.current_id,
                         *generation,
                     ) {
-                        this.sync_waveform(cx);
-                        cx.notify();
+                        this.sync_seek_cursor(cx);
                     }
                 }
                 visualization::WaveformEvent::Seek {
@@ -590,19 +589,14 @@ impl WindowView {
                         .interaction
                         .finish_waveform(*seconds, *generation)
                     {
-                        this.send(
-                            Command::SeekQueue {
-                                queue_id: seek.queue_id,
-                                seconds: seek.seconds,
-                            },
-                            cx,
-                        );
+                        this.playback
+                            .update(cx, |owner, cx| owner.commit_seek(seek, cx));
+                        this.sync_seek_cursor(cx);
                     }
                 }
                 visualization::WaveformEvent::Cancelled { generation } => {
                     if this.workspace.interaction.cancel_waveform(*generation) {
-                        this.sync_waveform(cx);
-                        cx.notify();
+                        this.sync_seek_cursor(cx);
                     }
                 }
             }),
@@ -1129,14 +1123,7 @@ impl WindowView {
         let metadata_track = self.metadata.read(cx).track_snapshot();
         let current = self.state.current_track();
         let track = current.or(metadata_track.as_deref());
-        let position = if current.is_some() {
-            self.workspace
-                .interaction
-                .seek_preview()
-                .unwrap_or(self.state.playback.position)
-        } else {
-            0.0
-        };
+        let position = self.waveform_cursor_position(current.is_some());
         let duration = rivu_presentation::time::display_duration(
             current.and(self.state.playback.duration),
             track.and_then(|track| track.duration),
@@ -1161,6 +1148,36 @@ impl WindowView {
             );
         });
     }
+
+    pub(super) fn sync_seek_cursor(&self, cx: &mut Context<Self>) {
+        self.sync_playback_interaction(cx);
+        let position = self.waveform_cursor_position(self.state.current_track().is_some());
+        self.presentation.update(cx, |presentation, cx| {
+            presentation.set_waveform_cursor(position, cx);
+        });
+    }
+
+    fn waveform_cursor_position(&self, has_current_track: bool) -> f64 {
+        if has_current_track {
+            self.workspace
+                .interaction
+                .seek_preview()
+                .unwrap_or(self.state.playback.position)
+        } else {
+            0.0
+        }
+    }
+
+    pub(super) fn cancel_volume_drag(&mut self, cx: &mut Context<Self>) {
+        if matches!(
+            self.workspace.interaction.dragging(),
+            Some(Dragging::Volume(_))
+        ) {
+            self.workspace.interaction.finish_drag();
+            self.sync_playback_interaction(cx);
+        }
+    }
+
     pub(super) fn full_waveform_target<'a>(
         &'a self,
         cx: &'a App,
@@ -1325,8 +1342,7 @@ impl WindowView {
                     .interaction
                     .update_slider_seek(f64::from(fraction))
                 {
-                    self.sync_waveform(cx);
-                    cx.notify();
+                    self.sync_seek_cursor(cx);
                 }
             }
             Dragging::Volume(_) => {
@@ -1339,6 +1355,9 @@ impl WindowView {
         }
     }
     pub(super) fn finish_drag(&mut self, cx: &mut Context<Self>) {
+        if self.workspace.interaction.dragging().is_none() {
+            return;
+        }
         match self.workspace.interaction.finish_drag() {
             DragCommit::None => {}
             DragCommit::Seek(seek) => self
@@ -1349,7 +1368,7 @@ impl WindowView {
                 cx.notify();
             }
         }
-        self.sync_playback_interaction(cx);
+        self.sync_seek_cursor(cx);
     }
 }
 

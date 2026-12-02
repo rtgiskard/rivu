@@ -53,7 +53,6 @@ impl TuiSnapshot {
             && a.volume == b.volume
             && a.shuffle == b.shuffle
             && a.repeat == b.repeat
-            && a.seek_revision == b.seek_revision
             && a.stopped_source_generation == b.stopped_source_generation
             && a.audio_output == b.audio_output
             && a.speed == b.speed
@@ -121,6 +120,7 @@ mod tests {
         let error = TuiSnapshot::from_client(client.clone());
         assert!(!error.same_presentation(&scan));
         client.playback.position = 3.0;
+        client.playback.seek_revision += 1;
         let playback = TuiSnapshot::from_client(client.clone());
         assert!(playback.same_presentation(&error));
         Arc::make_mut(&mut client.configuration.config).query_batch_size += 1;

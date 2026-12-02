@@ -2,6 +2,7 @@ use crate::gui::layout::Node;
 use crate::gui::*;
 use gpui::{prelude::*, *};
 use rivu_presentation::keyboard::{self, Action, Context as KeyContext, Modifiers as KeyModifiers};
+use rivu_protocol::model::Command;
 use rivu_ui::{Dialog, IconButton, IconButtonDensity, IconButtonStyle, caption, column, row};
 
 fn visible_panel(node: &Node, id: u64) -> Option<&layout::Panel> {
@@ -283,6 +284,9 @@ impl WindowView {
                     &self.state.playback,
                     self.state.queue.current_id,
                 ) {
+                    if matches!(&command, Command::AdjustVolume { .. }) {
+                        self.cancel_volume_drag(cx);
+                    }
                     self.playback
                         .update(cx, |playback, cx| playback.send(command, cx));
                 }
