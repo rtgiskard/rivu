@@ -76,15 +76,14 @@ pub(super) fn run_cached_export(
         plan: None,
     });
     let mut progress = ProgressReporter::new(tx, status.id);
-    let destination = status
+    let request = status
         .settings
-        .graph_export_path
+        .audio_export
         .as_ref()
         .context("Missing export destination")?;
     let pending_export = Some(prepare_encoded_export(
         &pcm,
-        destination,
-        status.settings.audio_export.as_ref(),
+        request,
         cancel,
         |done, total| {
             progress.report(ProcessingPhase::Processing, done, Some(total));
@@ -333,7 +332,7 @@ pub(super) fn run(
         validate_output(pcm, native.sample_rate, &native.layout, frames, cancel)?;
     }
     if pending_export.is_none()
-        && let Some(destination) = &status.settings.graph_export_path
+        && let Some(request) = &status.settings.audio_export
     {
         let target = status
             .settings
@@ -344,8 +343,7 @@ pub(super) fn run(
                 .get(&target)
                 .context("Missing export output")?
                 .pcm,
-            destination,
-            status.settings.audio_export.as_ref(),
+            request,
             cancel,
             |done, total| {
                 progress.report(ProcessingPhase::Processing, done, Some(total));

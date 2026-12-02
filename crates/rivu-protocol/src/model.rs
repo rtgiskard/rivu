@@ -461,6 +461,8 @@ pub struct QueueState {
     /// Occurrence membership and order only; positional commands are pinned to it.
     /// Every change also advances `revision`.
     pub structure_revision: u64,
+    /// Search input changes on tracks already in the queue.
+    pub filter_revision: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

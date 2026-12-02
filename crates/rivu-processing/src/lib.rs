@@ -112,7 +112,6 @@ impl SourceStamp {
 pub struct GraphRequest {
     pub target: GraphPort,
     pub mode: GraphExecutionMode,
-    pub export_path: Option<PathBuf>,
     pub source_run: Option<u64>,
     pub cached_output: Option<CachedGraphOutput>,
     pub audio_export: Option<AudioExportRequest>,
@@ -193,7 +192,7 @@ impl ProcessingResult {
     fn retains_audio(&self) -> bool {
         // Export scratch belongs to publication, not to the audition cache.
         // Live runs still retain their frozen graph even without cached PCM.
-        self.status.settings.graph_export_path.is_none()
+        self.status.settings.audio_export.is_none()
     }
 }
 
@@ -923,19 +922,16 @@ impl Service {
         profile: Option<NoiseSelection>,
         request: Option<GraphRequest>,
     ) -> Result<u64> {
-        let (target, mode, export_path, cached_output, source_run, audio_export) =
-            if let Some(request) = request {
-                (
-                    Some(request.target),
-                    request.mode,
-                    request.export_path,
-                    request.cached_output,
-                    request.source_run,
-                    request.audio_export,
-                )
-            } else {
-                (None, GraphExecutionMode::Offline, None, None, None, None)
-            };
+        let (target, mode, cached_output, source_run, mut audio_export) = match request {
+            Some(request) => (
+                Some(request.target),
+                request.mode,
+                request.cached_output,
+                request.source_run,
+                request.audio_export,
+            ),
+            None => (None, GraphExecutionMode::Offline, None, None, None),
+        };
         ensure!(
             self.active.is_none(),
             "An audio processing task is already active"
@@ -944,7 +940,9 @@ impl Service {
             !self.sender.is_closed(),
             "Processing service is shutting down"
         );
-        let export_path = export_path.as_deref().map(export_destination).transpose()?;
+        if let Some(export) = &mut audio_export {
+            export.path = export_destination(&export.path)?;
+        }
         config.validate_settings()?;
         let graph = config.processing_graph.validated()?;
         let graph_order = target
@@ -998,7 +996,6 @@ impl Service {
                 graph_requested_mode: target.map(|_| mode),
                 graph_mode: None,
                 graph_boundary: None,
-                graph_export_path: export_path,
                 audio_export,
             },
             graph_revision: target.map(|_| config.processing_graph.revision),
@@ -1105,7 +1102,7 @@ impl Service {
                         }
                     }
                 })?;
-        if status.settings.graph_export_path.is_none() {
+        if status.settings.audio_export.is_none() {
             self.release_unpinned_audio();
         }
         self.reclaimer

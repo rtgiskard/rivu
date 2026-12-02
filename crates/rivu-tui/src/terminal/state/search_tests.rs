@@ -196,6 +196,7 @@ fn filtered_queue_actions_use_occurrences_and_refresh_uses_filtered_offsets() {
     ));
     let mut next = state.clone();
     next.queue.revision += 1;
+    next.queue.structure_revision += 1;
     next.queue.total = 19;
     tui.apply_snapshot(next.clone());
     assert_eq!(tui.ui.queue.total, 2);
@@ -950,6 +951,7 @@ fn missing_search_identity_falls_back_once_without_ghost_targets() {
             // Publish again before the fallback page: the disappeared target
             // must not be resurrected from remembered identity fields.
             state.queue.revision += 1;
+            state.queue.filter_revision += 1;
             state.library.revision += 1;
             *Arc::make_mut(&mut state.library.playlist_entry_revisions)
                 .get_mut(&1)

@@ -220,6 +220,7 @@ impl Core {
         }
         self.state.queue = QueueState {
             revision: self.state.queue.revision,
+            filter_revision: self.state.queue.filter_revision,
             ..projection
         };
         self.transport.projection_stale = false;

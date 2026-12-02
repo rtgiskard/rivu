@@ -224,6 +224,7 @@ impl Core {
             library: impact.library,
             counts: impact.counts,
             queue_row_values: impact.queue,
+            queue_filter: impact.queue,
             albums: impact.albums,
             duplicate_members: impact.member_facts,
             history: impact.history,

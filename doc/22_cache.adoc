@@ -89,8 +89,8 @@ page boundaries. Counts survive snapshots only while
 their data-domain revisions remain valid; publication must validate ownership
 before advancing it. Reader playlist counts follow each playlist's content,
 lifetime and scoped metadata, falling back to Library revisions when scoped
-facts are unavailable. Queue counts follow Queue content, including searchable
-metadata. Unrelated Library changes preserve scoped playlist and Queue counts.
+facts are unavailable. Reader Queue counts follow occurrence structure and queued
+search inputs. Favorites, play counts and unrelated Library changes preserve those counts.
 Unrelated changes and bitrate-only updates preserve library totals; affected
 metadata searches invalidate them.
 
@@ -268,8 +268,9 @@ A content revision immediately retires authoritative payloads, counts, failures,
 and positional pins while retaining nonempty scroll geometry until a current
 result supplies its total. Previously empty results gain a loading position so
 additions remain discoverable. Retained geometry cannot authorize counts, ranges,
-or navigation; tree ranges also need current ancestor counts. Unfiltered Queue
-state can supply a current total immediately; filtered Queue needs its own result.
+or navigation; tree ranges also need current ancestor counts. Queue state supplies
+the unfiltered total. Filtered totals come from queue reads and stay authoritative
+through display-only updates such as play count or favorite changes.
 
 Same-query asynchronous refreshes retain existing display-only payloads for at
 most *200 ms*. The deadline starts when that payload first loses authority;

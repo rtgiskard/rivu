@@ -888,18 +888,25 @@ impl Playback {
                     } else {
                         // Process each packet once. Pending output is already
                         // processed even if settings change before its submission.
-                        if self.graph.is_some() {
+                        if let Some(graph) = &mut self.graph {
                             remaining_packets = remaining_packets.saturating_sub(
                                 (frames.len() / channels)
                                     .div_ceil(super::graph::GRAPH_BLOCK_FRAMES)
                                     .saturating_sub(1),
                             );
+                            self.graph_input_frames += (frames.len() / channels) as u64;
+                            self.pending.reserve(frames.len());
+                            for block in frames.chunks(super::graph::GRAPH_BLOCK_FRAMES * channels)
+                            {
+                                self.pending.extend_from_slice(graph.process_block(block)?);
+                            }
+                        } else {
+                            self.pending.extend_from_slice(frames);
                         }
-                        self.pending.extend_from_slice(frames);
                         self.pending_start = start_seconds;
                         self.pending_position = position;
                         self.pending_discontinuity = self.graph.is_none() && discontinuity;
-                        self.process_graph_pending(channels)?;
+                        self.publish_graph_pending(channels)?;
                         input_left -= self.submit_pending(input_left, &mut output_left, channels);
                     }
                     after_packet();
@@ -1018,19 +1025,6 @@ impl Playback {
         }
         self.offset_frames += count;
         count
-    }
-
-    fn process_graph_pending(&mut self, channels: usize) -> Result<()> {
-        if let Some(graph) = &mut self.graph {
-            self.graph_input_frames += (self.pending.len() / channels) as u64;
-            for block in self
-                .pending
-                .chunks_mut(super::graph::GRAPH_BLOCK_FRAMES * channels)
-            {
-                graph.process_interleaved(block)?;
-            }
-        }
-        self.publish_graph_pending(channels)
     }
 
     fn publish_graph_pending(&mut self, channels: usize) -> Result<()> {

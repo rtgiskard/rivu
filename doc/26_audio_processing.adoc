@@ -206,7 +206,7 @@ The worker encodes and finalizes a temporary sibling of the destination resolved
 at admission. Only Core publishes the file: it rechecks cancellation,
 registered source identity and stamp, and the resolved destination, then commits
 without clobbering an existing file. Failure discards the temporary output.
-The admitted destination appears in `settings.graph_export_path`; only a
+The admitted destination appears in `settings.audio_export.path`; only a
 successful commit sets `graph_exported_path`. Parent resolution prevents
 retargeting a directory alias after admission; it does not guarantee safety
 against arbitrary concurrent directory replacement. Publication does not request

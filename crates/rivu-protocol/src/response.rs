@@ -162,8 +162,10 @@ pub struct QueryRevisions {
     pub album: u64,
     pub playlist: u64,
     pub queue: u64,
-    /// Queue membership/order token, selected by unfiltered occurrence lookups.
+    /// Queue occurrence membership/order token.
     pub queue_structure: u64,
+    /// Search input changes on tracks already in the queue.
+    pub queue_filter: u64,
     pub playlist_entries: Option<PlaylistEntryRevision>,
     pub track: Option<TrackRevision>,
     pub playlist_metadata: Option<PlaylistEntryRevision>,
@@ -202,6 +204,7 @@ impl QueryRevisions {
             playlist,
             queue: queue.revision,
             queue_structure: queue.structure_revision,
+            queue_filter: queue.filter_revision,
             duplicate_groups,
             duplicate_members,
             ..Self::default()

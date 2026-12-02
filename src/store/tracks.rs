@@ -11,6 +11,21 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+macro_rules! search_filename {
+    ($table:literal) => {
+        concat!(
+            "substr(",
+            $table,
+            ".path,length(rtrim(",
+            $table,
+            ".path,replace(",
+            $table,
+            ".path,'/','')))+1)"
+        )
+    };
+}
+pub(super) use search_filename;
+
 /// Case-insensitive literal match of the query bound at `$parameter` against
 /// track title, artist, album and a path term. Library passes the full source
 /// path so folder names find their tracks; occurrence and album lists default
@@ -20,15 +35,7 @@ macro_rules! search_filter {
         search_filter!(
             $table,
             $parameter,
-            concat!(
-                "substr(",
-                $table,
-                ".path,length(rtrim(",
-                $table,
-                ".path,replace(",
-                $table,
-                ".path,'/','')))+1)"
-            )
+            $crate::store::tracks::search_filename!($table)
         )
     };
     ($table:literal, $parameter:literal, $path:expr) => {

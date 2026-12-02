@@ -623,6 +623,7 @@ fn changed_scan_metadata_invalidates_queue_without_losing_entry_identity() {
             library: true,
             counts: true,
             queue_row_values: true,
+            queue_filter: true,
             albums: true,
             ..CatalogChanges::default()
         }
@@ -768,6 +769,7 @@ fn rescans_replace_edited_tags_and_invalidate_display_without_changing_queue_ide
             library: true,
             counts: true,
             queue_row_values: true,
+            queue_filter: true,
             albums: true,
             ..CatalogChanges::default()
         }
@@ -912,7 +914,8 @@ fn optional_scan_metadata_clears_and_restores_queue_values() {
         .media
         .bitrate_bps = None;
     std::sync::Arc::make_mut(&mut scan.records[0]).fingerprint = None;
-    assert!(store.apply_scan(&scan).unwrap().queue_row_values);
+    let impacts = store.apply_scan(&scan).unwrap();
+    assert!(impacts.queue_row_values && !impacts.queue_filter);
     let cleared = store.queue_projection().unwrap();
     assert_eq!(cleared, state);
     let row = store.queue_page(None, 0, 10).unwrap().rows.remove(0);
@@ -923,7 +926,8 @@ fn optional_scan_metadata_clears_and_restores_queue_values() {
     assert_eq!(store.queue_projection().unwrap(), cleared);
     assert_eq!(store.queue_page(None, 0, 10).unwrap().rows[0], row);
     scan.records[0] = original;
-    assert!(store.apply_scan(&scan).unwrap().queue_row_values);
+    let impacts = store.apply_scan(&scan).unwrap();
+    assert!(impacts.queue_row_values && !impacts.queue_filter);
     assert_eq!(store.queue_projection().unwrap(), cleared);
     let row = store.queue_page(None, 0, 10).unwrap().rows.remove(0);
     assert_eq!(row.track.duration, Some(60.0));
@@ -1039,6 +1043,7 @@ fn cue_source_rename_invalidates_queue_rows_without_changing_occurrences_or_curr
             library: true,
             counts: true,
             queue_row_values: true,
+            queue_filter: true,
             albums: true,
             structure: true,
             ..CatalogChanges::default()
@@ -1073,7 +1078,8 @@ fn unqueued_metadata_changes_do_not_invalidate_queue() {
     let page = store.queue_page(None, 0, 10).unwrap();
     let state = store.queue_projection().unwrap();
     std::sync::Arc::make_mut(&mut scan.records[1]).media.title = "Unqueued title".into();
-    store.apply_scan(&scan).unwrap();
+    let impacts = store.apply_scan(&scan).unwrap();
+    assert!(!impacts.queue_filter);
     let id = store.require_file_id(&scan.records[1].path);
     assert_eq!(store.track(id).unwrap().unwrap().title, "Unqueued title");
     assert_eq!(store.queue_projection().unwrap(), state);

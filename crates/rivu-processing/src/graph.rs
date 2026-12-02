@@ -362,12 +362,13 @@ impl Engine {
         } else {
             index
         };
+        let owns_output = output_node == index && (source.is_some() || processor.is_some());
         self.nodes.push(Node {
             id: port.node,
             inputs,
             source,
             processor,
-            output: if output_node == index {
+            output: if owns_output {
                 vec![0.0; BLOCK * self.channels]
             } else {
                 Vec::new()
@@ -394,7 +395,7 @@ impl Engine {
         for index in 0..self.nodes.len() {
             let (previous, rest) = self.nodes.split_at_mut(index);
             let node = &mut rest[0];
-            if node.output_node != index {
+            if node.output_node != index || (node.source.is_none() && node.processor.is_none()) {
                 continue;
             }
             let end = if streaming {
@@ -419,23 +420,23 @@ impl Engine {
                     let read = pcm.read_frames(position, output);
                     output[read * self.channels..].fill(0.0);
                 }
-                (None, None) => {
-                    if let Some(input) = decoder {
-                        output.copy_from_slice(&input[..output.len()]);
-                    } else {
-                        output.fill(0.0);
-                    }
-                }
+                (None, None) => unreachable!("decoder source uses a borrowed block"),
                 (None, Some(processor)) => {
+                    let samples = |index: usize| {
+                        let node = &previous[previous[index].output_node];
+                        if node.source.is_none() && node.processor.is_none() {
+                            decoder.expect("decoder source block")
+                        } else {
+                            node.output.as_slice()
+                        }
+                    };
                     if !node.needs_sum {
-                        let input = &previous[previous[node.inputs[0].node].output_node].output;
-                        output.copy_from_slice(&input[..output.len()]);
+                        output.copy_from_slice(&samples(node.inputs[0].node)[..output.len()]);
                     } else {
                         let sum = &mut self.sum[..output.len()];
                         sum.fill(0.0);
                         for edge in &mut node.inputs {
-                            let input =
-                                &previous[previous[edge.node].output_node].output[..output.len()];
+                            let input = &samples(edge.node)[..output.len()];
                             edge.delay.add(input, sum, edge.gain);
                         }
                         if !write_finite_pcm(sum, output) {
@@ -503,6 +504,7 @@ impl Engine {
             "Source format changed during graph decoding"
         );
         let mut position = 0_u64;
+        let output_node = self.nodes[target].output_node;
         loop {
             if prefix_end.is_some_and(|end| position >= end) {
                 // A requested prefix is not EOF. Keep the real input used by
@@ -525,29 +527,33 @@ impl Engine {
                 let count = block.len() / self.channels;
                 let count =
                     prefix_end.map_or(count, |end| (end - position).min(count as u64) as usize);
-                self.round(position, count, Some(block), None, cancel)?;
-                consume(
-                    position,
-                    &self.nodes[self.nodes[target].output_node].output[..count * self.channels],
-                    None,
-                )?;
+                let source = &block[..count * self.channels];
+                self.round(position, count, Some(source), None, cancel)?;
+                let node = &self.nodes[output_node];
+                let output = if node.processor.is_none() && node.source.is_none() {
+                    source
+                } else {
+                    &node.output[..source.len()]
+                };
+                consume(position, output, None)?;
                 position = position
                     .checked_add(count as u64)
                     .context("Decoded source length overflow")?;
             }
         }
         let frames = position;
-        self.round(position, 0, None, Some(frames), cancel)?;
+        self.round(position, 0, Some(&[]), Some(frames), cancel)?;
         let total = frames
             .checked_add(self.nodes[target].frames)
             .context("Graph tail length overflow")?;
         let total = prefix_end.map_or(total, |end| end.min(total));
+        let silence = vec![0.0; ((total - position).min(BLOCK as u64) as usize) * self.channels];
         while position < total {
             let count = (total - position).min(BLOCK as u64) as usize;
-            self.round(position, count, None, Some(frames), cancel)?;
+            self.round(position, count, Some(&silence), Some(frames), cancel)?;
             consume(
                 position,
-                &self.nodes[self.nodes[target].output_node].output[..count * self.channels],
+                &self.nodes[output_node].output[..count * self.channels],
                 Some(frames),
             )?;
             position += count as u64;
@@ -1010,7 +1016,7 @@ pub(super) fn execute(
         drop(boundaries);
         drop(profiles);
         drop(input);
-        if let Some(destination) = offline_export_path(&status.settings)
+        if let Some(request) = offline_export(&status.settings)
             && engine.alias(index).is_none()
         {
             let mut timeline = ExportTimeline::new(engine.channels, engine.nodes[index].latency);
@@ -1020,8 +1026,7 @@ pub(super) fn execute(
             let pending = super::export::prepare_streaming_encoded_export(
                 rate,
                 &layout,
-                destination,
-                status.settings.audio_export.as_ref(),
+                request,
                 cancel,
                 |writer| {
                     stage = FinalStage::Graph;
@@ -1122,10 +1127,10 @@ pub(super) struct GraphRender {
     pub(super) pending_export: Option<(tempfile::NamedTempFile, PathBuf)>,
 }
 
-fn offline_export_path(settings: &ProcessingSettings) -> Option<&Path> {
+fn offline_export(settings: &ProcessingSettings) -> Option<&AudioExportRequest> {
     settings
-        .graph_export_path
-        .as_deref()
+        .audio_export
+        .as_ref()
         .filter(|_| settings.graph_mode == Some(GraphExecutionMode::Offline))
 }
 
@@ -1350,15 +1355,14 @@ pub(super) fn execute_native(
             Some(renderer) => renderer,
             None => reopen()?,
         };
-        let destination = offline_export_path(&status.settings);
-        let (frames, output, pending_export) = if let Some(destination) = destination {
+        let request = offline_export(&status.settings);
+        let (frames, output, pending_export) = if let Some(request) = request {
             let mut frames = None;
             let mut timeline = ExportTimeline::new(engine.channels, latency);
             let pending = super::export::prepare_streaming_encoded_export(
                 rate,
                 &layout,
-                destination,
-                status.settings.audio_export.as_ref(),
+                request,
                 cancel,
                 |writer| {
                     let decoded = engine.decode(
@@ -1725,7 +1729,6 @@ mod tests {
                 GraphRequest {
                     target,
                     mode: GraphExecutionMode::Offline,
-                    export_path: None,
                     source_run: None,
                     cached_output: None,
                     audio_export: None,
@@ -2308,30 +2311,6 @@ mod tests {
         assert_eq!(output.len(), BLOCK * 2 + 7);
         assert!(output[..BLOCK + 3].iter().all(|&sample| sample == 3.0));
         assert!(output[BLOCK + 3..].iter().all(|&sample| sample == 1.0));
-    }
-
-    #[test]
-    fn decoder_without_input_clears_active_prefix() {
-        let mut engine = Engine::for_decoder(48000, Arc::from([audio::Channel::FrontCenter]));
-        let target = engine
-            .compile(
-                &chain(Vec::new()),
-                GraphPort { node: 2, port: 0 },
-                &BTreeMap::new(),
-                &BTreeMap::new(),
-                &AtomicBool::new(false),
-            )
-            .unwrap();
-        for node in &mut engine.nodes {
-            node.frames = 4;
-            node.input_frames = 4;
-            node.output.fill(f32::NAN);
-        }
-        engine
-            .round(0, 4, None, None, &AtomicBool::new(false))
-            .unwrap();
-        let physical = engine.nodes[target].output_node;
-        assert_eq!(&engine.nodes[physical].output[..4], &[0.0; 4]);
     }
 
     #[test]

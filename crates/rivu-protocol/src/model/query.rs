@@ -185,7 +185,7 @@ enum QueryStampKind {
     #[default]
     Rows,
     AlbumTracks,
-    /// Unfiltered queue rows: occurrence order follows the structure token.
+    /// Queue display rows whose coordinates have independent revisions.
     QueueRows,
 }
 
@@ -241,7 +241,7 @@ impl QueryStamp {
 
     pub fn continuation_scope(self, query: Option<&str>, playlist_id: Option<i64>) -> [u8; 32] {
         let mut hash = blake3::Hasher::new();
-        hash.update(b"rivu occurrence continuation v2");
+        hash.update(b"rivu occurrence continuation v3");
         hash.update(&[u8::from(playlist_id.is_some())]);
         hash.update(&playlist_id.unwrap_or_default().to_le_bytes());
         // Callers supply the same normalized search text used by SQL.
@@ -250,6 +250,7 @@ impl QueryStamp {
         hash.update(&self.revisions.bitrate.to_le_bytes());
         hash.update(&self.revisions.queue.to_le_bytes());
         hash.update(&self.revisions.queue_structure.to_le_bytes());
+        hash.update(&self.revisions.queue_filter.to_le_bytes());
         for scope in [
             self.revisions.playlist_entries,
             self.revisions.playlist_metadata,
@@ -310,6 +311,7 @@ pub enum QueryIdentity<'a> {
     ),
     LibraryRootCounts(&'a [PathBuf]),
     LibraryRootStats(&'a [PathBuf]),
+    QueueCount(&'a Option<String>),
     QueuePage(&'a Option<String>),
     QueueBatch(&'a Option<String>),
     QueueIdentityPage(&'a Option<String>),
@@ -392,21 +394,20 @@ impl Query {
                         .revisions;
             }
             Self::PlaylistEntry { .. } => stamp.playlist_entries = revisions.playlist_entries,
-            Self::QueuePage { query, .. } | Self::QueueBatch { query, .. } => {
-                stamp.queue = revisions.queue;
-                if query.is_none() {
-                    stamp.queue_structure = revisions.queue_structure;
-                }
-            }
-            // Unfiltered occurrence identities and positions change only with
-            // membership/order; filtered ranks also follow queued match values.
-            Self::QueueIdentityPage { query, .. }
+            Self::QueuePage { query, .. }
+            | Self::QueueBatch { query, .. }
+            | Self::QueueIdentityPage { query, .. }
             | Self::QueueIdentityBatch { query, .. }
             | Self::QueueEntryLocations { query, .. } => {
+                stamp.queue_structure = revisions.queue_structure;
                 if query.is_some() {
+                    stamp.queue_filter = revisions.queue_filter;
+                }
+                if matches!(
+                    self,
+                    Self::QueuePage { limit: 1.., .. } | Self::QueueBatch { .. }
+                ) {
                     stamp.queue = revisions.queue;
-                } else {
-                    stamp.queue_structure = revisions.queue_structure;
                 }
             }
             Self::DuplicateGroups { .. } => stamp.duplicate_groups = revisions.duplicate_groups,
@@ -427,7 +428,7 @@ impl Query {
                 | Self::LibraryRootPage { .. }
                 | Self::PlaylistEntries { .. }
                 | Self::PlaylistEntryBatch { .. }
-                | Self::QueuePage { .. }
+                | Self::QueuePage { limit: 1.., .. }
                 | Self::QueueBatch { .. }
                 | Self::DuplicateMembers { .. }
                 | Self::DuplicateReviewMembers { .. }
@@ -438,9 +439,7 @@ impl Query {
             revisions: stamp,
             kind: match self {
                 Self::AlbumTracks { .. } => QueryStampKind::AlbumTracks,
-                Self::QueuePage { query, .. } | Self::QueueBatch { query, .. }
-                    if query.is_none() =>
-                {
+                Self::QueuePage { limit: 1.., .. } | Self::QueueBatch { .. } => {
                     QueryStampKind::QueueRows
                 }
                 _ => QueryStampKind::Rows,
@@ -597,6 +596,9 @@ impl Query {
                 QueryIdentity::LibraryMatchCounts(roots, query, *favorite, *missing, *include_other)
             }
             Self::LibraryRootStats { roots } => QueryIdentity::LibraryRootStats(roots),
+            Self::QueuePage {
+                query, limit: 0, ..
+            } => QueryIdentity::QueueCount(query),
             Self::QueuePage { query, .. } => QueryIdentity::QueuePage(query),
             Self::QueueBatch { query, .. } => QueryIdentity::QueueBatch(query),
             Self::QueueIdentityPage { query, .. } => QueryIdentity::QueueIdentityPage(query),
@@ -948,11 +950,12 @@ mod tests {
             queue: 1,
             ..previous
         };
-        assert!(impact(&query, previous, queue).coordinates_changed);
+        assert!(impact(&query, previous, queue).payload_changed);
+        assert!(!impact(&query, previous, queue).coordinates_changed);
     }
 
     #[test]
-    fn queue_queries_follow_structure_unless_filtered_by_row_values() {
+    fn queue_queries_select_only_their_display_structure_and_filter_inputs() {
         let baseline = QueryRevisions::default();
         let unrelated = QueryRevisions {
             library: 1,
@@ -964,6 +967,10 @@ mod tests {
         let content = QueryRevisions {
             queue: 1,
             ..unrelated
+        };
+        let filter_inputs = QueryRevisions {
+            queue_filter: 1,
+            ..content
         };
         let structural = QueryRevisions {
             queue_structure: 1,
@@ -989,6 +996,11 @@ mod tests {
             assert_eq!(page.identity(), next_page.identity());
             assert_ne!(page.identity(), changed_filter.identity());
             for query in [
+                Query::QueuePage {
+                    query: filter.clone(),
+                    offset: 0,
+                    limit: 0,
+                },
                 page,
                 Query::QueueIdentityBatch {
                     query: filter.clone(),
@@ -1010,7 +1022,11 @@ mod tests {
                     query.stamp(baseline.with_bitrate_revision(1))
                 );
                 assert!(impact(&query, baseline, structural).coordinates_changed);
-                assert_eq!(impact(&query, baseline, content).rows_changed(), filtered);
+                assert!(!impact(&query, baseline, content).rows_changed());
+                assert_eq!(
+                    impact(&query, content, filter_inputs).coordinates_changed,
+                    filtered
+                );
             }
             for query in [
                 Query::QueuePage {
@@ -1027,8 +1043,12 @@ mod tests {
             ] {
                 assert_eq!(query.stamp(baseline), query.stamp(unrelated));
                 let change = impact(&query, baseline, content);
-                assert!(change.rows_changed());
-                assert_eq!(change.coordinates_changed, filtered, "{query:?}");
+                assert!(change.payload_changed);
+                assert!(!change.coordinates_changed, "{query:?}");
+                assert_eq!(
+                    impact(&query, content, filter_inputs).coordinates_changed,
+                    filtered
+                );
                 assert!(impact(&query, baseline, structural).coordinates_changed);
             }
         }

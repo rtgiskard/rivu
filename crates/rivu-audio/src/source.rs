@@ -1756,12 +1756,28 @@ impl Source {
             layout: self.shared_layout(),
             duration: exact_duration.or(self.info.duration),
         }))?;
+        let processed = snapshot.signal == rivu_format::config::VisualizationSignal::After;
+        let mut equalizer = processed
+            .then(|| {
+                rivu_dsp::equalizer::iir::Equalizer::new(&snapshot.equalizer, sample_rate, channels)
+            })
+            .transpose()?
+            .filter(|equalizer| !equalizer.is_bypassed());
+        let mut pending = Vec::new();
         let mut emitted_frames = 0_u64;
         let mut emit_pcm = |frame: u64,
                             samples: &[f32],
                             mappings: &mut std::collections::VecDeque<(u64, f64)>,
                             anchor: &mut (u64, f64)|
          -> Result<u64> {
+            let samples = if let Some(equalizer) = &mut equalizer {
+                pending.clear();
+                pending.extend_from_slice(samples);
+                equalizer.process(&mut pending)?;
+                &pending
+            } else {
+                samples
+            };
             let mut offset = 0;
             let count = samples.len() / channels;
             let mut end_frames = 0;
@@ -1803,12 +1819,6 @@ impl Source {
             }
             Ok(end_frames)
         };
-        let processed = snapshot.signal == rivu_format::config::VisualizationSignal::After;
-        let mut equalizer = processed
-            .then(|| {
-                rivu_dsp::equalizer::iir::Equalizer::new(&snapshot.equalizer, sample_rate, channels)
-            })
-            .transpose()?;
         let mut skip = graph.as_ref().map_or_else(
             || context.map_or(0, |context| context.0),
             super::GraphRunner::latency_frames,
@@ -1816,7 +1826,6 @@ impl Source {
         let mut remaining = context.and_then(|context| context.1);
         let mut input_frames = 0_u64;
         let mut published_frames = 0_u64;
-        let mut pending = Vec::new();
         // Round decoded timestamps to PCM frames before adding decoded lengths.
         let mut end_frames = 0_u64;
         let lead = context.map_or(0, |context| context.0) as u64;
@@ -1850,48 +1859,24 @@ impl Source {
                     break;
                 }
                 check_cancelled(Some(cancelled))?;
-                if graph.is_none()
-                    && equalizer
-                        .as_ref()
-                        .is_none_or(rivu_dsp::equalizer::iir::Equalizer::is_bypassed)
-                {
-                    let range = super::timeline::published_range(
-                        block.len() / channels,
-                        &mut skip,
-                        &mut remaining,
-                    );
-                    let block = &block[range.start * channels..range.end * channels];
-                    end_frames = end_frames.max(emit_pcm(
-                        published_frames,
-                        block,
-                        &mut mappings,
-                        &mut media_anchor,
-                    )?);
-                    published_frames += (block.len() / channels) as u64;
-                    continue;
-                }
-                pending.clear();
-                pending.extend_from_slice(block);
-                if processed && let Some(graph) = &mut graph {
-                    graph.process_interleaved(&mut pending)?;
-                }
+                let block = if processed && let Some(graph) = &mut graph {
+                    graph.process_block(block)?
+                } else {
+                    block
+                };
                 let range = super::timeline::published_range(
-                    pending.len() / channels,
+                    block.len() / channels,
                     &mut skip,
                     &mut remaining,
                 );
-                pending.copy_within(range.start * channels..range.end * channels, 0);
-                pending.truncate(range.len() * channels);
-                if let Some(equalizer) = &mut equalizer {
-                    equalizer.process(&mut pending)?;
-                }
+                let block = &block[range.start * channels..range.end * channels];
                 end_frames = end_frames.max(emit_pcm(
                     published_frames,
-                    &pending,
+                    block,
                     &mut mappings,
                     &mut media_anchor,
                 )?);
-                published_frames += (pending.len() / channels) as u64;
+                published_frames += range.len() as u64;
             }
         }
         if processed
@@ -1902,27 +1887,23 @@ impl Source {
                 Some(remaining.unwrap_or(input_frames.saturating_sub(published_frames)));
             while remaining != Some(0) && stop_frame.is_none_or(|end| end_frames < end) {
                 check_cancelled(Some(cancelled))?;
-                pending.resize(super::graph::GRAPH_BLOCK_FRAMES * channels, 0.0);
-                let produced = graph.finish_interleaved(&mut pending)?;
-                if produced == 0 {
+                let block = graph.finish_block()?;
+                if block.is_empty() {
                     bail!("Active graph ended before its captured source timeline");
                 }
-                pending.truncate(produced * channels);
-                let range = super::timeline::published_range(produced, &mut skip, &mut remaining);
-                let frames = range.len();
-                pending.copy_within(range.start * channels..range.end * channels, 0);
-                pending.truncate(frames * channels);
-                equalizer
-                    .as_mut()
-                    .expect("processed scan EQ")
-                    .process(&mut pending)?;
+                let range = super::timeline::published_range(
+                    block.len() / channels,
+                    &mut skip,
+                    &mut remaining,
+                );
+                let block = &block[range.start * channels..range.end * channels];
                 end_frames = end_frames.max(emit_pcm(
                     published_frames,
-                    &pending,
+                    block,
                     &mut mappings,
                     &mut media_anchor,
                 )?);
-                published_frames += frames as u64;
+                published_frames += range.len() as u64;
             }
         }
         check_cancelled(Some(cancelled))?;

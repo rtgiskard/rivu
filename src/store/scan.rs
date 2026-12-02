@@ -184,13 +184,23 @@ pub(super) fn staged_projection_columns(cue: bool) -> String {
         OR t.replaygain_track_gain IS NOT s.replaygain_track_gain
         {cue_values}"
     );
+    let search = concat!(
+        "t.title IS NOT s.title OR t.artist IS NOT s.artist OR t.album IS NOT s.album OR
+         CASE WHEN t.path IS NOT s.path THEN ",
+        super::tracks::search_filename!("t"),
+        " IS NOT ",
+        super::tracks::search_filename!("s"),
+        " ELSE 0 END",
+    );
     let old_album = super::albums::eligible_member("t");
     let new_album = rivu_format::database::eligible_title("s.album");
     let representative = super::albums::representative("t");
     // CASE skips correlated lookups when the staged fields cannot affect them.
+    // Queue impact is ordered: unchanged, display only, or display and search.
     format!(
-        "COALESCE(MAX(CASE WHEN ({visible} {cue_number}) THEN EXISTS(
-            SELECT 1 FROM playlist_entries WHERE playlist_id=0 AND track_id=t.id) ELSE 0 END),0),
+        "COALESCE(MAX(CASE WHEN ({visible} {cue_number}) AND EXISTS(
+            SELECT 1 FROM playlist_entries WHERE playlist_id=0 AND track_id=t.id)
+            THEN 1+({search}) ELSE 0 END),0),
         COALESCE(MAX(((t.id IS NULL OR {visible} {cue_number}
             OR t.track_number IS NOT s.track_number OR t.disc_number IS NOT s.disc_number)
             AND ({old_album} OR {new_album})) OR (CASE WHEN ({full}) THEN {representative} ELSE 0 END)),0),
@@ -236,12 +246,14 @@ pub(super) fn staged_catalog_changes(
         ),
         [],
         |row| {
+            let queue_impact: u8 = row.get(4)?;
             Ok(CatalogChanges {
                 library: row.get(0)?,
                 structure: row.get(1)?,
                 duplicate_groups: row.get(2)?,
                 duplicate_members: row.get(3)?,
-                queue_row_values: row.get(4)?,
+                queue_row_values: queue_impact != 0,
+                queue_filter: queue_impact == 2,
                 albums: row.get(5)?,
                 history: row.get(6)?,
                 counts: row.get(7)?,

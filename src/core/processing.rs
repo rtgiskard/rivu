@@ -395,7 +395,6 @@ impl Core {
         let request = rivu_processing::GraphRequest {
             target,
             mode,
-            export_path: None,
             source_run: None,
             cached_output: None,
             audio_export: None,
@@ -446,7 +445,6 @@ impl Core {
         let request = rivu_processing::GraphRequest {
             target: node,
             mode: GraphExecutionMode::Auto,
-            export_path: None,
             source_run: None,
             cached_output: None,
             audio_export: None,
@@ -603,7 +601,6 @@ impl Core {
         let graph_request = rivu_processing::GraphRequest {
             target,
             mode: GraphExecutionMode::Offline,
-            export_path: Some(request.path.clone()),
             source_run,
             cached_output,
             audio_export: Some(request),

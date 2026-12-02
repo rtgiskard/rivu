@@ -513,6 +513,7 @@ fn playlist_group_requests_and_locations_round_trip_stable_identities() {
             playlist: 7,
             queue: 8,
             queue_structure: 17,
+            queue_filter: 18,
             playlist_entries: Some(rivu_protocol::response::PlaylistEntryRevision {
                 playlist_id: 10,
                 revision: 9,
@@ -2213,8 +2214,9 @@ fn graph_configuration_round_trip_retains_authoritative_revision_nodes_and_edges
 #[test]
 fn graph_task_query_frame_retains_pcm_availability_and_context_without_paths() {
     use rivu_protocol::model::{
-        GraphExecutionMode, GraphNodeOutput, GraphPort, ProcessingGraph, ProcessingOperation,
-        ProcessingPhase, ProcessingSettings, ProcessingTaskStatus,
+        AudioExportRequest, AudioExportSource, GraphExecutionMode, GraphNodeOutput, GraphPort,
+        ProcessingGraph, ProcessingOperation, ProcessingPhase, ProcessingSettings,
+        ProcessingTaskStatus,
     };
     let target = GraphPort { node: 2, port: 0 };
     let task = ProcessingTaskStatus {
@@ -2247,8 +2249,12 @@ fn graph_task_query_frame_retains_pcm_availability_and_context_without_paths() {
             graph_requested_mode: Some(GraphExecutionMode::Auto),
             graph_mode: Some(GraphExecutionMode::Offline),
             graph_boundary: Some(GraphPort { node: 1, port: 0 }),
-            graph_export_path: Some("/rendered outputs/voice -6 dB.wav".into()),
-            audio_export: None,
+            audio_export: Some(AudioExportRequest {
+                source: AudioExportSource::Frozen { id: 90, target },
+                path: "/rendered outputs/voice -6 dB.wav".into(),
+                encoding: Default::default(),
+                monitor_eq: None,
+            }),
         },
         graph_revision: Some(0),
         graph_run_id: Some(90),
@@ -2433,6 +2439,10 @@ fn public_playback_and_scan_ownership_round_trip_to_client_snapshot() {
             track: Some(Arc::new(crate::test_support::track(5, "source.flac"))),
             source_generation: 43,
         }),
+        queue: Some(crate::model::QueueState {
+            filter_revision: 12,
+            ..Default::default()
+        }),
         system: Some(crate::model::SystemState {
             scan_owner: Some(MediaTaskOwner::Playlist),
             ..Default::default()
@@ -2451,6 +2461,7 @@ fn public_playback_and_scan_ownership_round_trip_to_client_snapshot() {
     assert_eq!(snapshot.current_track().unwrap().id, 5);
     assert_eq!(snapshot.processing_audition, Some(audition));
     assert_eq!(snapshot.processing_selection, Some(audition));
+    assert_eq!(snapshot.queue.filter_revision, 12);
     assert_eq!(snapshot.system.scan_owner, Some(MediaTaskOwner::Playlist));
 }
 

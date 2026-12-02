@@ -18,6 +18,8 @@ use rivu_format::config::processing_graph::{
 pub const GRAPH_BLOCK_FRAMES: usize = 256;
 const MAX_CALL_FRAMES: usize = 65_536;
 const MAX_GRAPH_CHANNELS: usize = 32;
+static SILENT_SOURCE: [f32; GRAPH_BLOCK_FRAMES * MAX_GRAPH_CHANNELS] =
+    [0.0; GRAPH_BLOCK_FRAMES * MAX_GRAPH_CHANNELS];
 const MAX_STATE_BYTES: usize = 64 * 1024 * 1024;
 // Conservative arithmetic-work admission units, not a wall-clock deadline.
 const MAX_WORK_PER_SECOND: u64 = 300_000_000;
@@ -146,11 +148,9 @@ impl GraphPlan<'_> {
             && output.tail == 0
             && nodes.iter().all(|node| node.output_node == 0);
         let (latency, tail) = (output.latency, output.tail);
-        if !is_identity {
-            for (index, node) in nodes.iter_mut().enumerate() {
-                if node.output_node == index {
-                    node.output = vec![0.0; GRAPH_BLOCK_FRAMES * self.channels];
-                }
+        for (index, node) in nodes.iter_mut().enumerate() {
+            if node.processor.is_some() && node.output_node == index {
+                node.output = vec![0.0; GRAPH_BLOCK_FRAMES * self.channels];
             }
         }
         Ok(GraphRunner {
@@ -490,7 +490,7 @@ impl GraphRunner {
             }
         }
     }
-    pub fn process_interleaved(&mut self, samples: &mut [f32]) -> Result<()> {
+    fn validate_input(&self, samples: &[f32], max_frames: usize) -> Result<usize> {
         ensure!(
             self.source_frames.is_none(),
             "graph source already finished"
@@ -501,13 +501,18 @@ impl GraphRunner {
         );
         let frames = samples.len() / self.channels;
         ensure!(
-            frames <= MAX_CALL_FRAMES,
-            "graph call exceeds 65,536 frames"
+            frames <= max_frames,
+            "graph call exceeds {max_frames} frames"
         );
         ensure!(
             samples.iter().all(|value| value.is_finite()),
             "graph input is not finite"
         );
+        Ok(frames)
+    }
+
+    pub fn process_interleaved(&mut self, samples: &mut [f32]) -> Result<()> {
+        let frames = self.validate_input(samples, MAX_CALL_FRAMES)?;
         let chunks = samples.chunks_mut(GRAPH_BLOCK_FRAMES * self.channels);
         if self.is_identity {
             let blocks = chunks.len() as u64;
@@ -520,9 +525,24 @@ impl GraphRunner {
             return Ok(());
         }
         for chunk in chunks {
-            self.process_chunk(chunk)?;
+            let target = self.process_chunk(chunk)?;
+            chunk.copy_from_slice(&self.nodes[target].output[..chunk.len()]);
         }
         Ok(())
+    }
+
+    /// Run one decoder block while the original source PCM is still borrowed.
+    pub(crate) fn process_block<'a>(&'a mut self, source: &'a [f32]) -> Result<&'a [f32]> {
+        self.validate_input(source, GRAPH_BLOCK_FRAMES)?;
+        if source.is_empty() {
+            return Ok(source);
+        }
+        let target = self.process_chunk(source)?;
+        Ok(if target == 0 {
+            source
+        } else {
+            &self.nodes[target].output[..source.len()]
+        })
     }
 
     /// Drain actual per-node tails after source EOF. Padding is never admitted
@@ -536,24 +556,41 @@ impl GraphRunner {
             samples.len() / self.channels <= MAX_CALL_FRAMES,
             "graph drain exceeds work bound"
         );
-        let source_frames = *self.source_frames.get_or_insert(self.processed_frames);
-        let remaining = (source_frames + self.tail as u64).saturating_sub(self.processed_frames);
-        let frames = (samples.len() / self.channels).min(remaining as usize);
+        let frames = self.finish_frames(samples.len() / self.channels);
         for chunk in
             samples[..frames * self.channels].chunks_mut(GRAPH_BLOCK_FRAMES * self.channels)
         {
-            chunk.fill(0.0);
-            self.process_chunk(chunk)?;
+            chunk.copy_from_slice(self.drain_chunk(chunk.len())?);
         }
         Ok(frames)
     }
 
-    fn process_chunk(&mut self, chunk: &mut [f32]) -> Result<()> {
-        let frames = chunk.len() / self.channels;
+    /// Drain one graph block and borrow its output until the next graph call.
+    pub(crate) fn finish_block(&mut self) -> Result<&[f32]> {
+        let frames = self.finish_frames(GRAPH_BLOCK_FRAMES);
+        if frames == 0 {
+            return Ok(&[]);
+        }
+        self.drain_chunk(frames * self.channels)
+    }
+
+    fn finish_frames(&mut self, max_frames: usize) -> usize {
+        let source_frames = *self.source_frames.get_or_insert(self.processed_frames);
+        let remaining = (source_frames + self.tail as u64).saturating_sub(self.processed_frames);
+        remaining.min(max_frames as u64) as usize
+    }
+
+    fn drain_chunk(&mut self, len: usize) -> Result<&[f32]> {
+        let target = self.process_chunk(&SILENT_SOURCE[..len])?;
+        Ok(&self.nodes[target].output[..len])
+    }
+
+    fn process_chunk(&mut self, source: &[f32]) -> Result<usize> {
+        let frames = source.len() / self.channels;
         for index in 0..self.nodes.len() {
             let (previous, remaining) = self.nodes.split_at_mut(index);
             let node = &mut remaining[0];
-            if node.output_node != index {
+            if index == 0 || node.output_node != index {
                 node.blocks = node.blocks.saturating_add(1);
                 continue;
             }
@@ -562,25 +599,26 @@ impl GraphRunner {
                     .saturating_sub(self.processed_frames)
                     .min(frames as u64) as usize
             });
-            node.output[output_frames * self.channels..chunk.len()].fill(0.0);
+            node.output[output_frames * self.channels..source.len()].fill(0.0);
             let output = &mut node.output[..output_frames * self.channels];
-            if node.processor.is_none() {
-                if self.source_frames.is_none() {
-                    output.copy_from_slice(&chunk[..output.len()]);
-                }
-            } else {
+            if let Some(native) = &mut node.processor {
+                let samples = |index: usize| {
+                    let index = previous[index].output_node;
+                    if index == 0 {
+                        source
+                    } else {
+                        &previous[index].output
+                    }
+                };
                 if !node.needs_sum {
-                    let input = &previous[previous[node.inputs[0].node].output_node].output;
-                    output.copy_from_slice(&input[..output.len()]);
+                    output.copy_from_slice(&samples(node.inputs[0].node)[..output.len()]);
                 } else {
                     let sum = &mut self.sum[..output.len()];
                     sum.fill(0.0);
                     for input in &mut node.inputs {
-                        input.delay.add(
-                            &previous[previous[input.node].output_node].output[..output.len()],
-                            sum,
-                            input.gain,
-                        );
+                        input
+                            .delay
+                            .add(&samples(input.node)[..output.len()], sum, input.gain);
                     }
                     ensure!(
                         write_finite_pcm(sum, output),
@@ -593,19 +631,16 @@ impl GraphRunner {
                         .saturating_sub(self.processed_frames)
                         .min(output_frames as u64) as usize
                 });
-                if let Some(native) = &mut node.processor {
-                    let eof = self.source_frames.is_some_and(|source| {
-                        self.processed_frames + frames as u64 >= source + node.input_tail as u64
-                    });
-                    native.process(output, input_frames * self.channels, eof, &mut || false)?;
-                }
+                let eof = self.source_frames.is_some_and(|source| {
+                    self.processed_frames + frames as u64 >= source + node.input_tail as u64
+                });
+                native.process(output, input_frames * self.channels, eof, &mut || false)?;
             }
             node.blocks = node.blocks.saturating_add(1);
         }
         let target = self.nodes.last().expect("compiled target").output_node;
-        chunk.copy_from_slice(&self.nodes[target].output[..chunk.len()]);
         self.processed_frames += frames as u64;
-        Ok(())
+        Ok(target)
     }
 }
 
@@ -1373,13 +1408,16 @@ mod tests {
         let mut input = vec![0.0; 2048 * 2];
         input[0] = 0.9;
         input[1] = -0.7;
-        runner.process_interleaved(&mut input).unwrap();
+        let mut output = Vec::with_capacity(input.len());
+        for block in input.chunks(GRAPH_BLOCK_FRAMES * 2) {
+            output.extend_from_slice(runner.process_block(block).unwrap());
+        }
         let delay = runner.latency_frames();
         assert_eq!(delay, (513 - 1) / 2 + GRAPH_BLOCK_FRAMES);
         assert_eq!(runner.tail_frames(), 513 - 1 + GRAPH_BLOCK_FRAMES);
-        assert!((input[delay * 2] - 1.8).abs() < 2e-6);
-        assert!((input[delay * 2 + 1] + 1.4).abs() < 2e-6);
-        for (index, sample) in input.iter().enumerate() {
+        assert!((output[delay * 2] - 1.8).abs() < 2e-6);
+        assert!((output[delay * 2 + 1] + 1.4).abs() < 2e-6);
+        for (index, sample) in output.iter().enumerate() {
             if index / 2 != delay {
                 assert!(sample.abs() < 2e-6);
             }

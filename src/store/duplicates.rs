@@ -303,14 +303,18 @@ impl Store {
              FROM tracks WHERE id=?1",
             [target.identity.id],
         )?;
-        let (queue, albums) = tx.query_row(
+        let (queue, queue_filter, albums) = tx.query_row(
             &format!(
                 "SELECT EXISTS(SELECT 1 FROM playlist_entries WHERE playlist_id=0 AND track_id=?1),
-                        EXISTS(SELECT 1 FROM tracks AS t WHERE id IN (?1,?2) AND {})",
-                super::albums::eligible_member("t")
+                        (SELECT {old_name} IS NOT {new_name}
+                         FROM tracks AS t CROSS JOIN temp.relocation_target AS s WHERE t.id=?1),
+                        EXISTS(SELECT 1 FROM tracks AS t WHERE id IN (?1,?2) AND {album})",
+                old_name = super::tracks::search_filename!("t"),
+                new_name = super::tracks::search_filename!("s"),
+                album = super::albums::eligible_member("t"),
             ),
             params![source.identity.id, target.identity.id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?, row.get(2)?)),
         )?;
         tx.execute("DELETE FROM tracks WHERE id=?1", [target.identity.id])?;
         // Cache reuse requires matching probe revisions and decoder provenance
@@ -339,6 +343,7 @@ impl Store {
             structure: true,
             duplicate_groups: true,
             queue_row_values: queue,
+            queue_filter: queue && queue_filter,
             albums,
             ..Default::default()
         })
@@ -517,7 +522,10 @@ mod tests {
         let queue = store.queue_projection()?;
         let before = store.track(1)?.unwrap();
         let target = store.track(2)?.unwrap();
-        store.commit_relocation(&prepared)?;
+        assert_eq!(store.queue_page(Some("target.wav"), 0, 0)?.total, 0);
+        let impacts = store.commit_relocation(&prepared)?;
+        assert!(impacts.queue_row_values && impacts.queue_filter);
+        assert_eq!(store.queue_page(Some("target.wav"), 0, 0)?.total, 2);
         let history = store.history(10)?;
         assert_eq!(history[0].track_id, 1);
         assert_eq!(history[0].title, "Custom");

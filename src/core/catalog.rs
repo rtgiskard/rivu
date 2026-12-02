@@ -358,6 +358,9 @@ impl Core {
         } else if dependencies.queue_revision {
             self.advance_queue_revision();
         }
+        if dependencies.queue_filter_revision {
+            self.state.queue.filter_revision = self.state.queue.filter_revision.wrapping_add(1);
+        }
         if dependencies.album_revision {
             self.state.library.album_revision = self.state.library.album_revision.wrapping_add(1);
         }
@@ -1208,6 +1211,7 @@ mod tests {
                         library: edit.library,
                         counts: edit.counts,
                         queue_row_values: edit.queue,
+                        queue_filter: edit.queue,
                         albums: edit.albums,
                         ..Default::default()
                     }),

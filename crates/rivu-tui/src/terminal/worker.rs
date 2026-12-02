@@ -453,7 +453,7 @@ impl ReadKind<'_> {
         if previous == next {
             return ReadChanges::default();
         }
-        let query = self.into_query(0, 0, (!filter.is_empty()).then_some(filter));
+        let query = self.into_query(0, 1, (!filter.is_empty()).then_some(filter));
         let impact = query.stamp(previous).impact(query.stamp(next));
         ReadChanges {
             rows_changed: impact.rows_changed(),
@@ -491,7 +491,7 @@ impl ReadSpec {
 
     pub(super) fn borrowed(&self) -> ReadDemand<'_> {
         let kind = match self.query.identity() {
-            QueryIdentity::QueuePage(_) => ReadKind::Queue,
+            QueryIdentity::QueueCount(_) | QueryIdentity::QueuePage(_) => ReadKind::Queue,
             QueryIdentity::QueueEntryLocations([id], _) => ReadKind::QueueSelection(*id),
             QueryIdentity::LibraryPage(query, ..) => ReadKind::Search(
                 query

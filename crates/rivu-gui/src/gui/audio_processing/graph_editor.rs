@@ -2567,7 +2567,6 @@ mod tests {
                     graph_requested_mode: Some(GraphExecutionMode::Offline),
                     graph_mode: Some(GraphExecutionMode::Offline),
                     graph_boundary: None,
-                    graph_export_path: None,
                     audio_export: None,
                 },
                 graph_revision: Some(config.processing_graph.revision),

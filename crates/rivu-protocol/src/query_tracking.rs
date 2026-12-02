@@ -272,6 +272,42 @@ mod tests {
     }
 
     #[test]
+    fn queue_count_then_rows_switches_submission_authority() {
+        use crate::{model::Query, response::QueryRevisions};
+        let mut tracker = QueryTracker::default();
+        let revisions = QueryRevisions {
+            queue: 1,
+            bitrate: 2,
+            ..Default::default()
+        };
+        let count = Query::QueuePage {
+            query: None,
+            offset: 0,
+            limit: 0,
+        };
+        let rows = Query::QueuePage {
+            query: None,
+            offset: 0,
+            limit: 20,
+        };
+        let count_submission = tracker.submit(&count, revisions);
+        assert!(tracker.accepts_submission(count_submission, revisions));
+        assert!(tracker.impact(&rows, revisions).identity_changed);
+
+        let rows_submission = tracker.submit(&rows, revisions);
+        assert!(!tracker.accepts_submission(count_submission, revisions));
+        assert!(tracker.accepts_submission(rows_submission, revisions));
+
+        let next_page = Query::QueuePage {
+            query: None,
+            offset: 20,
+            limit: 40,
+        };
+        assert!(!tracker.sync(&next_page, revisions));
+        assert!(tracker.accepts_submission(rows_submission, revisions));
+    }
+
+    #[test]
     fn cancellation_wakes_all_ticket_waiters_but_not_another_owner() {
         use std::sync::atomic::AtomicUsize;
         use std::task::{Context, Poll};

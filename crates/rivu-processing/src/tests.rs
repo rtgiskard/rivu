@@ -161,10 +161,17 @@ fn cached_export_rejects_source_replacement_between_lookup_and_task_admission() 
             GraphRequest {
                 target: GraphPort { node: 2, port: 0 },
                 mode: GraphExecutionMode::Offline,
-                export_path: Some(destination.clone()),
                 source_run: Some(1),
                 cached_output: Some(cached),
-                audio_export: None,
+                audio_export: Some(AudioExportRequest {
+                    source: AudioExportSource::Frozen {
+                        id: 1,
+                        target: GraphPort { node: 2, port: 0 },
+                    },
+                    path: destination.clone(),
+                    encoding: Default::default(),
+                    monitor_eq: None,
+                }),
             },
         )
         .unwrap_err();
@@ -379,7 +386,6 @@ fn shutdown_keeps_prepared_hybrid_nodes_when_the_offline_prefix_is_cancelled() {
                 GraphRequest {
                     target,
                     mode: GraphExecutionMode::Hybrid,
-                    export_path: None,
                     source_run: None,
                     cached_output: None,
                     audio_export: None,
@@ -553,7 +559,6 @@ fn completed_graph(
         GraphRequest {
             target: GraphPort { node: 2, port: 0 },
             mode: GraphExecutionMode::Offline,
-            export_path: None,
             source_run: None,
             cached_output: None,
             audio_export: None,
@@ -839,14 +844,9 @@ fn model_final_export_streams_native_tail_without_a_second_pcm() {
     let context = output.context.as_ref().unwrap();
     assert!(context.start_frame < 0 && context.pcm.frames() > frames);
     let mut service = Service::with_memory_limit(context.pcm.retained_bytes());
-    let (expected, _) = export::prepare_encoded_export(
-        &output.pcm,
-        &destination,
-        Some(&request),
-        &AtomicBool::new(false),
-        |_, _| {},
-    )
-    .unwrap();
+    let (expected, _) =
+        export::prepare_encoded_export(&output.pcm, &request, &AtomicBool::new(false), |_, _| {})
+            .unwrap();
     let id = service
         .start_graph(
             track,
@@ -854,7 +854,6 @@ fn model_final_export_streams_native_tail_without_a_second_pcm() {
             GraphRequest {
                 target,
                 mode: GraphExecutionMode::Offline,
-                export_path: Some(destination.clone()),
                 source_run: None,
                 cached_output: None,
                 audio_export: Some(request),
@@ -959,7 +958,6 @@ fn check_model_export_clipping(sample_rate: Option<u32>, frames: usize, fully_re
             GraphRequest {
                 target,
                 mode: GraphExecutionMode::Offline,
-                export_path: Some(path),
                 source_run: None,
                 cached_output: None,
                 audio_export: Some(request),
@@ -1050,7 +1048,6 @@ sys.stdout.buffer.flush()
             GraphRequest {
                 target: GraphPort { node: 2, port: 0 },
                 mode: GraphExecutionMode::Offline,
-                export_path: None,
                 source_run: None,
                 cached_output: None,
                 audio_export: None,
@@ -1178,7 +1175,6 @@ fn failed_prepared_graph(
             GraphRequest {
                 target: GraphPort { node: 2, port: 0 },
                 mode: GraphExecutionMode::Offline,
-                export_path: None,
                 source_run: None,
                 cached_output: None,
                 audio_export: None,
@@ -1395,7 +1391,6 @@ fn assert_graph_failure(
             GraphRequest {
                 target: GraphPort { node: 2, port: 0 },
                 mode: GraphExecutionMode::Offline,
-                export_path: None,
                 source_run: None,
                 cached_output: None,
                 audio_export: None,
@@ -1863,10 +1858,17 @@ fn cached_export_cancelled_before_encoding_has_no_executed_nodes() {
                 GraphRequest {
                     target,
                     mode: GraphExecutionMode::Offline,
-                    export_path: Some(destination.clone()),
                     source_run: Some(1),
                     cached_output: Some(cached),
-                    audio_export: None,
+                    audio_export: Some(AudioExportRequest {
+                        source: AudioExportSource::Frozen {
+                            id: 1,
+                            target: GraphPort { node: 2, port: 0 },
+                        },
+                        path: destination.clone(),
+                        encoding: Default::default(),
+                        monitor_eq: None,
+                    }),
                 },
             )
             .unwrap();
@@ -2138,9 +2140,13 @@ fn explicit_wav_export_is_atomic_and_no_clobber() {
     let (directory, service, _, _) = fixture();
     let pcm = service.results()[0].outputs.vocals.as_ref().unwrap();
     let destination = directory.path().join("export.wav");
-    let (temporary, canonical) =
-        prepare_encoded_export(pcm, &destination, None, &AtomicBool::new(false), |_, _| {})
-            .unwrap();
+    let (temporary, canonical) = prepare_encoded_export(
+        pcm,
+        &export::wav_request(&destination, 32),
+        &AtomicBool::new(false),
+        |_, _| {},
+    )
+    .unwrap();
     assert!(!destination.exists());
     temporary.persist_noclobber(canonical).unwrap();
     let mut reader = hound::WavReader::open(&destination).unwrap();
@@ -2153,23 +2159,39 @@ fn explicit_wav_export_is_atomic_and_no_clobber() {
         .unwrap();
     assert_eq!(decoded, PCM);
     assert!(
-        prepare_encoded_export(pcm, &destination, None, &AtomicBool::new(false), |_, _| {})
-            .is_err()
+        prepare_encoded_export(
+            pcm,
+            &export::wav_request(&destination, 32),
+            &AtomicBool::new(false),
+            |_, _| {}
+        )
+        .is_err()
     );
     let cancelled = directory.path().join("cancelled.wav");
     assert!(
-        prepare_encoded_export(pcm, &cancelled, None, &AtomicBool::new(true), |_, _| {}).is_err()
+        prepare_encoded_export(
+            pcm,
+            &export::wav_request(&cancelled, 32),
+            &AtomicBool::new(true),
+            |_, _| {}
+        )
+        .is_err()
     );
     assert!(!cancelled.exists());
     let before = fs::read_dir(directory.path()).unwrap().count();
     let cancel = AtomicBool::new(false);
     let mut wrote_frames = false;
-    prepare_encoded_export(pcm, &cancelled, None, &cancel, |done, _| {
-        if done > 0 {
-            wrote_frames = true;
-            cancel.store(true, Ordering::Release);
-        }
-    })
+    prepare_encoded_export(
+        pcm,
+        &export::wav_request(&cancelled, 32),
+        &cancel,
+        |done, _| {
+            if done > 0 {
+                wrote_frames = true;
+                cancel.store(true, Ordering::Release);
+            }
+        },
+    )
     .err()
     .unwrap();
     assert!(wrote_frames);
@@ -2177,8 +2199,13 @@ fn explicit_wav_export_is_atomic_and_no_clobber() {
     assert_eq!(fs::read_dir(directory.path()).unwrap().count(), before);
 
     let raced = directory.path().join("raced.wav");
-    let (temporary, canonical) =
-        prepare_encoded_export(pcm, &raced, None, &AtomicBool::new(false), |_, _| {}).unwrap();
+    let (temporary, canonical) = prepare_encoded_export(
+        pcm,
+        &export::wav_request(&raced, 32),
+        &AtomicBool::new(false),
+        |_, _| {},
+    )
+    .unwrap();
     fs::write(&raced, b"created after preparation").unwrap();
     let error = temporary.persist_noclobber(canonical).unwrap_err();
     drop(error);
@@ -2205,13 +2232,17 @@ fn retained_wav_export_respects_pcm_slice_across_blocks() {
     for (start, frames) in [(4079, 4200), (10_000, 0)] {
         let view = pcm.slice_frames(start, frames).unwrap();
         let mut progress = 0;
-        let (temporary, _) =
-            prepare_encoded_export(&view, &destination, None, &cancel, |done, total| {
+        let (temporary, _) = prepare_encoded_export(
+            &view,
+            &export::wav_request(&destination, 32),
+            &cancel,
+            |done, total| {
                 assert_eq!(total, frames);
                 assert!((progress..=total).contains(&done));
                 progress = done;
-            })
-            .unwrap();
+            },
+        )
+        .unwrap();
         assert_eq!(progress, frames);
         let decoded = hound::WavReader::open(temporary.path())
             .unwrap()
@@ -2255,8 +2286,13 @@ fn wav_export_preserves_side_speakers_and_reorders_custom_frames() {
         builder.push(&input).unwrap();
         let pcm = builder.finish().unwrap();
         let destination = directory.path().join(format!("{name}.wav"));
-        let (temporary, canonical) =
-            prepare_encoded_export(&pcm, &destination, None, &cancel, |_, _| {}).unwrap();
+        let (temporary, canonical) = prepare_encoded_export(
+            &pcm,
+            &export::wav_request(&destination, 32),
+            &cancel,
+            |_, _| {},
+        )
+        .unwrap();
         temporary.persist_noclobber(canonical).unwrap();
         assert_eq!(pcm.layout().as_ref(), layout.as_ref());
         assert_eq!(samples(&pcm), input);
@@ -2387,7 +2423,6 @@ fn expired_pinned_live_run_stops_without_replacing_newer_current() {
             GraphRequest {
                 target,
                 mode: GraphExecutionMode::Realtime,
-                export_path: None,
                 source_run: None,
                 cached_output: None,
                 audio_export: None,
@@ -2526,7 +2561,6 @@ fn realtime_preparation_never_creates_processing_storage() {
             GraphRequest {
                 target: GraphPort { node: 2, port: 0 },
                 mode: GraphExecutionMode::Realtime,
-                export_path: None,
                 source_run: None,
                 cached_output: None,
                 audio_export: None,
@@ -2929,10 +2963,14 @@ fn native_file_exports_match_retained_timeline_without_pcm_budget() {
                     GraphRequest {
                         target: GraphPort { node: 2, port: 0 },
                         mode: GraphExecutionMode::Offline,
-                        export_path: Some(destination.clone()),
                         source_run: None,
                         cached_output: None,
-                        audio_export: None,
+                        audio_export: Some(AudioExportRequest {
+                            source: AudioExportSource::Original { track_id: track.id },
+                            path: destination.clone(),
+                            encoding: Default::default(),
+                            monitor_eq: None,
+                        }),
                     },
                 )
                 .unwrap();

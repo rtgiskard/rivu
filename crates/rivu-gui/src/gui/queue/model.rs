@@ -428,10 +428,8 @@ impl QueueBrowser {
                 self.rows.refresh_at(now);
                 self.retained_positions = false;
             } else {
-                // Filtered ranks follow row values, so only unfiltered rows keep
-                // positions; older retained rows from another structure taint all.
-                self.retained_positions =
-                    self.query.is_none() && (self.retained_positions || !self.shows_retained(now));
+                // Previously retained rows may already have lost their positions.
+                self.retained_positions = self.retained_positions || !self.shows_retained(now);
                 self.rows.invalidate_payload(now);
             }
             // Payload-only changes keep occurrence positions: selection, range
@@ -1129,9 +1127,7 @@ mod tests {
             rows: vec![row(10, 40)],
         });
         queue.select(identity(10, 40), false);
-        let mut latest = baseline;
-        latest.bitrate = 1;
-        queue.sync(latest, 200_000, Instant::now());
+        queue.sync(baseline.with_bitrate_revision(1), 200_000, Instant::now());
         assert_eq!(queue.rows.total(), Some(100));
         assert_eq!(queue.rows.visible(), 40..50);
         assert!(queue.rows.get(40).is_none());
@@ -1444,10 +1440,12 @@ mod tests {
     }
 
     #[test]
-    fn row_value_changes_keep_inflight_selection_and_structure_changes_retire_it() {
+    fn row_value_changes_keep_inflight_filtered_selection_until_match_inputs_change() {
         use crate::gui::coordination::manual_actions::ManualIntents;
         let mut intents = ManualIntents::default();
         let mut queue = queue(0);
+        queue.change_search(Some("needle".into()));
+        queue.sync(revisions(0), 200_000, Instant::now());
         queue.select(identity(1, 0), false);
         let intent = intents.begin();
         queue.begin_navigation(intent, revisions(0), 8, true);
@@ -1465,7 +1463,15 @@ mod tests {
         let intent = intents.begin();
         queue.begin_navigation(intent, content, 9, true);
         let job = queue.take_job().unwrap();
-        queue.sync(revisions(2), 200_000, Instant::now());
+        queue.sync(
+            QueryRevisions {
+                queue: 2,
+                queue_filter: 1,
+                ..content
+            },
+            200_000,
+            Instant::now(),
+        );
         assert_eq!(queue.manual, None);
         assert!(!queue.finish_selection(&job, None));
     }

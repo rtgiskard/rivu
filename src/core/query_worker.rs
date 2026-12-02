@@ -509,9 +509,17 @@ struct ReadConnection {
     store: Store,
     library_revision: u64,
     duplicate_groups_revision: u64,
-    // Count membership and queue row revisions.
-    scalar_revisions: (u64, u64),
+    // Library count inputs, queue structure and queue search inputs.
+    scalar_revisions: (u64, u64, u64),
     scalar_playlist_revisions: Arc<std::collections::BTreeMap<i64, u64>>,
+}
+
+fn scalar_revisions(revisions: QueryRevisions) -> (u64, u64, u64) {
+    (
+        revisions.counts,
+        revisions.queue_structure,
+        revisions.queue_filter,
+    )
 }
 
 #[expect(
@@ -619,7 +627,7 @@ impl ReadQueries {
                         store: Store::open_reader(path)?,
                         library_revision: demand.revisions.library,
                         duplicate_groups_revision: demand.revisions.duplicate_groups,
-                        scalar_revisions: (demand.revisions.counts, demand.revisions.queue),
+                        scalar_revisions: scalar_revisions(demand.revisions),
                         scalar_playlist_revisions: Arc::clone(
                             &shared.read().library.playlist_entry_revisions,
                         ),
@@ -627,26 +635,20 @@ impl ReadQueries {
                 }
                 let store = &reader.as_ref().expect("reader opened").store;
                 let snapshot = store.read_snapshot()?;
-                {
+                let demand = {
                     let mut gate = fence.state.lock();
                     while gate.owner_busy {
                         fence.owner_ready.wait(&mut gate);
                     }
-                    let current = shared.read().query_revisions();
-                    anyhow::ensure!(
-                        !stopping()
-                            && !gate.maintenance
-                            && (!demand.track_total
-                                || current.structure == demand.revisions.structure)
-                            && (!demand.history || current.library == demand.revisions.library)
-                            && (!demand.playlist_total
-                                || current.playlist == demand.revisions.playlist),
-                        "Projection ownership changed"
-                    );
-                }
-                let prepared = store.with_read_cancellation(stopping, || {
-                    projections::PreparedProjections::read(&snapshot, demand)
-                });
+                    (!stopping() && !gate.maintenance)
+                        .then(|| demand.matching_revisions(shared.read().query_revisions()))
+                };
+                let prepared =
+                    demand.map_or_else(projections::PreparedProjections::default, |demand| {
+                        store.with_read_cancellation(stopping, || {
+                            projections::PreparedProjections::read(&snapshot, demand)
+                        })
+                    });
                 snapshot.finish()?;
                 Ok(if stopping() {
                     projections::PreparedProjections::default()
@@ -704,10 +706,7 @@ impl ReadQueries {
                         store,
                         library_revision: request.state.revisions.library,
                         duplicate_groups_revision: request.state.revisions.duplicate_groups,
-                        scalar_revisions: (
-                            request.state.revisions.counts,
-                            request.state.revisions.queue,
-                        ),
+                        scalar_revisions: scalar_revisions(request.state.revisions),
                         scalar_playlist_revisions: Arc::clone(
                             &request.state.playlist_entry_revisions,
                         ),
@@ -780,12 +779,13 @@ impl ReadQueries {
                     }
                     // Only accepted snapshots can change cache ownership. A rejected
                     // version cannot tag old cached totals as belonging to a newer one.
-                    let scalar_revisions = (revisions.counts, revisions.queue);
+                    let scalar_revisions = scalar_revisions(revisions);
                     snapshot.invalidate_catalog_caches(
                         crate::store::CatalogChanges {
                             library: connection.library_revision != revisions.library,
                             counts: connection.scalar_revisions.0 != scalar_revisions.0,
-                            queue_row_values: connection.scalar_revisions.1 != scalar_revisions.1,
+                            queue_structure: connection.scalar_revisions.1 != scalar_revisions.1,
+                            queue_filter: connection.scalar_revisions.2 != scalar_revisions.2,
                             duplicate_groups: connection.duplicate_groups_revision
                                 != revisions.duplicate_groups,
                             ..Default::default()
@@ -872,6 +872,28 @@ mod tests {
             panic!("expected query response")
         };
         response
+    }
+
+    #[test]
+    fn stale_history_demand_preserves_valid_totals() {
+        let (directory, core) = super::super::tests::fixture();
+        let path = directory.path().join("library.db");
+        let fence = Arc::new(ReadFence::default());
+        let mut reader = None;
+        let mut demand = projections::ProjectionDemand {
+            track_total: true,
+            history: true,
+            playlist_total: false,
+            revisions: core.shared.read().query_revisions(),
+        };
+        demand.revisions.library = demand.revisions.library.wrapping_sub(1);
+        let prepared =
+            ReadQueries::recover_pinned(&path, &mut reader, &core.shared, &fence, demand);
+        assert_eq!(
+            prepared.library_total.unwrap().unwrap(),
+            core.state.library.track_total
+        );
+        assert!(prepared.history.is_none());
     }
 
     #[test]
@@ -1051,7 +1073,7 @@ mod tests {
         .unwrap();
         let mut config = core.preferences.checkpoint();
         config.library_roots.clear();
-        core.preferences.accept(Arc::new(config));
+        core.preferences.accept(config.into_validated().unwrap());
         core.publish();
         let path = directory.path().join("library.db");
         let fence = Arc::new(ReadFence::default());
@@ -1304,7 +1326,7 @@ mod tests {
             store,
             library_revision: before.library.revision,
             duplicate_groups_revision: before.library.duplicate_groups_revision,
-            scalar_revisions: (before.library.count_revision, before.queue.revision),
+            scalar_revisions: scalar_revisions(before.query_revisions()),
             scalar_playlist_revisions: Arc::clone(&before.library.playlist_entry_revisions),
         });
         let fence = Arc::new(ReadFence::default());
@@ -1381,9 +1403,16 @@ mod tests {
             offset: 0,
             limit: 10,
         };
-        for (queue_changed, command) in [
+        let count_query = Query::QueuePage {
+            query: Some("track".into()),
+            offset: 0,
+            limit: 0,
+        };
+        for (coordinates_changed, display_changed, total_delta, command) in [
             (
                 false,
+                false,
+                0,
                 Command::EditTrack {
                     track_id: 4,
                     title: Some("Unqueued edit".into()),
@@ -1395,6 +1424,8 @@ mod tests {
             ),
             (
                 false,
+                false,
+                0,
                 Command::EditTrack {
                     track_id: 1,
                     title: None,
@@ -1406,6 +1437,8 @@ mod tests {
             ),
             (
                 true,
+                true,
+                -2,
                 Command::EditTrack {
                     track_id: 2,
                     title: Some("Outside filter".into()),
@@ -1416,13 +1449,24 @@ mod tests {
                 },
             ),
             (
+                false,
                 true,
+                0,
                 Command::SetFavorite {
                     track_ids: vec![1],
                     favorite: true,
                 },
             ),
-            (true, Command::Enqueue { track_ids: vec![3] }),
+            (
+                false,
+                true,
+                0,
+                Command::SetPlayCount {
+                    track_id: 1,
+                    play_count: 17,
+                },
+            ),
+            (true, true, 1, Command::Enqueue { track_ids: vec![3] }),
         ] {
             let before = core.shared.read().clone();
             let ViewResponse::QueuePage(page) =
@@ -1472,6 +1516,9 @@ mod tests {
             };
             let identities: Vec<_> = page.rows.iter().map(QueueIdentity::from).collect();
             let assert_unchanged = |response: QueryResponse| match response.result.unwrap() {
+                ViewResponse::QueuePage(current) if current.rows.is_empty() => {
+                    assert_eq!(current.total, page.total);
+                }
                 ViewResponse::QueuePage(current) => assert_eq!(current, page),
                 ViewResponse::QueueIdentityPage(current) => {
                     assert_eq!(current.total, page.total);
@@ -1488,10 +1535,12 @@ mod tests {
                 }
                 other => panic!("unexpected response: {other:?}"),
             };
+            let count_reads = reader.as_ref().unwrap().store.scalar_count_reads();
             core.command(command).unwrap();
             core.publish();
             for query in [
                 page_query.clone(),
+                count_query.clone(),
                 Query::QueueIdentityPage {
                     query: Some("track".into()),
                     offset: 0,
@@ -1522,15 +1571,31 @@ mod tests {
                     query.clone(),
                 );
                 let current = execute_read(&core, &path, &mut reader, &fence, query.clone());
-                if queue_changed {
+                let full_page = matches!(query, Query::QueuePage { limit: 1.., .. });
+                let full_batch = matches!(query, Query::QueueBatch { .. });
+                let stale = coordinates_changed || (display_changed && (full_page || full_batch));
+                if stale {
                     assert!(matches!(response.result, Err(QueryError::RevisionChanged)));
-                    if matches!(
-                        query,
-                        Query::QueueBatch { .. } | Query::QueueIdentityBatch { .. }
-                    ) {
-                        assert!(matches!(current.result, Err(QueryError::RevisionChanged)));
-                    } else {
-                        assert!(current.result.is_ok());
+                    match current.result {
+                        Err(QueryError::RevisionChanged) => {
+                            assert!(
+                                full_batch || matches!(query, Query::QueueIdentityBatch { .. })
+                            );
+                        }
+                        Ok(ViewResponse::QueuePage(current)) => {
+                            assert_eq!(
+                                current.total,
+                                page.total.checked_add_signed(total_delta).unwrap()
+                            );
+                            if full_page {
+                                assert_ne!(current.rows, page.rows);
+                            }
+                        }
+                        Ok(
+                            ViewResponse::QueueIdentityPage(_)
+                            | ViewResponse::QueueEntryLocations(_),
+                        ) => {}
+                        other => panic!("unexpected response: {other:?}"),
                     }
                 } else {
                     assert_unchanged(response);
@@ -1539,11 +1604,15 @@ mod tests {
             }
             // Without an expected baseline, the cursor itself still fences real changes.
             let continued = execute_read(&core, &path, &mut reader, &fence, continuation);
-            if queue_changed {
+            if display_changed {
                 assert!(matches!(continued.result, Err(QueryError::RevisionChanged)));
             } else {
                 assert_unchanged(continued);
             }
+            assert_eq!(
+                reader.as_ref().unwrap().store.scalar_count_reads(),
+                count_reads + usize::from(coordinates_changed),
+            );
         }
     }
 
@@ -1703,7 +1772,7 @@ mod tests {
             store: Store::open_reader(&path).unwrap(),
             library_revision: before.library.revision,
             duplicate_groups_revision: before.library.duplicate_groups_revision,
-            scalar_revisions: (before.library.count_revision, before.queue.revision),
+            scalar_revisions: scalar_revisions(before.query_revisions()),
             scalar_playlist_revisions: Arc::clone(&before.library.playlist_entry_revisions),
         };
         let snapshot = connection.store.read_snapshot().unwrap();
@@ -2015,7 +2084,7 @@ mod tests {
             store: reader,
             library_revision: core.state.library.revision,
             duplicate_groups_revision: core.state.library.duplicate_groups_revision,
-            scalar_revisions: (core.state.library.count_revision, core.state.queue.revision),
+            scalar_revisions: scalar_revisions(core.state.query_revisions()),
             scalar_playlist_revisions: Arc::clone(&core.state.library.playlist_entry_revisions),
         });
         let rejected = ReadQueries::execute(&path, &mut reader, &core.shared, &fence, &request);

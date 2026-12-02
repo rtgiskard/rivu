@@ -525,8 +525,7 @@ pub struct ProcessingSettings {
     pub graph_mode: Option<GraphExecutionMode>,
     #[serde(default)]
     pub graph_boundary: Option<GraphPort>,
-    #[serde(default)]
-    pub graph_export_path: Option<PathBuf>,
+    /// Export settings with the destination resolved at admission.
     #[serde(default)]
     pub audio_export: Option<AudioExportRequest>,
 }

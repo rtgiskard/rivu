@@ -694,6 +694,7 @@ impl AudioProcessing {
         if expanded {
             if let Some(request) = &task.settings.audio_export {
                 content = content.child(self.export_receipt_settings(request, cx));
+                content = content.child(caption(theme, request.path.display().to_string()));
             }
             if task.settings.graph.is_some() {
                 content = content.child(caption(
@@ -747,9 +748,6 @@ impl AudioProcessing {
                         ),
                     ));
                 }
-            }
-            if let Some(path) = &task.settings.graph_export_path {
-                content = content.child(caption(theme, path.display().to_string()));
             }
             if let Some(model) = &task.model_id {
                 content = content.child(caption(

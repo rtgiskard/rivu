@@ -29,6 +29,15 @@ pub(super) struct ProjectionDemand {
     pub(super) revisions: QueryRevisions,
 }
 
+impl ProjectionDemand {
+    pub(super) fn matching_revisions(mut self, current: QueryRevisions) -> Self {
+        self.track_total &= current.structure == self.revisions.structure;
+        self.playlist_total &= current.playlist == self.revisions.playlist;
+        self.history &= current.library == self.revisions.library;
+        self
+    }
+}
+
 #[derive(Default)]
 pub(super) struct PreparedProjections {
     pub(super) library_total: Option<Result<usize>>,
@@ -178,14 +187,14 @@ impl Core {
         if self.database_maintenance_active() || self.database_unavailable {
             return;
         }
-        let current = self.state.query_revisions();
-        if !self.transport.history_pending || current.library != demand.revisions.library {
+        let demand = demand.matching_revisions(self.state.query_revisions());
+        if !self.transport.history_pending || !demand.history {
             prepared.history = None;
         }
-        if !self.projections.track_total || current.structure != demand.revisions.structure {
+        if !self.projections.track_total || !demand.track_total {
             prepared.library_total = None;
         }
-        if !self.projections.playlist_total || current.playlist != demand.revisions.playlist {
+        if !self.projections.playlist_total || !demand.playlist_total {
             prepared.playlist_total = None;
         }
         // Failure remains dirty, but this completion never reschedules itself.

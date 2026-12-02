@@ -2,7 +2,7 @@ use super::render::check_cancel;
 use anyhow::{Context, Result, bail, ensure};
 use rivu_audio as audio;
 use rivu_dsp::equalizer::iir::Equalizer;
-use rivu_protocol::model::{AudioExportEncoding, AudioExportFormat, AudioExportRequest};
+use rivu_protocol::model::{AudioExportFormat, AudioExportRequest};
 use std::os::fd::AsRawFd;
 use std::{
     fs,
@@ -38,15 +38,13 @@ pub fn export_destination(destination: &Path) -> Result<PathBuf> {
 
 pub(super) fn prepare_encoded_export(
     source: &audio::PcmAudio,
-    destination: &Path,
-    request: Option<&AudioExportRequest>,
+    request: &AudioExportRequest,
     cancel: &AtomicBool,
     mut progress: impl FnMut(u64, u64),
 ) -> Result<(tempfile::NamedTempFile, PathBuf)> {
     prepare_streaming_encoded_export(
         source.sample_rate(),
         source.layout(),
-        destination,
         request,
         cancel,
         |writer| {
@@ -196,11 +194,11 @@ impl ExportWriter<'_> {
 pub(super) fn prepare_streaming_encoded_export(
     sample_rate: u32,
     layout: &[audio::Channel],
-    destination: &Path,
-    request: Option<&AudioExportRequest>,
+    request: &AudioExportRequest,
     cancel: &AtomicBool,
     produce: impl FnOnce(&mut ExportWriter<'_>) -> Result<()>,
 ) -> Result<(tempfile::NamedTempFile, PathBuf)> {
+    let destination = request.path.as_path();
     let canonical = export_destination(destination)?;
     ensure!(
         canonical == destination,
@@ -211,8 +209,7 @@ pub(super) fn prepare_streaming_encoded_export(
         sample_rate > 0 && !layout.is_empty() && layout.len() <= 32,
         "Export requires a nonzero sample rate and a nonempty WAVE speaker layout"
     );
-    let defaults = AudioExportEncoding::default();
-    let options = request.map_or(&defaults, |request| &request.encoding);
+    let options = &request.encoding;
     options.validate()?;
     let mut order = [0; 32];
     let mut input_mask = 0_u32;
@@ -249,7 +246,8 @@ pub(super) fn prepare_streaming_encoded_export(
         None
     };
     let eq = request
-        .and_then(|request| request.monitor_eq.as_ref())
+        .monitor_eq
+        .as_ref()
         .map(|eq| Equalizer::new(eq, sample_rate, layout.len()))
         .transpose()?;
     let spec = hound::WavSpec {
@@ -415,6 +413,19 @@ fn set_wav_channel_mask(
 }
 
 #[cfg(test)]
+pub(super) fn wav_request(path: &Path, pcm_bits: u16) -> AudioExportRequest {
+    AudioExportRequest {
+        source: rivu_protocol::model::AudioExportSource::Original { track_id: 1 },
+        path: path.to_owned(),
+        monitor_eq: None,
+        encoding: rivu_protocol::model::AudioExportEncoding {
+            pcm_bits,
+            ..Default::default()
+        },
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::Ordering;
@@ -429,8 +440,7 @@ mod tests {
         let (temporary, canonical) = prepare_streaming_encoded_export(
             48_000,
             &[TopRearRight, FrontRight, FrontLeft],
-            &destination,
-            None,
+            &request(&destination, 32),
             &cancel,
             |writer| {
                 writer.write_frames(&[])?;
@@ -471,8 +481,7 @@ mod tests {
                 prepare_streaming_encoded_export(
                     48_000,
                     &layout,
-                    &destination,
-                    None,
+                    &request(&destination, 32),
                     &cancel,
                     |writer| { writer.write_frames(samples) },
                 )
@@ -485,8 +494,7 @@ mod tests {
             prepare_streaming_encoded_export(
                 48_000,
                 &layout,
-                &destination,
-                None,
+                &request(&destination, 32),
                 &cancel,
                 |writer| {
                     writer.write_frames(&[0.0, 0.0])?;
@@ -501,8 +509,7 @@ mod tests {
             prepare_streaming_encoded_export(
                 48_000,
                 &layout,
-                &destination,
-                None,
+                &request(&destination, 32),
                 &cancel,
                 |writer| {
                     writer.write_frames(&[0.0, 0.0])?;
@@ -516,8 +523,7 @@ mod tests {
             prepare_streaming_encoded_export(
                 48_000,
                 &layout,
-                &destination,
-                None,
+                &request(&destination, 32),
                 &cancel,
                 |writer| {
                     writer.write_frames(&[0.0, 0.0])?;
@@ -543,26 +549,19 @@ mod tests {
             (48_000, &[FrontLeft, FrontLeft]),
             (u32::MAX, &[FrontLeft, FrontRight]),
         ] {
-            let result =
-                prepare_streaming_encoded_export(rate, layout, &destination, None, &cancel, |_| {
-                    panic!("invalid stream reached producer")
-                });
+            let result = prepare_streaming_encoded_export(
+                rate,
+                layout,
+                &request(&destination, 32),
+                &cancel,
+                |_| panic!("invalid stream reached producer"),
+            );
             assert!(result.is_err());
             assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
         }
     }
 
-    fn request(path: &Path, bits: u16) -> AudioExportRequest {
-        AudioExportRequest {
-            source: rivu_protocol::model::AudioExportSource::Original { track_id: 1 },
-            path: path.to_owned(),
-            monitor_eq: None,
-            encoding: AudioExportEncoding {
-                pcm_bits: bits,
-                ..Default::default()
-            },
-        }
-    }
+    use super::wav_request as request;
 
     #[cfg(feature = "ffmpeg")]
     #[test]
@@ -582,8 +581,7 @@ mod tests {
                 let (temporary, _) = prepare_streaming_encoded_export(
                     input_rate,
                     &[audio::Channel::FrontCenter],
-                    &destination,
-                    Some(&request),
+                    &request,
                     &cancel,
                     |writer| writer.write_frames(&source),
                 )
@@ -616,8 +614,7 @@ mod tests {
                 let (temporary, _) = prepare_streaming_encoded_export(
                     48_000,
                     &[audio::Channel::FrontCenter],
-                    &destination,
-                    Some(&request),
+                    &request,
                     &cancel,
                     |writer| {
                         for chunk in source.chunks(chunks) {
@@ -653,8 +650,7 @@ mod tests {
                 prepare_streaming_encoded_export(
                     48_000,
                     &[audio::Channel::FrontCenter],
-                    &destination,
-                    Some(&request),
+                    &request,
                     &cancel,
                     |writer| writer.write_frames(&[1.25])
                 )
@@ -677,8 +673,7 @@ mod tests {
             prepare_streaming_encoded_export(
                 48_000,
                 &[audio::Channel::FrontCenter],
-                &destination,
-                Some(&request),
+                &request,
                 &cancel,
                 |writer| writer.write_frames(samples),
             )
@@ -706,8 +701,7 @@ mod tests {
         let (temporary, _) = prepare_streaming_encoded_export(
             48_000,
             &[audio::Channel::Lfe],
-            &destination,
-            Some(&request),
+            &request,
             &AtomicBool::new(false),
             |writer| writer.write_frames(&[0.125; 4097]),
         )
@@ -743,8 +737,7 @@ mod tests {
         let (temporary, _) = prepare_streaming_encoded_export(
             48_000,
             &[audio::Channel::FrontCenter],
-            &destination,
-            Some(&request),
+            &request,
             &AtomicBool::new(false),
             |writer| {
                 for chunk in input.chunks(31) {
@@ -772,8 +765,7 @@ mod tests {
         let error = prepare_streaming_encoded_export(
             44_100,
             &[audio::Channel::FrontCenter],
-            &destination,
-            Some(&request),
+            &request,
             &AtomicBool::new(false),
             |_| panic!("invalid conversion reached producer"),
         )
@@ -797,23 +789,14 @@ fn encoded_export_cancellation_discards_every_unpublished_file() {
         }
         let directory = tempfile::tempdir().unwrap();
         let destination = directory.path().join("cancelled.audio");
-        let request = AudioExportRequest {
-            source: rivu_protocol::model::AudioExportSource::Original { track_id: 1 },
-            path: destination.clone(),
-            monitor_eq: None,
-            encoding: AudioExportEncoding {
-                format,
-                pcm_bits: 24,
-                ..Default::default()
-            },
-        };
+        let mut request = wav_request(&destination, 24);
+        request.encoding.format = format;
         let cancel = AtomicBool::new(false);
         let mut wrote = false;
         let error = prepare_streaming_encoded_export(
             48_000,
             &[audio::Channel::FrontCenter],
-            &destination,
-            Some(&request),
+            &request,
             &cancel,
             |writer| {
                 writer.write_frames(&[0.125; 8192])?;

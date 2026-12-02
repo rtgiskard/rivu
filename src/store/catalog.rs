@@ -10,6 +10,8 @@ pub struct CatalogChanges {
     pub counts: bool,
     /// Effective values of already-queued rows changed.
     pub queue_row_values: bool,
+    /// Search inputs of already-queued rows changed.
+    pub queue_filter: bool,
     /// Queue occurrences were inserted or removed; implies a queue content change.
     pub queue_structure: bool,
     /// History membership or effective entry values changed.
@@ -38,6 +40,7 @@ pub(crate) struct CatalogDependencies {
     pub structure_revision: bool,
     pub queue_revision: bool,
     pub queue_structure_revision: bool,
+    pub queue_filter_revision: bool,
     pub album_revision: bool,
     pub duplicate_group_revision: bool,
     pub duplicate_member_revision: bool,
@@ -59,6 +62,7 @@ impl CatalogChanges {
             structure_revision: self.structure,
             queue_revision: queue_content,
             queue_structure_revision: self.queue_structure,
+            queue_filter_revision: self.queue_filter,
             album_revision: self.albums,
             duplicate_group_revision: self.duplicate_groups,
             duplicate_member_revision: self.duplicate_members,
@@ -66,7 +70,7 @@ impl CatalogChanges {
             refresh_track_total: self.structure,
             clear_track_cache: self.library,
             clear_catalog_counts: self.counts || self.structure,
-            clear_queue_count: queue_content,
+            clear_queue_count: self.queue_filter || self.queue_structure,
             clear_playlist_count: self.library || playlist_created,
             clear_duplicate_group_count: self.duplicate_groups,
         }

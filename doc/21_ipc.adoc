@@ -598,14 +598,13 @@ receiver, and disconnecting retires the connection's subscription. The next
 registration or state-changing publication prunes closed registrations.
 
 The Queue state section is constant-size: `{total, current_id, current_position,
-revision, structure_revision}`. It never embeds all occurrence IDs or track
-metadata. `structure_revision` changes only when occurrences are inserted,
-removed or reordered; every such change also advances the content `revision`.
-Queued display-metadata edits, favorites and play counts advance `revision`
-alone, so positional commands and unfiltered occurrence lookups stay valid while
-displayed rows refresh. Changing only the current occurrence updates the Queue
-state-section token without invalidating content pages. Unrelated track edits
-advance Library only. Last-played activity does not invalidate Queue unless a
+revision, structure_revision, filter_revision}`. It never embeds all occurrence IDs or track
+metadata. `structure_revision` changes when occurrences are inserted, removed or
+reordered. `filter_revision` tracks changes to queued title, artist, album or
+file name. Both kinds of change advance the display `revision`. Favorites and
+play counts advance only the display revision. Changing only the current occurrence
+updates the Queue state-section token and preserves query freshness. Unrelated
+track edits advance Library only. Last-played activity affects Queue only when a
 displayed field, such as play count, changes. Reapplying identical metadata or
 favorites, including a forced scan that keeps the same displayed values, does not
 advance the queue content revision.
@@ -703,11 +702,11 @@ Playlist summaries use the summary catalog only; full entry rows use
 `playlist_metadata = {playlist_id, revision}` plus their scoped content/lifetime
 token. Unfiltered compact entry locations use only their content token; filtered
 locations also use scoped metadata, with the same library fallback as full rows.
-Queue display rows use queue content (`revisions.queue`); unfiltered rows also
-select queue structure (`revisions.queue_structure`, `QueueState.structure_revision`
-in snapshots), so content-only changes refresh row values without invalidating
-positions. Unfiltered compact identity and location reads use `revisions.queue_structure`
-only (see below). Unrelated Library changes do not invalidate queue
+Queue display reads select `revisions.queue` for row payloads. Queue rows, compact
+identities, locations and count-only pages select `revisions.queue_structure` for
+occurrence coordinates. Filtered reads also select `revisions.queue_filter` for
+match membership and ranks. Display-only updates preserve filtered and unfiltered
+counts, positions and identity reads. Unrelated Library changes preserve queue
 queries. Duplicate groups use `duplicate_groups`; members
 use library, `duplicate_members`, and `revisions.queue`. Playlist reference changes
 advance member facts, while playlist names and order do not.
@@ -782,8 +781,8 @@ from 1 through 256 and reject zero or larger values.
 To traverse consistently, capture the first batch's query revisions and supply
 them as `expected` on later requests. The same query-owned stamp validates
 track batches (library), playlist-summary batches (catalog only), queue batches
-(queue content), and playlist-entry batches (scoped metadata plus scoped
-content/lifetime, with the library fallback described above).
+(display, structure, and search inputs when filtered), and playlist-entry batches
+(scoped metadata plus scoped content/lifetime, with the library fallback described above).
 Queue and playlist-entry batches return `BatchContinuation` values. Pass the
 complete previous `next` unchanged as `after`; do not construct one from a page's
 filtered rank or substitute rank for its original position/id. A continuation's
@@ -813,11 +812,13 @@ If creation fails after a successful scan, those committed changes remain visibl
 `QueuePage {query, offset, limit}` returns `Page<QueueRow>` in queue order. Each row
 is `{id, position, offset, track}`: `track.id` identifies the track, `id` identifies
 the queue occurrence, `position` identifies its original zero-based occurrence
-order, and `offset` is its rank among query matches.
+order, and `offset` is its rank among query matches. A zero limit returns only
+the total and selects the same revisions as compact identity reads.
 `QueueBatch {query, after, limit, expected}` uses a
 `{cursor: {position,id}, offset, scope}` continuation. Its `offset` is the next
-matching rank, never the SQL keyset position. Queue content validates both
-unfiltered and filtered batches; bitrate-bearing payloads also select bitrate.
+matching rank, never the SQL keyset position. Full row batches select display
+and structure revisions, plus the filter revision when filtered and the bitrate
+revision for their payloads.
 Playback-only selection changes do not interrupt traversal.
 
 `QueueIdentityPage {query, offset, limit}` starts selection at a matching rank.
@@ -835,9 +836,8 @@ next match is far away.
 most 256 requested occurrence IDs. It deduplicates repeated IDs, omits missing,
 filtered-out, and non-queue entries, and returns matches in queue order.
 For these identity projections, `position` is absolute and `offset` is the zero-based rank
-among all matches, not among the requested IDs. Unfiltered requests select the
-queue `structure_revision`; filtered requests select the content `revision`,
-because queued title, artist, album or file-name edits can change match ranks.
+among all matches, not among the requested IDs. These reads select
+`structure_revision` and also `filter_revision` when filtered.
 These projections omit the bitrate revision. Discard late results when the filter,
 request generation, or captured revision is no longer current.
 
@@ -990,7 +990,7 @@ insertion slot after removing the distinct selection, in
 an empty selection succeeds after the revision check, without checking the
 insertion index. Core rejects stale revisions before changing positions; clients
 must refresh and choose a new target rather than replaying the old index. A
-successful move advances both queue revisions only if order changes.
+successful move advances the queue structure and display revisions only if order changes.
 
 After a confirmed structural queue commit, Core advances both in-memory queue
 revisions once, before refreshing projections. Store transactions do not persist
