@@ -41,22 +41,11 @@ pub(super) enum Action {
     /// Open the desktop, or play one local audio file in a small window.
     #[cfg(feature = "gui")]
     Gui { path: Option<PathBuf> },
+    /// Open the terminal UI, or play one local audio file in the terminal.
+    #[cfg(feature = "tui")]
+    Tui { path: Option<PathBuf> },
     /// Run the Core service in the foreground, independently of the desktop.
     Serve { paths: Vec<PathBuf> },
-    /// Open the terminal UI, starting an independent Core service if absent.
-    #[cfg(feature = "tui")]
-    Tui,
-    /// Play one local audio file to completion in this process.
-    PlayFile {
-        #[arg(value_name = "FILE")]
-        path: PathBuf,
-        /// Exact PipeWire device name from `rivu playback devices`.
-        #[arg(long, value_name = "NAME")]
-        device: Option<String>,
-        /// Initial playback speed as a multiplier (0.5–2.0).
-        #[arg(long, value_parser = parse_finite_speed)]
-        speed: Option<f64>,
-    },
     /// Show playback and library state from the running instance.
     Status,
     /// Inspect or cancel retained background tasks.
@@ -642,7 +631,7 @@ impl Args {
             #[cfg(feature = "gui")]
             Some(Action::Gui { .. }) => true,
             #[cfg(feature = "tui")]
-            Some(Action::Tui) => true,
+            Some(Action::Tui { .. }) => true,
             _ => false,
         };
         if self.json && persistent {

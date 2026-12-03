@@ -12,23 +12,10 @@ use gpui::{
     TitlebarOptions, Window, WindowBounds, WindowOptions, canvas, div, prelude::FluentBuilder, px,
     rgb, size,
 };
+use rivu_presentation::audition::{AuditionCommand, AuditionEvent, Playback};
 use rivu_presentation::i18n::Localizer;
 use rivu_presentation::time::format_time;
 use rivu_ui::{IconButton, IconButtonDensity, IconButtonStyle, Slider, SliderInput, SliderKey};
-
-pub enum AuditionCommand {
-    Pause(bool),
-    Seek { seconds: f64, revision: u64 },
-    Stop,
-    Speed(f64),
-}
-
-pub enum AuditionEvent {
-    Started(Option<f64>),
-    Position { revision: u64, seconds: f64 },
-    Ended,
-    Failed(String),
-}
 
 /// Run a single-file player in the calling process, without attaching to Core.
 pub fn run<S, C>(
@@ -98,17 +85,13 @@ struct Audition {
     filename: SharedString,
     play_label: SharedString,
     pause_label: SharedString,
+    repeat_label: SharedString,
     seek_label: SharedString,
     speed_label: SharedString,
     control: Option<Control>,
     error: Option<SharedString>,
     control_error: Option<SharedString>,
-    ready: bool,
-    paused: bool,
-    duration: Option<f64>,
-    position: f64,
-    revision: u64,
-    speed: f64,
+    playback: Playback,
     speed_hold: Option<gpui::Task<()>>,
     preview: Option<f64>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -131,17 +114,13 @@ impl Audition {
             filename,
             play_label: i18n.text("gl-play").to_owned().into(),
             pause_label: i18n.text("gl-pause").to_owned().into(),
+            repeat_label: i18n.text("gl-repeat-one").to_owned().into(),
             seek_label: i18n.text("gl-seek-position").to_owned().into(),
             speed_label: i18n.text("gl-playback-speed").to_owned().into(),
             control,
             error,
             control_error: None,
-            ready: false,
-            paused: false,
-            duration: None,
-            position: 0.,
-            revision: 0,
-            speed: 1.0,
+            playback: Playback::default(),
             speed_hold: None,
             preview: None,
             bounds: Rc::default(),
@@ -178,20 +157,31 @@ impl Audition {
         cx: &mut Context<Self>,
     ) -> bool {
         match event {
-            Some(AuditionEvent::Started(duration)) => {
-                self.duration = duration.filter(|value| value.is_finite() && *value > 0.);
-                self.ready = true;
-            }
-            Some(AuditionEvent::Position { revision, seconds }) if revision == self.revision => {
-                self.position = seconds;
+            Some(AuditionEvent::Started(duration)) => self.playback.started(duration),
+            Some(AuditionEvent::Position { revision, seconds }) => {
+                if !self.playback.update_position(revision, seconds) {
+                    return true;
+                }
             }
             Some(AuditionEvent::Ended) => {
-                window.remove_window();
-                return false;
+                match self.playback.restart(|generation| {
+                    anyhow::ensure!(
+                        Self::submit(&self.control, AuditionCommand::Restart(generation))?,
+                        "Could not restart playback"
+                    );
+                    Ok::<_, anyhow::Error>(())
+                }) {
+                    Ok(true) => self.control_error = None,
+                    Ok(false) => {
+                        window.remove_window();
+                        return false;
+                    }
+                    Err(error) => self.error = Some(error.to_string().into()),
+                }
+                self.preview = None;
             }
             Some(AuditionEvent::Failed(message)) => self.error = Some(message.into()),
             None => self.error = Some("Audio worker stopped before playback completed".into()),
-            _ => return true,
         }
         if self.error.is_some() {
             self.preview = None;
@@ -203,14 +193,16 @@ impl Audition {
         self.error.is_none()
     }
 
-    fn send(&mut self, command: AuditionCommand) -> bool {
-        let Some(control) = &self.control else {
-            return false;
-        };
-        match control(command) {
-            Ok(accepted) => {
+    fn submit(control: &Option<Control>, command: AuditionCommand) -> Result<bool> {
+        control.as_ref().map_or(Ok(false), |send| send(command))
+    }
+
+    fn record_control_result(&mut self, result: Result<bool>) -> bool {
+        match result {
+            Ok(false) => false,
+            Ok(true) => {
                 self.control_error = None;
-                accepted
+                true
             }
             Err(error) => {
                 self.control_error = Some(error.to_string().into());
@@ -220,24 +212,52 @@ impl Audition {
     }
 
     fn toggle(&mut self, cx: &mut Context<Self>) {
-        if self.ready && self.error.is_none() {
-            let paused = !self.paused;
-            if self.send(AuditionCommand::Pause(paused)) {
-                self.paused = paused;
+        if self.error.is_none() {
+            let result = self
+                .playback
+                .toggle(|paused| Self::submit(&self.control, AuditionCommand::Pause(paused)));
+            if !matches!(result, Ok(false)) {
+                self.record_control_result(result);
+                cx.notify();
             }
+        }
+    }
+
+    fn toggle_repeat(&mut self, cx: &mut Context<Self>) {
+        if self.error.is_none() {
+            self.playback.toggle_repeat();
             cx.notify();
         }
     }
 
     fn pointer_position(&self, pointer: gpui::Point<Pixels>) -> Option<f64> {
-        Some(f64::from(Slider::value_at(self.bounds.get(), pointer)?) * self.duration?)
+        Some(f64::from(Slider::value_at(self.bounds.get(), pointer)?) * self.playback.duration()?)
     }
 
     fn seek(&mut self, seconds: f64, cx: &mut Context<Self>) {
-        let revision = self.revision + 1;
-        if self.send(AuditionCommand::Seek { seconds, revision }) {
-            self.revision = revision;
-            self.position = seconds;
+        let result = self.playback.seek(seconds, |seconds, revision| {
+            Self::submit(&self.control, AuditionCommand::Seek { seconds, revision })
+        });
+        self.record_control_result(result);
+        cx.notify();
+    }
+
+    fn adjust_speed(&mut self, delta: f64, cx: &mut Context<Self>) {
+        if self.error.is_some() {
+            return;
+        }
+        let result = self.playback.adjust_speed(delta, |speed| {
+            Self::submit(&self.control, AuditionCommand::Speed(speed))
+        });
+        if matches!(result, Ok(false)) {
+            return;
+        }
+        if self.record_control_result(result) {
+            self.speed_hold = super::playback::hold_normal_speed(
+                self.playback.speed(),
+                |this| &mut this.speed_hold,
+                cx,
+            );
         }
         cx.notify();
     }
@@ -246,7 +266,9 @@ impl Audition {
 impl Render for Audition {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = rivu_ui::theme::palette(cx);
-        let position = self.preview.unwrap_or(self.position);
+        let position = self.preview.unwrap_or(self.playback.position());
+        let speed = self.playback.speed();
+        let duration = self.playback.duration();
         let root = div()
             .id("audition")
             .track_focus(&self.focus)
@@ -272,20 +294,9 @@ impl Render for Audition {
                 if let Some(delta) =
                     rivu_presentation::keyboard::speed_delta(event.keystroke.key.as_str(), keys)
                 {
-                    let speed = rivu_format::playback_speed::adjust(this.speed, delta);
                     window.prevent_default();
                     cx.stop_propagation();
-                    if this.ready && this.error.is_none() && speed != this.speed {
-                        if this.send(AuditionCommand::Speed(speed)) {
-                            this.speed = speed;
-                            this.speed_hold = super::playback::hold_normal_speed(
-                                speed,
-                                |this| &mut this.speed_hold,
-                                cx,
-                            );
-                        }
-                        cx.notify();
-                    }
+                    this.adjust_speed(delta, cx);
                     return;
                 }
                 if modifiers != Modifiers::default() {
@@ -295,6 +306,10 @@ impl Render for Audition {
                     window.prevent_default();
                     cx.stop_propagation();
                     this.toggle(cx);
+                } else if event.keystroke.key == "r" && !event.is_held {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    this.toggle_repeat(cx);
                 } else if event.keystroke.key == "escape" && this.preview.take().is_some() {
                     cx.notify();
                 }
@@ -342,9 +357,9 @@ impl Render for Audition {
                                 .clone(),
                         ),
                     )
-                    .when(self.speed != 1.0 || self.speed_hold.is_some(), |row| {
+                    .when(speed != 1.0 || self.speed_hold.is_some(), |row| {
                         row.child(
-                            super::playback::speed_badge(palette, self.speed, cx)
+                            super::playback::speed_badge(palette, speed, cx)
                                 .id("audition-speed")
                                 .tooltip(rivu_ui::text_tooltip(self.speed_label.clone())),
                         )
@@ -353,7 +368,7 @@ impl Render for Audition {
         if let Some(error) = &self.error {
             return root.child(div().text_sm().overflow_hidden().child(error.clone()));
         }
-        let playing = self.ready && !self.paused;
+        let playing = self.playback.ready() && !self.playback.paused();
         let toggle = IconButton::new(
             "toggle",
             if playing { "󰏤" } else { "" },
@@ -363,7 +378,7 @@ impl Render for Audition {
                 self.play_label.clone()
             },
         )
-        .enabled(self.ready)
+        .enabled(self.playback.ready())
         .build(
             IconButtonStyle::Quiet,
             IconButtonDensity::Regular,
@@ -371,14 +386,22 @@ impl Render for Audition {
             |this, _, cx| this.toggle(cx),
         )
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        let repeat = IconButton::new("repeat", "󰑘", self.repeat_label.clone())
+            .toggled(self.playback.repeat())
+            .build(
+                IconButtonStyle::Quiet,
+                IconButtonDensity::Regular,
+                cx,
+                |this, _, cx| this.toggle_repeat(cx),
+            )
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         let bounds = self.bounds.clone();
         let slider = Slider::new(
             "seek",
-            self.duration
-                .map_or(0., |duration| (position / duration) as f32),
+            duration.map_or(0., |duration| (position / duration) as f32),
             self.seek_label.clone(),
         )
-        .disabled(self.duration.is_none())
+        .disabled(duration.is_none())
         .dragging(self.preview.is_some())
         .render(cx, |this, input, _, cx| match input {
             SliderInput::PointerDown { position, .. } => {
@@ -388,15 +411,10 @@ impl Render for Audition {
             }
             SliderInput::Key(key) => {
                 this.preview = None;
-                if let Some(duration) = this.duration {
+                if let Some(duration) = this.playback.duration() {
                     let seconds = match key {
                         SliderKey::Decrease | SliderKey::Increase => {
-                            let seconds = this.position + super::playback::seek_slider_delta(key);
-                            if key == SliderKey::Decrease {
-                                seconds.max(0.)
-                            } else {
-                                seconds.min(duration)
-                            }
+                            this.playback.position() + super::playback::seek_slider_delta(key)
                         }
                         SliderKey::Start => 0.,
                         SliderKey::End => duration,
@@ -410,7 +428,7 @@ impl Render for Audition {
                 .absolute()
                 .inset_0(),
         );
-        let time = match self.duration {
+        let time = match duration {
             Some(duration) => format!("{} / {}", format_time(position), format_time(duration)),
             None => format_time(position),
         };
@@ -420,6 +438,7 @@ impl Render for Audition {
                 .items_center()
                 .gap_2()
                 .child(toggle.flex_shrink_0())
+                .child(repeat.flex_shrink_0())
                 .child(div().flex_1().min_w_0().child(slider))
                 .child(div().flex_shrink_0().text_sm().child(time)),
         )

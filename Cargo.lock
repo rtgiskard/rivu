@@ -1374,6 +1374,7 @@ dependencies = [
  "crossterm_winapi",
  "derive_more",
  "document-features",
+ "futures-core",
  "mio",
  "parking_lot 0.12.5",
  "rustix",
@@ -5554,8 +5555,12 @@ name = "rivu-tui"
 version = "0.2.40"
 dependencies = [
  "anyhow",
+ "async-io",
+ "async-signal",
  "crossbeam-channel",
  "crossterm",
+ "futures",
+ "libc",
  "parking_lot 0.13.0",
  "ratatui",
  "rivu",

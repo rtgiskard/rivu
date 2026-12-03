@@ -9,9 +9,14 @@ rivu-client = { path = "../rivu-client" }
 rivu-protocol = { path = "../rivu-protocol" }
 rivu-format = { path = "../rivu-format", default-features = false }
 rivu-presentation = { path = "../rivu-presentation" }
+rivu-utils = { path = "../rivu-utils", default-features = false, features = ["terminal"] }
 anyhow = "1"
+async-io = "2"
+async-signal = "0.2"
 crossbeam-channel = "0.5"
-crossterm = "0.29"
+crossterm = { version = "0.29", features = ["event-stream"] }
+futures = "0.3"
+libc = "0.2"
 parking_lot = "0.13"
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "crossterm_0_29", "std"] }
 signal-hook = "0.4.5"

@@ -1,7 +1,8 @@
 mod args;
+#[cfg(any(feature = "gui", feature = "tui"))]
+mod audition;
 mod library;
 mod output;
-mod play_file;
 mod processing;
 mod processing_setup;
 mod tasks;
@@ -124,18 +125,11 @@ fn execute(args: Args, i18n: Localizer) -> Result<()> {
         OutputMode::Text
     };
     let command = match action {
-        Action::PlayFile {
-            path,
-            device,
-            speed,
-        } => {
-            return play_file::run(path, device, speed, &config_path);
-        }
         Action::Processing(action) => return processing::run(&i18n, &data_dir, action, mode),
         #[cfg(feature = "gui")]
         Action::Gui { path } => {
             return match path {
-                Some(path) => play_file::run_window(client_path(path)?, &config_path),
+                Some(path) => audition::run_window(client_path(path)?, &config_path),
                 None => App::open_gui(data_dir, config_path),
             };
         }
@@ -148,7 +142,12 @@ fn execute(args: Args, i18n: Localizer) -> Result<()> {
             .run();
         }
         #[cfg(feature = "tui")]
-        Action::Tui => return App::open_tui(data_dir, config_path),
+        Action::Tui { path } => {
+            return match path {
+                Some(path) => audition::run_terminal(client_path(path)?, &config_path),
+                None => App::open_tui(data_dir, config_path),
+            };
+        }
         Action::Library(action) => {
             return library::run(&i18n, &data_dir, &config_path, action, mode);
         }

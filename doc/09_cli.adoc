@@ -2,15 +2,15 @@
 :toc:
 :toclevels: 2
 
-Start a shared instance with `rivu serve`, or open the GUI or TUI, before
-issuing commands that control the shared player. Use `rivu play-file` to play a
-local file independently. See link:00_getting_started.adoc[Getting started] for
-installation, instance selection and data directories.
+Start a shared instance with `rivu serve`, `rivu gui`, or `rivu tui` before
+issuing commands that control the shared player. To play a file independently,
+see <<single-file-playback>>. For installation, instance
+selection, and data directories, see link:00_getting_started.adoc[Getting started].
 
 == Command conventions
 
 anchor:cli-command-conventions[]
-Control commands require a running core. `play-file`, `library probe`,
+Control commands require a running Core. Single-file playback, `library probe`,
 `library tags`, `playback devices`, and `processing setup` also work without
 Core (`processing setup` contacts it only with `--activate`). Use `rivu -h` for
 concise help, `rivu --help` for startup details, or a subcommand's `--help` for
@@ -81,26 +81,34 @@ See also link:02_library.adoc#cli-output[Library result shapes],
 link:21_ipc.adoc#request-failures-and-completion[IPC request outcomes], and
 link:01_config.adoc#logging-and-diagnostics[logging and diagnostics].
 
-[[play-file]]
-== Play a local file once
+[[single-file-playback]]
+== Single-file playback
 
 [source,sh]
 ----
-rivu play-file "$HOME/Music/example.flac"
-rivu play-file --device 'PipeWire: your-device-name' "$HOME/Music/example.flac"
-rivu play-file --speed 1.25 "$HOME/Music/example.flac"
+rivu gui -- "$HOME/Music/example.flac"
+rivu tui -- "$HOME/Music/example.flac"
 ----
 
-The foreground process plays one local audio file once and exits with status 0
-when playback finishes. `--speed` sets the initial multiplier from 0.5× to 2×.
-In a foreground terminal, `{` and `}` lower and raise the speed by 0.05× and
-print the new multiplier to stderr. Press Ctrl+C to stop early. File, decoder,
-and output errors go to stderr and exit with status 1.
+Both commands play one local audio file. By default, the desktop window closes
+or the terminal player exits when playback finishes. Without a file, `rivu gui`
+and `rivu tui` open their normal interfaces.
 
-The command follows the system's default PipeWire sink unless `--device` selects
-an exact name from `rivu playback devices` for this invocation. An unavailable
-device causes playback to fail. The command reads the selected configuration for
-volume, channel mixing, media read buffer, and FFmpeg access.
-It starts its own PipeWire stream and leaves Rivu's library, queue, listening
-history, and application files untouched. A running `rivu serve` continues to
-manage its own playback. PipeWire can mix the two streams when they use the same sink.
+In the small desktop window, press Space to pause or resume, drag the progress
+bar to seek, and close the window to stop early. In the foreground interactive
+terminal, press Space to pause or resume, Ctrl+Left or Ctrl+Right to seek
+backward or forward by five seconds, and `q` or Ctrl+C to stop early. The
+terminal player shows the speed in parentheses immediately after the playback
+time on the same line. In either player, `{` and `}` lower or raise playback
+speed by 0.05× within 0.5–2×.
+
+To repeat the file, click the repeat icon next to Play/Pause in the desktop
+window or press `r` in the terminal player. The desktop icon is highlighted
+while repeat is on, and the terminal shows `↻` after the time and speed. At the
+end of the file, playback starts again from the beginning. Toggle repeat off
+to close the player at the next end of the file. Each new single-file session
+starts with repeat off.
+
+Single-file playback uses its own audio stream without starting or connecting
+to Core. It leaves the shared player's library, queue, and listening history
+untouched. PipeWire can mix the two streams when they use the same sink.

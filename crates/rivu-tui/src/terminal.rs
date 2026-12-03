@@ -1,7 +1,10 @@
+mod audition;
 mod paged;
 mod render;
 mod state;
 mod worker;
+
+pub use audition::run_audition;
 
 use render::{draw, draw_loading};
 use state::{KeyAction, NoticeKind, TuiState, resolve_key};
@@ -48,6 +51,27 @@ pub fn run(
 ) -> Result<()> {
     let termination = TerminalTermination::new().context("register terminal shutdown signals")?;
     let i18n = Arc::new(Localizer::for_terminal(language));
+    with_terminal(|terminal| {
+        run_loop(
+            data_dir,
+            terminal,
+            i18n,
+            &termination.requested,
+            startup,
+            |timeout| {
+                if event::poll(timeout)? {
+                    event::read().map(Some)
+                } else {
+                    Ok(None)
+                }
+            },
+        )
+    })
+}
+
+fn with_terminal(
+    run: impl FnOnce(&mut Terminal<CrosstermBackend<Stdout>>) -> Result<()>,
+) -> Result<()> {
     let mut restore = TerminalRestoreGuard::new()?;
     execute!(restore.stdout, EnterAlternateScreen)?;
     // Printable Space needs all-keys reporting to carry its repeat event type.
@@ -64,20 +88,7 @@ pub fn run(
     restore.keyboard_flags_pushed = true;
     let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend)?;
-    let result = run_loop(
-        data_dir,
-        &mut terminal,
-        i18n,
-        &termination.requested,
-        startup,
-        |timeout| {
-            if event::poll(timeout)? {
-                event::read().map(Some)
-            } else {
-                Ok(None)
-            }
-        },
-    );
+    let result = run(&mut terminal);
     drop(terminal);
     let cleanup = restore.restore();
     match result {
