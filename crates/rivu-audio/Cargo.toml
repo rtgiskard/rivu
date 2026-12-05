@@ -21,6 +21,10 @@ rivu-protocol = { path = "../rivu-protocol" }
 rivu-shm = { path = "../rivu-shm" }
 anyhow = "1"
 async-channel = "2"
+bytemuck = "1"
+memmap2 = "0.9"
+rustix = { version = "1", features = ["fs"] }
+tempfile = "3.27"
 async-io = "2"
 crossbeam-channel = "0.5"
 futures = "0.3"
@@ -43,7 +47,6 @@ pipewire = { version = "0.10.1", features = ["v1_2_0"] }
 
 [dev-dependencies]
 hound = "3.5"
-tempfile = "3.27"
 rivu-utils = { path = "../rivu-utils", default-features = false, features = ["test-support"] }
 
 [build-dependencies]

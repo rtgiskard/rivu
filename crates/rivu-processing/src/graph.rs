@@ -584,7 +584,16 @@ impl Engine {
         }
         renderer.finish(cancel)?;
         on_processing();
-        let mut builder = audio::PcmBuilder::new(self.rate, Arc::clone(&self.layout), budget)?;
+        let expected_frames = renderer
+            .format()
+            .estimated_frames()
+            .map(|frames| frames.saturating_add(node.frames));
+        let mut builder = audio::PcmBuilder::with_expected_frames(
+            self.rate,
+            Arc::clone(&self.layout),
+            budget,
+            expected_frames,
+        )?;
         let frames = self.decode(target, renderer, None, cancel, |_, block, _| {
             builder.push(block)
         })?;
@@ -606,7 +615,12 @@ impl Engine {
         if let Some(pcm) = self.alias(target).cloned() {
             return Ok(GraphPcm { pcm, start_frame });
         }
-        let mut builder = audio::PcmBuilder::new(self.rate, Arc::clone(&self.layout), budget)?;
+        let mut builder = audio::PcmBuilder::with_expected_frames(
+            self.rate,
+            Arc::clone(&self.layout),
+            budget,
+            Some(self.nodes[target].frames),
+        )?;
         self.stream(target, None, cancel, |_, block| builder.push(block))?;
         Ok(GraphPcm {
             pcm: builder.finish()?,
@@ -1389,7 +1403,14 @@ pub(super) fn execute_native(
             } else {
                 -i64::try_from(latency)?
             };
-            let mut builder = audio::PcmBuilder::new(rate, layout, budget)?;
+            let tail = if standalone {
+                0
+            } else {
+                engine.nodes[index].frames
+            };
+            let expected_frames = estimated_frames.map(|frames| frames.saturating_add(tail));
+            let mut builder =
+                audio::PcmBuilder::with_expected_frames(rate, layout, budget, expected_frames)?;
             let frames =
                 engine.decode(index, renderer, None, cancel, |position, block, frames| {
                     if standalone {

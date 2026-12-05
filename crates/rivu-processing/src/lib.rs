@@ -340,6 +340,17 @@ fn complete_prepared_nodes(
 
 impl Service {
     pub fn new() -> Self {
+        Self::with_budget(audio::PcmBudget::new(MEMORY_LIMIT))
+    }
+
+    pub fn with_spill_directory(directory: std::path::PathBuf) -> Self {
+        Self::with_budget(audio::PcmBudget::with_spill_directory(
+            MEMORY_LIMIT,
+            directory,
+        ))
+    }
+
+    fn with_budget(budget: Arc<audio::PcmBudget>) -> Self {
         let (sender, receiver) = bounded(8);
         Self {
             sender,
@@ -351,7 +362,7 @@ impl Service {
             history: Default::default(),
             next_id: 1,
             reclaimer: None,
-            budget: audio::PcmBudget::new(MEMORY_LIMIT),
+            budget,
             audition: None,
             resume_worker: None,
             #[cfg(any(test, feature = "test-support"))]
@@ -1303,10 +1314,11 @@ impl Service {
                             vocals.frames(),
                             cancel,
                         )?;
-                        let mut builder = audio::PcmBuilder::new(
+                        let mut builder = audio::PcmBuilder::with_expected_frames(
                             vocals.sample_rate(),
                             Arc::clone(vocals.layout()),
                             budget,
+                            Some(vocals.frames()),
                         )?;
                         let channels = usize::from(vocals.channels());
                         let mut mixed = vec![0.0; 4096.min(vocals.frames()) as usize * channels];

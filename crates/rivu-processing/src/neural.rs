@@ -573,11 +573,13 @@ fn run_model(
                                         .map(|bytes| f32::from_le_bytes(*bytes)),
                                 );
                                 if builders[index].is_none() {
-                                    builders[index] = Some(audio::PcmBuilder::new(
-                                        input.sample_rate(),
-                                        Arc::clone(input.layout()),
-                                        Arc::clone(&budget),
-                                    )?);
+                                    builders[index] =
+                                        Some(audio::PcmBuilder::with_expected_frames(
+                                            input.sample_rate(),
+                                            Arc::clone(input.layout()),
+                                            Arc::clone(&budget),
+                                            Some(input.frames()),
+                                        )?);
                                 }
                                 builders[index].as_mut().unwrap().push(&decoded)?;
                             } else {

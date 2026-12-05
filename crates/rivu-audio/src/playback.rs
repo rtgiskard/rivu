@@ -3428,6 +3428,33 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn file_backed_audition_plays_queued_frames_after_source_release() {
+        let directory = tempfile::tempdir().unwrap();
+        let original = pcm_samples(64);
+        let (mut playback, mut render) = test_playback_selected(original.path(), None);
+        let budget = crate::PcmBudget::with_spill_directory(32 << 20, directory.path().to_owned());
+        let mut builder =
+            crate::PcmBuilder::new(8_000, Arc::from(playback.source.layout()), budget).unwrap();
+        let block = [0.25; 4096];
+        for _ in 0..1024 {
+            builder.push(&block).unwrap();
+        }
+        builder.push(&[-0.5, 0.75]).unwrap();
+        let pcm = builder.finish().unwrap();
+        assert!(pcm.is_file_backed());
+        let tail = pcm.slice_frames(pcm.frames() - 3, 3).unwrap();
+        drop(pcm);
+        let source = Source::from_pcm(tail, 0.0).unwrap();
+        let original_source = std::mem::replace(&mut playback.source, source);
+        playback.fill().unwrap();
+        playback.source = original_source;
+
+        let mut audible = [1.0; 4];
+        render(&mut audible, 0);
+        assert_eq!(audible, [0.25, -0.5, 0.75, 0.0]);
+    }
+
+    #[test]
     fn audition_renders_actual_pcm_and_retains_source_metadata() {
         let original = pcm_level(320, 3277);
         let (mut source, _) = test_playback_selected(original.path(), None);

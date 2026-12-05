@@ -321,7 +321,7 @@ impl CoreRuntime {
             active_optimization: None,
             active_source_tags: None,
             pending_written_source: None,
-            processing: rivu_processing::Service::new(),
+            processing: rivu_processing::Service::with_spill_directory(data_dir.to_owned()),
             pending_processing_audition: None,
             pending_processing_resume: None,
             neural_activations: processing::NeuralActivations::default(),

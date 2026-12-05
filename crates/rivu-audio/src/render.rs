@@ -28,7 +28,7 @@ impl RenderFormat {
         self.layout.len() as u16
     }
 
-    /// Admission estimate only; decoding still enforces its actual byte limit.
+    /// Frame estimate for progress reporting and retained PCM storage selection.
     pub fn estimated_frames(&self) -> Option<u64> {
         self.duration
             .filter(|duration| duration.is_finite() && *duration >= 0.0)
@@ -262,10 +262,11 @@ impl SourceRenderer {
         if let Some(pcm) = self.source.pcm() {
             return Ok(pcm.clone());
         }
-        let mut builder = super::PcmBuilder::new(
+        let mut builder = super::PcmBuilder::with_expected_frames(
             self.format.sample_rate,
             Arc::clone(&self.format.layout),
             budget,
+            self.format.estimated_frames(),
         )?;
         while let Some(block) = self.next_block(cancelled)? {
             builder.push(block)?;

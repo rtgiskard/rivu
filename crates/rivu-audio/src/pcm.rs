@@ -6,14 +6,23 @@ use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
 };
+use std::{
+    fs::File,
+    io::{BufWriter, Write},
+    path::PathBuf,
+};
 
 const CHUNK_FRAMES: usize = 4096;
+const SPILL_BYTES: u64 = 16 * 1024 * 1024;
+const DISK_HEADROOM: u64 = 256 * 1024 * 1024;
+const DISK_CHECK_STRIDE: u64 = 16 * 1024 * 1024;
 static NEXT_STORAGE_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug)]
 pub struct PcmBudget {
     limit: u64,
     used: AtomicU64,
+    spill_directory: Option<PathBuf>,
 }
 
 impl PcmBudget {
@@ -21,6 +30,15 @@ impl PcmBudget {
         Arc::new(Self {
             limit,
             used: AtomicU64::new(0),
+            spill_directory: None,
+        })
+    }
+
+    pub fn with_spill_directory(limit: u64, directory: PathBuf) -> Arc<Self> {
+        Arc::new(Self {
+            limit,
+            used: AtomicU64::new(0),
+            spill_directory: Some(directory),
         })
     }
 
@@ -62,9 +80,15 @@ struct Chunk {
 }
 
 #[derive(Debug)]
+enum Backing {
+    Memory(Vec<Chunk>),
+    File(memmap2::Mmap),
+}
+
+#[derive(Debug)]
 struct Storage {
     id: u64,
-    chunks: Vec<Chunk>,
+    backing: Backing,
     layout: Arc<[Channel]>,
     _directory: Reservation,
 }
@@ -114,12 +138,16 @@ impl PcmAudio {
 
     pub fn retained_bytes(&self) -> u64 {
         self.storage._directory.bytes
-            + self
-                .storage
-                .chunks
-                .iter()
-                .map(|chunk| chunk._reservation.bytes)
-                .sum::<u64>()
+            + match &self.storage.backing {
+                Backing::Memory(chunks) => {
+                    chunks.iter().map(|chunk| chunk._reservation.bytes).sum()
+                }
+                Backing::File(_) => 0u64,
+            }
+    }
+
+    pub fn is_file_backed(&self) -> bool {
+        matches!(self.storage.backing, Backing::File(_))
     }
 
     /// Borrows contiguous complete frames from `start`, bounded by this PCM view.
@@ -135,7 +163,15 @@ impl PcmAudio {
     }
 
     fn storage_block(&self, sample: usize, chunk_samples: usize) -> &[f32] {
-        &self.storage.chunks[sample / chunk_samples].samples[sample % chunk_samples..]
+        match &self.storage.backing {
+            Backing::Memory(chunks) => {
+                &chunks[sample / chunk_samples].samples[sample % chunk_samples..]
+            }
+            Backing::File(map) => {
+                let samples: &[f32] = bytemuck::cast_slice(map.as_ref());
+                &samples[sample..samples.len().min(sample + chunk_samples)]
+            }
+        }
     }
 
     /// Copies complete frames into caller-owned storage, without allocating.
@@ -175,9 +211,52 @@ impl PcmAudio {
     }
 }
 
+fn available_disk_bytes(file: &File) -> Result<u64> {
+    let stats = rustix::fs::fstatvfs(file).context("Checking free space for processing PCM")?;
+    Ok(stats.f_bavail.saturating_mul(stats.f_frsize))
+}
+
+fn disk_write_allowance(available: u64, required: u64) -> Result<u64> {
+    let writable = available.saturating_sub(DISK_HEADROOM);
+    if writable < required {
+        bail!(
+            "Insufficient disk space for processing PCM ({available} bytes available, {required} bytes to write, {DISK_HEADROOM} bytes reserved)"
+        );
+    }
+    Ok(writable.min(DISK_CHECK_STRIDE))
+}
+
+struct SpillFile {
+    writer: BufWriter<File>,
+    allowance: u64,
+}
+
+impl SpillFile {
+    fn write_checked(
+        &mut self,
+        mut bytes: &[u8],
+        mut free_space: impl FnMut(&File) -> Result<u64>,
+    ) -> Result<()> {
+        while !bytes.is_empty() {
+            if self.allowance == 0 {
+                // Include earlier buffered writes in the filesystem's reported usage.
+                self.writer.flush()?;
+                self.allowance =
+                    disk_write_allowance(free_space(self.writer.get_ref())?, bytes.len() as u64)?;
+            }
+            let count = bytes.len().min(self.allowance as usize);
+            self.writer.write_all(&bytes[..count])?;
+            self.allowance -= count as u64;
+            bytes = &bytes[count..];
+        }
+        Ok(())
+    }
+}
+
 pub struct PcmBuilder {
     budget: Arc<PcmBudget>,
     chunks: Vec<Chunk>,
+    file: Option<SpillFile>,
     directory: Reservation,
     rate: u32,
     layout: Arc<[Channel]>,
@@ -188,6 +267,15 @@ pub struct PcmBuilder {
 
 impl PcmBuilder {
     pub fn new(rate: u32, layout: Arc<[Channel]>, budget: Arc<PcmBudget>) -> Result<Self> {
+        Self::with_expected_frames(rate, layout, budget, None)
+    }
+
+    pub fn with_expected_frames(
+        rate: u32,
+        layout: Arc<[Channel]>,
+        budget: Arc<PcmBudget>,
+        frames: Option<u64>,
+    ) -> Result<Self> {
         if rate == 0 || layout.is_empty() {
             bail!("PCM requires a nonzero sample rate and a nonempty speaker layout");
         }
@@ -202,16 +290,54 @@ impl PcmBuilder {
                 + 2 * std::mem::size_of::<usize>()
                 + std::mem::size_of_val(layout.as_ref())) as u64,
         )?;
-        Ok(Self {
+        let mut builder = Self {
             budget,
             chunks: Vec::new(),
+            file: None,
             directory,
             rate,
             layout,
             frames: 0,
             filled: 0,
             failed: false,
-        })
+        };
+        builder.spill_if_large(frames.unwrap_or(0))?;
+        Ok(builder)
+    }
+
+    fn spill_if_large(&mut self, frames: u64) -> Result<()> {
+        if self.file.is_some() || frames <= SPILL_BYTES / (4 * self.layout.len() as u64) {
+            return Ok(());
+        }
+        let Some(directory) = &self.budget.spill_directory else {
+            return Ok(());
+        };
+        let expected_bytes = frames
+            .checked_mul(4 * self.layout.len() as u64)
+            .context("Processing PCM byte count overflows")?;
+        let file = tempfile::tempfile_in(directory).context("Creating temporary processing PCM")?;
+        let mut file = SpillFile {
+            allowance: disk_write_allowance(available_disk_bytes(&file)?, expected_bytes)?,
+            writer: BufWriter::new(file),
+        };
+        let count = self.chunks.len();
+        for (index, chunk) in self.chunks.iter().enumerate() {
+            let samples = if index + 1 == count {
+                &chunk.samples[..self.filled]
+            } else {
+                &chunk.samples
+            };
+            file.write_checked(bytemuck::cast_slice(samples), available_disk_bytes)
+                .context("Moving processing PCM to disk")?;
+        }
+        let directory_bytes = (self.chunks.capacity() * std::mem::size_of::<Chunk>()) as u64;
+        self.chunks = Vec::new();
+        self.directory.bytes -= directory_bytes;
+        self.budget
+            .used
+            .fetch_sub(directory_bytes, Ordering::AcqRel);
+        self.file = Some(file);
+        Ok(())
     }
 
     pub fn push(&mut self, samples: &[f32]) -> Result<()> {
@@ -230,6 +356,14 @@ impl PcmBuilder {
             .checked_add((samples.len() / channels) as u64)
             .context("PCM frame count overflows")?;
         self.failed = true;
+        self.spill_if_large(next_frames)?;
+        if let Some(file) = &mut self.file {
+            file.write_checked(bytemuck::cast_slice(samples), available_disk_bytes)
+                .context("Writing processing PCM")?;
+            self.frames = next_frames;
+            self.failed = false;
+            return Ok(());
+        }
         let capacity = CHUNK_FRAMES * channels;
         let mut remaining = samples;
         while !remaining.is_empty() {
@@ -275,7 +409,18 @@ impl PcmBuilder {
                 id: NEXT_STORAGE_ID
                     .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
                     .map_err(|_| anyhow::anyhow!("PCM content identity exhausted"))?,
-                chunks: self.chunks,
+                backing: match self.file {
+                    Some(mut file) if self.frames != 0 => {
+                        file.writer.flush().context("Flushing processing PCM")?;
+                        // This anonymous file has one writer. Finishing consumes that writer,
+                        // and the immutable mapping keeps the inode alive for every slice.
+                        Backing::File(
+                            unsafe { memmap2::Mmap::map(file.writer.get_ref()) }
+                                .context("Mapping processing PCM")?,
+                        )
+                    }
+                    _ => Backing::Memory(self.chunks),
+                },
                 layout: self.layout,
                 _directory: self.directory,
             }),
@@ -296,6 +441,89 @@ mod tests {
 
     fn mono() -> Arc<[Channel]> {
         Arc::from([Channel::FrontCenter])
+    }
+
+    #[test]
+    fn spill_preserves_threshold_samples_and_slice_lifetime() {
+        let directory = tempfile::tempdir().unwrap();
+        let budget = PcmBudget::with_spill_directory(2 * SPILL_BYTES, directory.path().into());
+        let mut builder = PcmBuilder::new(48_000, stereo(), budget.clone()).unwrap();
+        let base_charge = budget.used_bytes();
+        let block = [0.25; 2 * CHUNK_FRAMES];
+        let frames = SPILL_BYTES / 8;
+        for _ in 0..frames / CHUNK_FRAMES as u64 {
+            builder.push(&block).unwrap();
+        }
+        assert!(builder.file.is_none());
+        builder.push(&[-0.75, 0.5]).unwrap();
+        let pcm = builder.finish().unwrap();
+        assert!(pcm.is_file_backed());
+        assert_eq!(budget.used_bytes(), base_charge);
+        let tail = pcm.slice_frames(frames - 1, 2).unwrap();
+        drop(pcm);
+        let mut samples = [0.0; 4];
+        assert_eq!(tail.read_frames(0, &mut samples), 2);
+        assert_eq!(samples, [0.25, 0.25, -0.75, 0.5]);
+        assert!(directory.path().read_dir().unwrap().next().is_none());
+        drop(tail);
+        assert_eq!(budget.used_bytes(), 0);
+    }
+
+    #[test]
+    fn estimated_large_pcm_writes_from_first_block() {
+        let directory = tempfile::tempdir().unwrap();
+        let budget = PcmBudget::with_spill_directory(4096, directory.path().into());
+        let mut builder =
+            PcmBuilder::with_expected_frames(48_000, mono(), budget, Some(SPILL_BYTES / 4 + 1))
+                .unwrap();
+        builder.push(&[-0.5, 0.25]).unwrap();
+        let pcm = builder.finish().unwrap();
+        assert!(pcm.is_file_backed());
+        assert_eq!(pcm.frame_block(0), &[-0.5, 0.25]);
+    }
+
+    #[test]
+    fn insufficient_space_rejects_estimate_before_first_push() {
+        let directory = tempfile::tempdir().unwrap();
+        let budget = PcmBudget::with_spill_directory(4096, directory.path().into());
+        let result =
+            PcmBuilder::with_expected_frames(48_000, mono(), budget.clone(), Some(u64::MAX / 4));
+        assert!(
+            result
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("Insufficient disk space")
+        );
+        assert_eq!(budget.used_bytes(), 0);
+    }
+
+    #[test]
+    fn spill_rechecks_at_stride_across_separate_writes() {
+        let mut file = SpillFile {
+            writer: BufWriter::new(tempfile::tempfile().unwrap()),
+            allowance: disk_write_allowance(DISK_HEADROOM + DISK_CHECK_STRIDE, DISK_CHECK_STRIDE)
+                .unwrap(),
+        };
+        let block = [0; 16 * 1024];
+        for _ in 0..DISK_CHECK_STRIDE / block.len() as u64 - 1 {
+            file.write_checked(&block, |_| panic!("unexpected space check"))
+                .unwrap();
+        }
+        let result = file.write_checked(&[0; 16 * 1024 + 1], |file| {
+            assert_eq!(file.metadata()?.len(), DISK_CHECK_STRIDE);
+            Ok(DISK_HEADROOM)
+        });
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("Insufficient disk space")
+        );
+        assert_eq!(
+            file.writer.get_ref().metadata().unwrap().len(),
+            DISK_CHECK_STRIDE
+        );
     }
 
     #[test]

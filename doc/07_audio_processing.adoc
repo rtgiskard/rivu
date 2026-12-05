@@ -663,9 +663,9 @@ task cancelled; stopping a cached offline audition leaves its completed status
 intact. Current status, bounded task history and retained runs resolve the same
 task record, including later audition or stem-mix failure.
 
-Results are in memory for this session. Selected audition audio stays pinned;
-export a graph port to keep audio as a file. For memory limits, eviction and
-receipt retention, see
+Results are retained for this session. Large PCM results use temporary storage
+on the Core data directory’s filesystem. Selected audition audio stays pinned.
+Use Export to keep a file. For sizing, eviction and receipt retention, see
 link:22_cache.adoc#processing-output-retention[Processing output retention].
 All processing and export sources are limited to files no larger than 8 GiB.
 Neural input also must be nonempty and at most four hours; see

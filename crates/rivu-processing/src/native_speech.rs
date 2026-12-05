@@ -703,10 +703,11 @@ impl<'a> SpeechOutput<'a> {
                 input.frames(),
                 cancel,
             )?,
-            output: audio::PcmBuilder::new(
+            output: audio::PcmBuilder::with_expected_frames(
                 input.sample_rate(),
                 Arc::clone(input.layout()),
                 budget,
+                Some(input.frames()),
             )?,
             dry: vec![0.0; 4096 * channels],
             wet,
