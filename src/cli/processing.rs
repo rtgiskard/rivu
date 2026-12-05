@@ -297,8 +297,12 @@ fn run_live(
         } => {
             let mut request: AudioExportRequest =
                 serde_json::from_str(&request).context("Parsing AudioExportRequest JSON")?;
-            if matches!(request.source, AudioExportSource::Frozen { .. }) && instance.is_none() {
-                anyhow::bail!("Frozen export requires --instance from the retained task reference");
+            if matches!(
+                request.source,
+                AudioExportSource::Frozen { .. } | AudioExportSource::Result { .. }
+            ) && instance.is_none()
+            {
+                anyhow::bail!("Result export requires --instance from the retained task reference");
             }
             if let Some(instance) = instance {
                 session.bind_instance(instance)?;

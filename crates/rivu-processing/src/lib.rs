@@ -110,7 +110,7 @@ impl SourceStamp {
 }
 
 pub struct GraphRequest {
-    pub target: GraphPort,
+    pub target: Option<GraphPort>,
     pub mode: GraphExecutionMode,
     pub source_run: Option<u64>,
     pub cached_output: Option<CachedGraphOutput>,
@@ -924,7 +924,7 @@ impl Service {
     ) -> Result<u64> {
         let (target, mode, cached_output, source_run, mut audio_export) = match request {
             Some(request) => (
-                Some(request.target),
+                request.target,
                 request.mode,
                 request.cached_output,
                 request.source_run,

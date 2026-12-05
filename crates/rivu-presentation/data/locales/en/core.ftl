@@ -326,5 +326,5 @@ audio-popup-underruns-segment = Current segment underruns (events / missing time
 audio-popup-underruns-session = Session underruns (events / missing time)
 core-help-processing-export = Export original audio or a graph output with explicit processing and encoding settings
 core-help-processing-export-request = AudioExportRequest JSON; relative output paths resolve in this client's directory
-core-help-processing-export-instance = Core instance ID; required for a frozen result reference
+core-help-processing-export-instance = Core instance ID required for retained results
 core-help-processing-export-wait = Wait for export completion

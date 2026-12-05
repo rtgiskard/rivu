@@ -155,6 +155,65 @@ fn original_audio_export_is_a_fixed_source_snapshot_and_not_an_audition() {
 }
 
 #[test]
+fn retained_audio_export_writes_selected_output() {
+    use rivu_protocol::model::ProcessingExportOutput;
+    let (directory, mut core) = fixture();
+    source(directory.path());
+    prepare_mix_with(&mut core, |result| {
+        populate_stems(result);
+        let vocal = result.outputs.vocals.as_ref().unwrap();
+        let mut backing = audio::PcmBuilder::new(
+            vocal.sample_rate(),
+            Arc::clone(vocal.layout()),
+            audio::PcmBudget::new(65536),
+        )
+        .unwrap();
+        for _ in 0..vocal.frames() {
+            backing.push(&[0.75, -0.75]).unwrap();
+        }
+        result.outputs.accompaniment = Some(backing.finish().unwrap());
+    });
+    let result = core.processing.results().back().unwrap();
+    let expected = pcm_samples(result.outputs.accompaniment.as_ref().unwrap());
+    let destination = directory.path().join("accompaniment.wav");
+    let request = AudioExportRequest {
+        source: AudioExportSource::Result {
+            id: result.id,
+            output: ProcessingExportOutput::Accompaniment,
+        },
+        path: destination.clone(),
+        encoding: AudioExportEncoding::default(),
+        monitor_eq: None,
+    };
+    let id = core.audio_export(request.clone()).unwrap();
+    let event = completion(&mut core);
+    assert!(!destination.exists());
+    core.processing_event(event);
+    assert_eq!(
+        core.processing_status(id).unwrap().phase,
+        ProcessingPhase::Complete
+    );
+    let status = core.processing_status(id).unwrap();
+    assert!(status.graph_run_id.is_none());
+    assert!(status.settings.graph.is_none());
+    assert!(status.settings.graph_target.is_none());
+    let mut reader = hound::WavReader::open(&destination).unwrap();
+    assert_eq!(
+        reader
+            .samples::<f32>()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap(),
+        expected
+    );
+    assert!(
+        core.audio_export(request)
+            .unwrap_err()
+            .to_string()
+            .contains("already exists")
+    );
+}
+
+#[test]
 fn current_graph_audio_export_rejects_stale_revision_before_starting() {
     let (directory, mut core) = fixture();
     source(directory.path());

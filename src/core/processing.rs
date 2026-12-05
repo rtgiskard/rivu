@@ -393,7 +393,7 @@ impl Core {
     ) -> Result<u64> {
         let track = self.track(track_id)?;
         let request = rivu_processing::GraphRequest {
-            target,
+            target: Some(target),
             mode,
             source_run: None,
             cached_output: None,
@@ -443,7 +443,7 @@ impl Core {
         let mut config = self.preferences.checkpoint();
         config.processing_graph = graph;
         let request = rivu_processing::GraphRequest {
-            target: node,
+            target: Some(node),
             mode: GraphExecutionMode::Auto,
             source_run: None,
             cached_output: None,
@@ -548,6 +548,11 @@ impl Core {
 
     pub(in crate::core) fn audio_export(&mut self, request: AudioExportRequest) -> Result<u64> {
         request.encoding.validate()?;
+        ensure!(
+            request.encoding.format.matches_path(&request.path),
+            "Export filename must end in .{}",
+            request.encoding.format.extension()
+        );
         if let Some(eq) = &request.monitor_eq {
             eq.validate()?;
         }
@@ -557,7 +562,7 @@ impl Core {
                 config.processing_graph = ProcessingGraph::default();
                 (
                     self.track(track_id)?,
-                    GraphPort { node: 1, port: 0 },
+                    Some(GraphPort { node: 1, port: 0 }),
                     None,
                     None,
                 )
@@ -571,7 +576,7 @@ impl Core {
                     config.processing_graph.revision == revision,
                     "Processing graph changed before export admission"
                 );
-                (self.track(track_id)?, target, None, None)
+                (self.track(track_id)?, Some(target), None, None)
             }
             AudioExportSource::Frozen { id, target } => {
                 let result = self
@@ -595,7 +600,34 @@ impl Core {
                         stamp: result.stamp,
                     }
                 });
-                (track, target, Some(id), cached)
+                (track, Some(target), Some(id), cached)
+            }
+            AudioExportSource::Result { id, output } => {
+                use rivu_protocol::model::ProcessingExportOutput;
+                let result = self
+                    .processing
+                    .results()
+                    .iter()
+                    .find(|r| r.id == id)
+                    .context("Processing result is no longer retained; run processing again")?;
+                let pcm = match output {
+                    ProcessingExportOutput::Processed => &result.outputs.denoised,
+                    ProcessingExportOutput::Vocals => &result.outputs.vocals,
+                    ProcessingExportOutput::Accompaniment => &result.outputs.accompaniment,
+                }
+                .clone()
+                .context("Requested processing output is unavailable")?;
+                let track = self.processing_source(&result.track, result.stamp)?;
+                config.processing_graph = ProcessingGraph::default();
+                (
+                    track,
+                    None,
+                    None,
+                    Some(rivu_processing::CachedGraphOutput {
+                        pcm,
+                        stamp: result.stamp,
+                    }),
+                )
             }
         };
         let graph_request = rivu_processing::GraphRequest {

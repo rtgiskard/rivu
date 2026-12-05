@@ -39,9 +39,9 @@ or limiter.
   node output or Run an Output node with the chosen execution mode.
 . Follow the task to completion; confirm the actual audition before comparing
   with Original at fixed levels.
-. To save audio, use Export for an original track, the current graph or a
-  retained graph port. Standalone results are for audition; use a graph node
-  for processed audio you want to export.
+. To save the processed audio, choose an export action for the output on Results
+  and select the format and destination on Export. The Export page also accepts
+  an original track or the current graph.
 
 [[playback-and-export-routes]]
 === Playback and export routes
@@ -177,13 +177,16 @@ configuration commits. See link:01_config.adoc#saving-configuration[Saving confi
 [[encoded-export]]
 === Encoded export
 
-Choose Original, Current graph or a frozen graph port. Original and Current
-graph do not require a completed task. The Results export shortcut binds a
-retained graph run and port, not later graph edits. There is no direct export of
-standalone restoration, speech or separation results, including a standalone
-stem mix. To export those operations, build the equivalent graph and export its
-output. A Separation node exposes vocals on port 0 and accompaniment on port 1;
-connect both ports to a Mix node to export a stem mix.
+Choose Original or Current graph to export without a completed task. The Results
+shortcut binds a frozen graph port or a retained standalone output to the export.
+Restoration and speech enhancement each provide one output. Separation provides
+individual vocal and accompaniment exports. To export a stem mix, connect ports
+0 (vocals) and 1 (accompaniment) of a Separation node to a Mix node in the graph.
+
+The destination suffix must match the encoding, for example `.wav` for WAV.
+In the GUI, export appends the suffix to a filename without one and offers a
+correction when the suffix differs. The feedback next to Export audio follows
+that submission through admission, progress and the final result.
 
 Current graph starts at the first Output node, or uses the selected graph port
 if there is no Output node. Use selected port to change the draft target;
@@ -682,8 +685,7 @@ live plan is ready, not that a file or PCM output exists; `graph_outputs` is emp
 Completed records can outlive both PCM and snapshot addressability.
 |Standalone result: `INSTANCE:ID`
 |Retained restoration/speech audio or both separation stems
-|Audition available outputs or remix the two separation stems. Standalone results
-are not graph ports and cannot be exported directly.
+|Audition or export retained outputs. The two separation stems can also be remixed for audition.
 |Frozen graph run: instance-qualified run ID and node/port
 |Captured graph and node settings; `graph_actions_available` reports addressability
 |Failed or cancelled runs may still have a retained graph. Results exposes every

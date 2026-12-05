@@ -15,6 +15,22 @@ pub enum AudioExportFormat {
     Mp3,
 }
 
+impl AudioExportFormat {
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Wav => "wav",
+            Self::Flac => "flac",
+            Self::Opus => "opus",
+            Self::Mp3 => "mp3",
+        }
+    }
+
+    pub fn matches_path(self, path: &std::path::Path) -> bool {
+        path.extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case(self.extension()))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum AudioExportSource {
@@ -30,6 +46,18 @@ pub enum AudioExportSource {
         id: u64,
         target: GraphPort,
     },
+    Result {
+        id: u64,
+        output: ProcessingExportOutput,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProcessingExportOutput {
+    Processed,
+    Vocals,
+    Accompaniment,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

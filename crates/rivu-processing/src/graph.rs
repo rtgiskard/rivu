@@ -1727,7 +1727,7 @@ mod tests {
                     ..Default::default()
                 }),
                 GraphRequest {
-                    target,
+                    target: Some(target),
                     mode: GraphExecutionMode::Offline,
                     source_run: None,
                     cached_output: None,

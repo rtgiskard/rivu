@@ -68,13 +68,15 @@ pub(super) fn run_cached_export(
 ) -> Result<()> {
     let status = &mut result.status;
     let pcm = cached.pcm;
-    status.settings.graph_mode = Some(GraphExecutionMode::Offline);
-    let _ = tx.send_blocking(Event::GraphPrepared {
-        id: status.id,
-        mode: GraphExecutionMode::Offline,
-        boundary: None,
-        plan: None,
-    });
+    if status.settings.graph.is_some() {
+        status.settings.graph_mode = Some(GraphExecutionMode::Offline);
+        let _ = tx.send_blocking(Event::GraphPrepared {
+            id: status.id,
+            mode: GraphExecutionMode::Offline,
+            boundary: None,
+            plan: None,
+        });
+    }
     let mut progress = ProgressReporter::new(tx, status.id);
     let request = status
         .settings

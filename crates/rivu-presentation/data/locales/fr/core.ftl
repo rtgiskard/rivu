@@ -326,5 +326,5 @@ audio-popup-underruns-segment = Sous-alimentations du segment actuel (événemen
 audio-popup-underruns-session = Sous-alimentations de la session (événements / durée manquante)
 core-help-processing-export = Exporter l’audio d’origine ou une sortie de graphe avec des réglages de traitement et d’encodage explicites
 core-help-processing-export-request = Requête AudioExportRequest au format JSON. Les chemins de sortie relatifs sont interprétés à partir du répertoire de travail du client.
-core-help-processing-export-instance = ID de l’instance du service, obligatoire pour référencer un résultat figé
+core-help-processing-export-instance = ID de l’instance du service, obligatoire pour référencer un résultat conservé
 core-help-processing-export-wait = Attendre la fin de l’exportation

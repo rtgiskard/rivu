@@ -326,5 +326,5 @@ audio-popup-underruns-segment = 当前段欠载（次数／缺帧时长／回调
 audio-popup-underruns-session = 会话累计欠载（次数／缺帧时长）
 core-help-processing-export = 按明确的处理及编码设置导出原音或处理图输出
 core-help-processing-export-request = AudioExportRequest JSON；相对输出路径以当前客户端目录为基准
-core-help-processing-export-instance = Core 实例 ID；导出冻结结果时必填
+core-help-processing-export-instance = Core 实例 ID，导出保留结果时必填
 core-help-processing-export-wait = 等待导出完成

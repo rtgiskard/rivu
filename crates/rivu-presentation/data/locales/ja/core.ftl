@@ -326,5 +326,5 @@ audio-popup-underruns-segment = 現在のセグメントのアンダーラン（
 audio-popup-underruns-session = セッションのアンダーラン（発生回数 / 欠落時間）
 core-help-processing-export = 処理とエンコードの設定を明示して元の音声またはグラフ出力を書き出す
 core-help-processing-export-request = AudioExportRequest JSON。出力先の相対パスはこのクライアントのディレクトリを基準に解決
-core-help-processing-export-instance = コアのインスタンス ID。固定済みの結果を参照する場合に必要
+core-help-processing-export-instance = コアのインスタンス ID。保持されている結果を参照する場合に必要
 core-help-processing-export-wait = 書き出しの完了を待機

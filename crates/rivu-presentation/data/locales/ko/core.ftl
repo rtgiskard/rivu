@@ -326,5 +326,5 @@ audio-popup-underruns-segment = 현재 구간의 언더런 (발생 횟수 / 오�
 audio-popup-underruns-session = 세션 언더런 (발생 횟수 / 누락 시간)
 core-help-processing-export = 처리 및 인코딩 설정을 명시하여 원본 오디오 또는 그래프 출력 내보내기
 core-help-processing-export-request = AudioExportRequest JSON. 출력 상대 경로는 이 클라이언트의 디렉터리를 기준으로 해석합니다
-core-help-processing-export-instance = 코어 인스턴스 ID. 고정된 결과를 참조할 때 필요합니다
+core-help-processing-export-instance = 코어 인스턴스 ID. 보관된 결과를 참조할 때 필요합니다
 core-help-processing-export-wait = 내보내기가 끝날 때까지 대기

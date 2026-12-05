@@ -970,6 +970,20 @@ impl AudioProcessing {
         if config_changed || processing_changed {
             self.results.graph_current = None;
         }
+        if processing_changed {
+            let previous = self.state.system.processing.as_ref();
+            let next = state.system.processing.as_ref();
+            if next.is_some_and(|task| task.settings.audio_export.is_some()) {
+                if let Some(task) = previous.filter(|task| task.settings.audio_export.is_none()) {
+                    self.results.before_export = Some(Arc::clone(task));
+                }
+            } else {
+                self.results.before_export = None;
+            }
+            self.remember_export_terminal(
+                previous.filter(|task| task.phase.is_terminal()).cloned(),
+            );
+        }
         self.state = state;
         if config_changed
             && let Some(popup) = &mut self.preset_popup
@@ -1191,6 +1205,11 @@ impl AudioProcessing {
         self.begin_equalizer_command(&command);
         let handle = self.context.handle().clone();
         let graph_command = matches!(&command, Command::ProcessingGraphEdit { .. });
+        let export = matches!(&command, Command::AudioExport { .. });
+        let export_cancel = match &command {
+            Command::CancelProcessing { id } if self.tracks_export(*id) => Some(*id),
+            _ => None,
+        };
         cx.spawn(async move |this, cx| {
             let ack = handle.request_command(command).await;
             let success = ack.is_success();
@@ -1202,7 +1221,11 @@ impl AudioProcessing {
             let _ = this.update(cx, |this, cx| {
                 this.pending = this.pending.saturating_sub(1);
                 this.command_active = false;
-                if let Err(error) = result {
+                if export {
+                    this.finish_export_submission(&ack);
+                } else if let Some(id) = export_cancel {
+                    this.finish_export_cancel(id, &ack);
+                } else if let Err(error) = result {
                     this.error = Some(error);
                 }
                 if let Some(submitted) = &submitted {
@@ -3170,7 +3193,7 @@ impl AudioProcessing {
             Page::Export => footer.child(self.export_controls(panel, cx)),
             Page::Equalizer | Page::Results => footer,
         };
-        if self.page != Page::Results {
+        if !matches!(self.page, Page::Results | Page::Export) {
             footer = footer.child(self.graph_task_summary(panel, cx));
         }
         footer = footer.child(selected_audio);

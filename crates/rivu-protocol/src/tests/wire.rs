@@ -2160,6 +2160,10 @@ fn unified_audio_export_round_trip_preserves_sources_encoding_and_eq_snapshot() 
             id: u64::MAX,
             target,
         },
+        AudioExportSource::Result {
+            id: u64::MAX,
+            output: rivu_protocol::model::ProcessingExportOutput::Accompaniment,
+        },
     ] {
         for format in [
             AudioExportFormat::Wav,

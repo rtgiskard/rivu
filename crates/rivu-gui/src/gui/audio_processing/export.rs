@@ -4,6 +4,7 @@ use rivu_dsp::equalizer::config::EqualizerConfig;
 use rivu_format::config::processing_graph::{GraphNodeKind, GraphPort};
 use rivu_protocol::model::{
     AudioExportEncoding, AudioExportFormat, AudioExportRequest, AudioExportSource,
+    ProcessingExportOutput,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -15,6 +16,21 @@ enum Source {
         id: u64,
         target: GraphPort,
     },
+    Result {
+        id: u64,
+        output: ProcessingExportOutput,
+    },
+}
+
+#[derive(Default)]
+enum Feedback {
+    #[default]
+    Idle,
+    Submitting,
+    Task(u64),
+    Error(String),
+    Unknown,
+    Extension,
 }
 
 #[derive(Default)]
@@ -27,15 +43,14 @@ pub(super) struct ExportState {
     monitor_eq: Option<EqualizerConfig>,
     encoding: AudioExportEncoding,
     advanced: bool,
+    feedback: Feedback,
+    terminal: Option<Arc<rivu_protocol::model::ProcessingTaskStatus>>,
+    cancel_error: Option<String>,
+    chooser_error: Option<String>,
 }
 
 fn format_name(format: AudioExportFormat) -> &'static str {
-    match format {
-        AudioExportFormat::Wav => "wav",
-        AudioExportFormat::Flac => "flac",
-        AudioExportFormat::Opus => "opus",
-        AudioExportFormat::Mp3 => "mp3",
-    }
+    format.extension()
 }
 
 fn export_source(
@@ -53,7 +68,16 @@ fn export_source(
             revision,
         },
         Source::Frozen { id, target } => AudioExportSource::Frozen { id, target },
+        Source::Result { id, output } => AudioExportSource::Result { id, output },
     })
+}
+
+pub(super) fn result_export_key(output: ProcessingExportOutput) -> &'static str {
+    match output {
+        ProcessingExportOutput::Processed => "processing-export-processed",
+        ProcessingExportOutput::Vocals => "processing-export-vocals",
+        ProcessingExportOutput::Accompaniment => "processing-export-accompaniment",
+    }
 }
 
 impl AudioProcessing {
@@ -133,6 +157,38 @@ impl AudioProcessing {
             .system
             .processing
             .as_ref()
+            .filter(|task| task.id == id || task.graph_run_id == Some(id))
+            .or_else(|| {
+                self.results
+                    .before_export
+                    .as_ref()
+                    .filter(|task| task.id == id)
+            })
+            .map(|task| task.source_path.clone());
+        self.export.monitor_eq = None;
+        self.show_export(cx);
+    }
+
+    pub(super) fn open_result_export(
+        &mut self,
+        id: u64,
+        output: ProcessingExportOutput,
+        cx: &mut Context<Self>,
+    ) {
+        self.initialize_export(cx);
+        self.export.source = Source::Result { id, output };
+        self.export.frozen_path = self
+            .state
+            .system
+            .processing
+            .as_ref()
+            .filter(|task| task.id == id)
+            .or_else(|| {
+                self.results
+                    .before_export
+                    .as_ref()
+                    .filter(|task| task.id == id)
+            })
             .map(|task| task.source_path.clone());
         self.export.monitor_eq = None;
         self.show_export(cx);
@@ -176,11 +232,18 @@ impl AudioProcessing {
         let generation = field.generation;
         let source_generation = self.export.generation;
         let request = self.begin_path_request(panel, FieldKey::ExportPath);
+        self.export.chooser_error = None;
+        let suggested = PathBuf::from(&original)
+            .file_name()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("audio"))
+            .with_extension(self.export.encoding.format.extension());
         let i18n = Arc::clone(&self.context.i18n);
         cx.spawn(async move |this, cx| {
             let result = ashpd::desktop::file_chooser::SelectedFiles::save_file()
                 .title(i18n.text("processing-result-choose-path"))
                 .accept_label(i18n.text("processing-result-choose-path"))
+                .current_name(suggested.to_string_lossy().as_ref())
                 .modal(true)
                 .send()
                 .await
@@ -210,14 +273,15 @@ impl AudioProcessing {
                             match path.into_os_string().into_string() {
                                 Ok(path) => this.stage_graph_text(FieldKey::ExportPath, path, cx),
                                 Err(_) => {
-                                    this.error =
-                                        Some(this.tr("processing-result-path-encoding").to_string())
+                                    this.export.chooser_error = Some(
+                                        this.tr("processing-result-path-encoding").to_string(),
+                                    );
                                 }
                             }
                         }
                     }
                     Ok(None) => {}
-                    Err(error) => this.error = Some(error.to_string()),
+                    Err(error) => this.export.chooser_error = Some(error.to_string()),
                 }
                 cx.notify();
             });
@@ -284,12 +348,58 @@ impl AudioProcessing {
         }) {
             return;
         }
-        match self.export_request(cx) {
-            Ok(request) => self.send(Command::AudioExport { request }, cx),
-            Err(error) => {
-                self.error = Some(error);
-                cx.notify();
+        self.export.terminal = None;
+        self.export.cancel_error = None;
+        self.export.chooser_error = None;
+        self.export.feedback = match self.export_request(cx) {
+            Ok(mut request) => {
+                if request.path.file_name().is_some() && request.path.extension().is_none() {
+                    request
+                        .path
+                        .set_extension(request.encoding.format.extension());
+                    self.stage_graph_text(
+                        FieldKey::ExportPath,
+                        request.path.to_string_lossy().into_owned(),
+                        cx,
+                    );
+                }
+                if request.encoding.format.matches_path(&request.path) {
+                    self.send(Command::AudioExport { request }, cx);
+                    Feedback::Submitting
+                } else {
+                    Feedback::Extension
+                }
             }
+            Err(error) => Feedback::Error(error),
+        };
+        cx.notify();
+    }
+
+    pub(super) fn finish_export_submission(&mut self, ack: &crate::frontend::CommandDelivery) {
+        use rivu_protocol::{response::AckStatus, wire::CommandOutput};
+        self.export.feedback = match ack.reply().and_then(|reply| reply.receipt()?.output()) {
+            Some(CommandOutput::Processing(id)) => Feedback::Task(*id),
+            _ if ack.status() == AckStatus::Unknown => Feedback::Unknown,
+            _ => Feedback::Error(ack.error().unwrap_or("Export submission failed").into()),
+        };
+    }
+
+    pub(super) fn tracks_export(&self, id: u64) -> bool {
+        matches!(self.export.feedback, Feedback::Task(task) if task == id)
+    }
+
+    pub(super) fn remember_export_terminal(
+        &mut self,
+        task: Option<Arc<rivu_protocol::model::ProcessingTaskStatus>>,
+    ) {
+        if let Some(task) = task.filter(|task| self.tracks_export(task.id)) {
+            self.export.terminal = Some(task);
+        }
+    }
+
+    pub(super) fn finish_export_cancel(&mut self, id: u64, ack: &crate::frontend::CommandDelivery) {
+        if self.tracks_export(id) {
+            self.export.cancel_error = ack.error().map(str::to_owned);
         }
     }
 
@@ -312,18 +422,138 @@ impl AudioProcessing {
             self.state.system.config.processing_graph.revision,
         )
         .is_none();
-        column().gap_1().child(disabled_control(
-            theme,
-            crate::gui::appearance::material::button(
-                ("audio-export-start", panel),
-                self.tr("processing-export-start"),
-                cx,
-                |this, _, cx| this.start_export(cx),
-            )
-            .debug_selector(move || format!("audio-export-start-{panel}"))
-            .self_start(),
-            self.export_busy() || unavailable || missing_source,
-        ))
+        row()
+            .items_center()
+            .gap_3()
+            .child(disabled_control(
+                theme,
+                crate::gui::appearance::material::button(
+                    ("audio-export-start", panel),
+                    self.tr("processing-export-start"),
+                    cx,
+                    |this, _, cx| this.start_export(cx),
+                )
+                .debug_selector(move || format!("audio-export-start-{panel}")),
+                self.export_busy() || unavailable || missing_source,
+            ))
+            .child(self.export_feedback(panel, cx))
+    }
+
+    fn export_feedback(&self, panel: u64, cx: &mut Context<Self>) -> Div {
+        let theme = rivu_ui::theme::palette(cx);
+        let mut feedback = column().min_w_0().flex_1().gap_1();
+        if let Some(error) = &self.export.chooser_error {
+            feedback = feedback.child(caption(theme, error.clone()).text_color(rgb(theme.error)));
+        }
+        let (message, error) = match &self.export.feedback {
+            Feedback::Idle => return feedback,
+            Feedback::Submitting => (self.tr("processing-export-submitting"), false),
+            Feedback::Unknown => (self.tr("processing-export-unknown"), true),
+            Feedback::Error(error) => (error.clone().into(), true),
+            Feedback::Extension => {
+                let format = self.export.encoding.format;
+                let path = PathBuf::from(self.text(FieldKey::ExportPath, cx));
+                if path.file_name().is_none() || format.matches_path(&path) {
+                    return feedback;
+                }
+                let extension = format.extension();
+                return feedback
+                    .child(
+                        caption(
+                            theme,
+                            format!("{} .{extension}", self.tr("processing-export-extension")),
+                        )
+                        .text_color(rgb(theme.error)),
+                    )
+                    .child(
+                        crate::gui::appearance::material::button(
+                            ("audio-export-fix-extension", panel),
+                            format!(
+                                "{} .{extension}",
+                                self.tr("processing-export-fix-extension")
+                            ),
+                            cx,
+                            |this, _, cx| {
+                                let mut path = PathBuf::from(this.text(FieldKey::ExportPath, cx));
+                                if path.set_extension(this.export.encoding.format.extension()) {
+                                    this.stage_graph_text(
+                                        FieldKey::ExportPath,
+                                        path.to_string_lossy().into_owned(),
+                                        cx,
+                                    );
+                                    this.export.feedback = Feedback::Idle;
+                                    cx.notify();
+                                }
+                            },
+                        )
+                        .debug_selector(move || format!("audio-export-fix-extension-{panel}"))
+                        .self_start(),
+                    );
+            }
+            Feedback::Task(id) => {
+                let id = *id;
+                let Some(task) = self
+                    .state
+                    .system
+                    .processing
+                    .as_ref()
+                    .filter(|task| task.id == id)
+                    .or(self.export.terminal.as_ref())
+                else {
+                    return feedback.child(caption(
+                        theme,
+                        self.tr("processing-export-status-unavailable"),
+                    ));
+                };
+                if let Some(path) = &task.graph_exported_path {
+                    (
+                        format!(
+                            "{}: {}",
+                            self.tr("processing-graph-exported"),
+                            path.display()
+                        )
+                        .into(),
+                        false,
+                    )
+                } else if let Some(error) = &task.error {
+                    (error.clone().into(), true)
+                } else {
+                    let phase = self.tr(rivu_presentation::processing::phase_key(task.phase));
+                    if !task.phase.is_terminal() {
+                        if let Some(total) = task.total.filter(|total| *total > 0) {
+                            feedback = feedback.child(
+                                rivu_ui::ProgressBar::new(
+                                    ("audio-export-progress", panel),
+                                    (task.completed as f64 / total as f64) as f32,
+                                    phase.clone(),
+                                )
+                                .render(cx),
+                            );
+                        }
+                        feedback = feedback.child(disabled_control(
+                            theme,
+                            crate::gui::appearance::material::button(
+                                ("audio-export-cancel", panel),
+                                self.tr("processing-cancel"),
+                                cx,
+                                move |this, _, cx| this.send(Command::CancelProcessing { id }, cx),
+                            ),
+                            self.pending > 0,
+                        ));
+                        if let Some(error) = &self.export.cancel_error {
+                            feedback = feedback
+                                .child(caption(theme, error.clone()).text_color(rgb(theme.error)));
+                        }
+                    }
+                    (phase, false)
+                }
+            }
+        };
+        feedback.child(caption(theme, message).text_color(rgb(if error {
+            theme.error
+        } else {
+            theme.text
+        })))
     }
 
     pub(super) fn export_receipt_settings(&self, request: &AudioExportRequest, cx: &App) -> Div {
@@ -348,6 +578,11 @@ impl AudioProcessing {
                 self.tr("processing-export-frozen"),
                 target.node,
                 target.port
+            ),
+            AudioExportSource::Result { id, output } => format!(
+                "{} #{id} · {}",
+                self.tr("processing-task"),
+                self.tr(result_export_key(*output)),
             ),
         };
         let encoding = &request.encoding;
@@ -485,6 +720,20 @@ impl AudioProcessing {
                         .child(caption(theme, path.display().to_string()).overflow_x_hidden());
                 }
                 source = source.child(caption(theme, self.tr("processing-export-frozen-help")));
+            }
+            Source::Result { id, output } => {
+                source = source.child(caption(
+                    theme,
+                    format!(
+                        "{} #{id} · {}",
+                        self.tr("processing-task"),
+                        self.tr(result_export_key(output)),
+                    ),
+                ));
+                if let Some(path) = &self.export.frozen_path {
+                    source = source
+                        .child(caption(theme, path.display().to_string()).overflow_x_hidden());
+                }
             }
             Source::Original | Source::Graph(_) => {
                 if let Some(track) = &self.export.track {
@@ -839,7 +1088,7 @@ impl AudioProcessing {
                 .text_color(rgb(theme.text))
                 .child(self.tr(key))
         };
-        let mut body = column()
+        column()
             .min_w_0()
             .gap_3()
             .child(rivu_ui::section_group(
@@ -862,25 +1111,7 @@ impl AudioProcessing {
                 heading("processing-export-destination"),
                 destination,
             ))
-            .child(advanced);
-        if let Some(task) = &self.state.system.processing
-            && task.settings.audio_export.is_some()
-        {
-            if let Some(path) = &task.graph_exported_path {
-                body = body.child(caption(
-                    theme,
-                    format!(
-                        "{}: {}",
-                        self.tr("processing-graph-exported"),
-                        path.display()
-                    ),
-                ));
-            }
-            if let Some(error) = &task.error {
-                body = body.child(caption(theme, error.clone()).text_color(rgb(theme.error)));
-            }
-        }
-        body
+            .child(advanced)
     }
 }
 
@@ -904,7 +1135,7 @@ mod tests {
                 Some(vec![AudioExportFormat::Wav]);
             this.show_export(cx);
             this.export.monitor_eq = Some(this.export_monitor_snapshot());
-            this.stage_graph_text(FieldKey::ExportPath, " result.wav ".into(), cx);
+            this.stage_graph_text(FieldKey::ExportPath, " result.wav".into(), cx);
             let captured_eq = this.export.monitor_eq.clone();
             track.id = 42;
             Rc::make_mut(&mut this.state).current_track = Some(Arc::new(track));
@@ -913,7 +1144,7 @@ mod tests {
                 .enabled = false;
             let request = this.export_request(cx).unwrap();
             assert_eq!(request.source, AudioExportSource::Original { track_id: 41 });
-            assert_eq!(request.path, PathBuf::from(" result.wav "));
+            assert_eq!(request.path, PathBuf::from(" result.wav"));
             assert_eq!(request.monitor_eq, captured_eq);
             assert!(request.monitor_eq.as_ref().unwrap().enabled);
             assert!(request.encoding.sample_rate.is_none());
@@ -1109,6 +1340,15 @@ mod tests {
             .unwrap();
         }
         draw(cx, handle);
+        click(cx, handle, "audio-export-start-7");
+        owner.read_with(cx, |this, _| assert!(this.commands.is_empty()));
+        click(cx, handle, "audio-export-fix-extension-7");
+        owner.read_with(cx, |this, cx| {
+            assert_eq!(this.text(FieldKey::ExportPath, cx), "out.wav");
+        });
+        owner.update(cx, |this, cx| {
+            this.stage_graph_text(FieldKey::ExportPath, "out.mp3".into(), cx);
+        });
         click(cx, handle, "audio-export-format-7-mp3");
         assert!(
             VisualTestContext::from_window(handle, cx)

@@ -326,5 +326,5 @@ audio-popup-underruns-segment = Agotamientos del búfer en el segmento actual (e
 audio-popup-underruns-session = Agotamientos del búfer durante la sesión (eventos / tiempo sin datos)
 core-help-processing-export = Exportar el audio original o una salida del grafo con opciones explícitas de procesamiento y codificación
 core-help-processing-export-request = JSON AudioExportRequest. Las rutas de salida relativas se resuelven en el directorio de este cliente
-core-help-processing-export-instance = ID de la instancia del servicio principal. Se requiere para referenciar un resultado congelado
+core-help-processing-export-instance = ID de la instancia del servicio principal. Se requiere para referenciar un resultado conservado
 core-help-processing-export-wait = Esperar a que termine la exportación

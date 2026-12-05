@@ -159,7 +159,7 @@ fn cached_export_rejects_source_replacement_between_lookup_and_task_admission() 
             track,
             config,
             GraphRequest {
-                target: GraphPort { node: 2, port: 0 },
+                target: Some(GraphPort { node: 2, port: 0 }),
                 mode: GraphExecutionMode::Offline,
                 source_run: Some(1),
                 cached_output: Some(cached),
@@ -384,7 +384,7 @@ fn shutdown_keeps_prepared_hybrid_nodes_when_the_offline_prefix_is_cancelled() {
                 track,
                 graph_config(vec![]),
                 GraphRequest {
-                    target,
+                    target: Some(target),
                     mode: GraphExecutionMode::Hybrid,
                     source_run: None,
                     cached_output: None,
@@ -557,7 +557,7 @@ fn completed_graph(
         track.clone(),
         config,
         GraphRequest {
-            target: GraphPort { node: 2, port: 0 },
+            target: Some(GraphPort { node: 2, port: 0 }),
             mode: GraphExecutionMode::Offline,
             source_run: None,
             cached_output: None,
@@ -852,7 +852,7 @@ fn model_final_export_streams_native_tail_without_a_second_pcm() {
             track,
             config,
             GraphRequest {
-                target,
+                target: Some(target),
                 mode: GraphExecutionMode::Offline,
                 source_run: None,
                 cached_output: None,
@@ -956,7 +956,7 @@ fn check_model_export_clipping(sample_rate: Option<u32>, frames: usize, fully_re
             track,
             config,
             GraphRequest {
-                target,
+                target: Some(target),
                 mode: GraphExecutionMode::Offline,
                 source_run: None,
                 cached_output: None,
@@ -1046,7 +1046,7 @@ sys.stdout.buffer.flush()
             track,
             graph_config(vec![model("first"), model("second")]),
             GraphRequest {
-                target: GraphPort { node: 2, port: 0 },
+                target: Some(GraphPort { node: 2, port: 0 }),
                 mode: GraphExecutionMode::Offline,
                 source_run: None,
                 cached_output: None,
@@ -1173,7 +1173,7 @@ fn failed_prepared_graph(
             track,
             config,
             GraphRequest {
-                target: GraphPort { node: 2, port: 0 },
+                target: Some(GraphPort { node: 2, port: 0 }),
                 mode: GraphExecutionMode::Offline,
                 source_run: None,
                 cached_output: None,
@@ -1389,7 +1389,7 @@ fn assert_graph_failure(
             track.clone(),
             config,
             GraphRequest {
-                target: GraphPort { node: 2, port: 0 },
+                target: Some(GraphPort { node: 2, port: 0 }),
                 mode: GraphExecutionMode::Offline,
                 source_run: None,
                 cached_output: None,
@@ -1856,7 +1856,7 @@ fn cached_export_cancelled_before_encoding_has_no_executed_nodes() {
                 track,
                 config,
                 GraphRequest {
-                    target,
+                    target: Some(target),
                     mode: GraphExecutionMode::Offline,
                     source_run: Some(1),
                     cached_output: Some(cached),
@@ -2421,7 +2421,7 @@ fn expired_pinned_live_run_stops_without_replacing_newer_current() {
             track.clone(),
             config.clone(),
             GraphRequest {
-                target,
+                target: Some(target),
                 mode: GraphExecutionMode::Realtime,
                 source_run: None,
                 cached_output: None,
@@ -2559,7 +2559,7 @@ fn realtime_preparation_never_creates_processing_storage() {
             track,
             config,
             GraphRequest {
-                target: GraphPort { node: 2, port: 0 },
+                target: Some(GraphPort { node: 2, port: 0 }),
                 mode: GraphExecutionMode::Realtime,
                 source_run: None,
                 cached_output: None,
@@ -2961,7 +2961,7 @@ fn native_file_exports_match_retained_timeline_without_pcm_budget() {
                     track.clone(),
                     config,
                     GraphRequest {
-                        target: GraphPort { node: 2, port: 0 },
+                        target: Some(GraphPort { node: 2, port: 0 }),
                         mode: GraphExecutionMode::Offline,
                         source_run: None,
                         cached_output: None,

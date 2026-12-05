@@ -9,6 +9,7 @@ pub(super) struct ResultsState {
     pub(super) details: bool,
     pub(super) task_details: bool,
     pub(super) graph_current: Option<bool>,
+    pub(super) before_export: Option<Arc<rivu_protocol::model::ProcessingTaskStatus>>,
 }
 
 pub(super) fn graph_action_run(task: &rivu_protocol::model::ProcessingTaskStatus) -> Option<u64> {
@@ -222,7 +223,14 @@ impl AudioProcessing {
         let theme = rivu_ui::theme::palette(cx);
         let mut content = column().gap_2();
         let state = Rc::clone(&self.state);
-        if let Some(task) = &state.system.processing {
+        if let Some(task) = state
+            .system
+            .processing
+            .as_ref()
+            .filter(|task| task.settings.audio_export.is_none())
+            .or(self.results.before_export.as_ref())
+            .cloned()
+        {
             let id = task.id;
             let terminal = matches!(
                 task.phase,
@@ -317,6 +325,26 @@ impl AudioProcessing {
                     ));
                 }
                 content = content.child(auditions);
+                use rivu_protocol::model::ProcessingExportOutput;
+                let mut exports = row().flex_wrap().gap_1();
+                for (output, available) in [
+                    (ProcessingExportOutput::Processed, outputs.denoised),
+                    (ProcessingExportOutput::Vocals, outputs.vocals),
+                    (ProcessingExportOutput::Accompaniment, outputs.accompaniment),
+                ] {
+                    if available {
+                        exports = exports.child(
+                            crate::gui::appearance::material::button(
+                                SharedString::from(format!("export-result-{panel}-{output:?}")),
+                                self.tr(super::export::result_export_key(output)),
+                                cx,
+                                move |this, _, cx| this.open_result_export(id, output, cx),
+                            )
+                            .debug_selector(move || format!("export-result-{panel}-{output:?}")),
+                        );
+                    }
+                }
+                content = content.child(exports);
                 if outputs.vocals && outputs.accompaniment {
                     content = content
                         .child(self.field_view(
@@ -382,7 +410,7 @@ impl AudioProcessing {
                         format!("{rate} Hz · {channels} ch · {frames} frames"),
                     ));
                 }
-                content = content.child(self.task_settings(task, cx));
+                content = content.child(self.task_settings(&task, cx));
             }
         }
         content
@@ -399,19 +427,28 @@ impl AudioProcessing {
                 self.tr("processing-result-empty"),
             ));
         }
-        let results = if self
-            .state
-            .system
-            .processing
-            .as_ref()
-            .is_some_and(|task| task.operation != ProcessingOperation::Graph)
-        {
-            self.task_status(panel, cx)
-        } else {
-            column()
+        let task = self.state.system.processing.as_ref().unwrap();
+        let results = if task.operation == ProcessingOperation::Graph {
+            let current = Arc::clone(task);
+            let prior = current
+                .settings
+                .audio_export
+                .as_ref()
+                .and(self.results.before_export.clone());
+            let mut view = column()
                 .gap_2()
                 .child(self.graph_task_summary(panel, cx))
-                .child(self.graph_task_status(panel, cx))
+                .child(self.graph_task_status(&current, panel, cx));
+            if let Some(prior) = prior {
+                if prior.operation != ProcessingOperation::Graph {
+                    view = view.child(self.task_status(panel, cx));
+                } else if !current.graph_actions_available {
+                    view = view.child(self.graph_task_status(&prior, panel, cx));
+                }
+            }
+            view
+        } else {
+            self.task_status(panel, cx)
         };
         let body = self.processing_scroll(panel, "processing-results", results.p_2(), cx);
         column().size_full().min_h_0().child(body)
@@ -540,14 +577,17 @@ impl AudioProcessing {
         content
     }
 
-    pub(super) fn graph_task_status(&mut self, panel: u64, cx: &mut Context<Self>) -> Div {
+    fn graph_task_status(
+        &self,
+        task: &rivu_protocol::model::ProcessingTaskStatus,
+        panel: u64,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let theme = rivu_ui::theme::palette(cx);
-        let Some(task) = self.state.system.processing.as_ref() else {
+        let id = task.graph_run_id.unwrap_or(task.id);
+        if task.graph_run_id.is_none() && task.settings.audio_export.is_none() {
             return column();
-        };
-        let Some(id) = task.graph_run_id else {
-            return column();
-        };
+        }
         let export_receipt = id != task.id || task.settings.audio_export.is_some();
         let expanded = self.results.details;
         let mut content = column().flex_shrink_0().gap_2();
