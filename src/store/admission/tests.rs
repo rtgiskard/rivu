@@ -1,0 +1,536 @@
+use super::*;
+use crate::library::{CueRecord, RegisteredCueMetadata, ScanRecord, ScanResult};
+use rivu_audio::MediaInfo;
+use rivu_protocol::model::CueSegment;
+use std::path::Path;
+
+fn record(path: &str) -> ScanRecord {
+    ScanRecord {
+        path: path.into(),
+        size: 1,
+        modified_ns: 2,
+        fingerprint: Some(blake3::hash(path.as_bytes())),
+        probe_provenance: Default::default(),
+        media: MediaInfo {
+            title: path.into(),
+            artist: String::new(),
+            album: String::new(),
+            duration: Some(0.01),
+            codec: "pcm".into(),
+            channels: 1,
+            sample_rate: 8_000,
+            bitrate_bps: None,
+            bitrate_exact: false,
+            track_number: None,
+            disc_number: None,
+            bits_per_sample: Some(16),
+            release_date: None,
+            replaygain_track_gain: None,
+        },
+    }
+}
+
+fn admission(paths: &[&str], occurrences: Vec<usize>) -> ExternalAdmission {
+    ExternalAdmission::from_test_records(
+        paths.iter().map(|path| record(path)).collect(),
+        occurrences,
+    )
+}
+
+#[test]
+fn external_admission_persists_ffmpeg_probe_provenance() -> Result<()> {
+    let store = Store::open(Path::new(":memory:"))?;
+    let path = "/fallback.wav";
+    // Both the first insertion and a refresh must publish the new decoder.
+    use crate::library::ProbeProvenance;
+    for probe in [
+        ProbeProvenance::Ffmpeg,
+        ProbeProvenance::NativeWaveWithoutFfmpegInspection,
+        ProbeProvenance::Native,
+    ] {
+        let mut source = record(path);
+        source.probe_provenance = probe;
+        let admission = ExternalAdmission::from_test_records(vec![source], vec![0]);
+        store.admit_external_queue(&admission, None, None)?;
+        let cached = store
+            .known_source(Path::new(path))?
+            .context("cached source")?;
+        assert!(cached.media.is_some());
+        assert_eq!(cached.probe_provenance, probe);
+    }
+    Ok(())
+}
+
+#[test]
+fn external_admission_refreshes_replaygain_and_observes_current_track_changes() {
+    let store = Store::open(Path::new(":memory:")).unwrap();
+    let mut source = record("/current.wav");
+    source.media.replaygain_track_gain = Some(-6.0);
+    let admission = ExternalAdmission::from_test_records(vec![source.clone()], vec![0]);
+    store.admit_external_queue(&admission, None, None).unwrap();
+    let entry = store.queue_ids().unwrap()[0];
+    let id = store.queue_track_id(entry).unwrap();
+    let track = store.track(id).unwrap().unwrap();
+    assert_eq!(track.replaygain_track_gain, Some(-6.0));
+    source.media.replaygain_track_gain = None;
+    let admission = ExternalAdmission::from_test_records(vec![source], vec![0]);
+    let (_, impact, _) = store
+        .admit_external_queue(&admission, None, Some(entry))
+        .unwrap();
+    assert!(impact.library);
+    assert_eq!(impact.current_track, Some(true));
+    let cleared = store.track(id).unwrap().unwrap();
+    assert_eq!(cleared.replaygain_track_gain, None);
+}
+
+#[test]
+fn scan_and_admission_detect_changes_to_the_current_source() {
+    for scan in [false, true] {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO tracks(id,path) VALUES(100,'/unrelated.wav')",
+                [],
+            )
+            .unwrap();
+        let mut source = record("/current.wav");
+        source.media.duration = Some(123.5);
+        let initial = ExternalAdmission::from_test_records(vec![source.clone()], vec![0]);
+        store.admit_external_queue(&initial, None, None).unwrap();
+        let current_entry = store.queue_ids().unwrap()[0];
+        let current_track = store.queue_track_id(current_entry).unwrap();
+        assert_ne!(current_track, current_entry as i64);
+        store.set_play_count(current_track, 1).unwrap();
+        let apply = |source: ScanRecord| {
+            if scan {
+                store
+                    .apply_scan_observing(
+                        &ScanResult {
+                            roots: vec![source.path.clone()],
+                            records: vec![std::sync::Arc::new(source)],
+                            min_duration_secs: 0,
+                            ..Default::default()
+                        },
+                        Some(current_track),
+                    )
+                    .unwrap()
+            } else {
+                store
+                    .admit_external_queue(
+                        &ExternalAdmission::from_test_records(vec![source], vec![0]),
+                        None,
+                        Some(current_entry),
+                    )
+                    .unwrap()
+                    .1
+            }
+        };
+        let unrelated = apply(record("/new.wav"));
+        assert!(unrelated.changed);
+        assert_eq!(unrelated.current_track, Some(false));
+        assert!(store.known_source(Path::new("/new.wav")).unwrap().is_some());
+        source.media.title = "New tag title".into();
+        let retitled = apply(source.clone());
+        assert!(retitled.changed);
+        assert_eq!(retitled.current_track, Some(true));
+        source.media.codec = "flac".into();
+        let recoded = apply(source);
+        assert_eq!(recoded.current_track, Some(true));
+        let track = store.track(current_track).unwrap().unwrap();
+        assert_eq!(track.title, "New tag title");
+        assert_eq!(track.codec, "flac");
+        assert_eq!(track.duration, Some(123.5));
+        assert_eq!(track.play_count, 1);
+    }
+}
+
+#[test]
+fn external_admission_size_only_changes_invalidate_library_stats() {
+    let store = Store::open(Path::new(":memory:")).unwrap();
+    let mut prepared = admission(&["/outside/existing.wav"], vec![0]);
+    store.admit_external_queue(&prepared, None, None).unwrap();
+    let mut updated = record("/outside/existing.wav");
+    updated.size = 1234;
+    prepared = ExternalAdmission::from_test_records(vec![updated], vec![0]);
+    let (_, impacts, added) = store.admit_external_queue(&prepared, None, None).unwrap();
+    assert_eq!(added, 0);
+    assert!(impacts.library);
+    assert!(!impacts.structure);
+    let stats = store.library_root_stats(&["/outside".into()]).unwrap();
+    assert_eq!(stats[0].total, 1);
+    assert_eq!(stats[0].file_size, 1234);
+}
+
+#[test]
+fn source_refresh_reports_only_effective_history_changes_for_played_members() {
+    for scan in [false, true] {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let apply = |source: ScanRecord| {
+            if scan {
+                store
+                    .apply_scan(&ScanResult {
+                        records: vec![std::sync::Arc::new(source)],
+                        ..Default::default()
+                    })
+                    .unwrap()
+            } else {
+                store
+                    .admit_external_queue(
+                        &ExternalAdmission::from_test_records(vec![source], vec![0]),
+                        None,
+                        None,
+                    )
+                    .unwrap()
+                    .1
+            }
+        };
+        let mut source = record("/history.wav");
+        assert!(!apply(source.clone()).history);
+        let id = store
+            .track_id_for_identity(super::super::TrackIdentity::File(&source.path))
+            .unwrap()
+            .unwrap();
+        source.media.title = "Unplayed title".into();
+        assert!(!apply(source.clone()).history);
+        assert!(store.history(10).unwrap().is_empty());
+        store.mark_played(id, 42).unwrap();
+        let history = crate::store::tests::history_values(&store);
+        source.size += 1;
+        source.modified_ns += 1;
+        source.media.codec = "flac".into();
+        source.media.bitrate_bps = Some(512_000);
+        let technical = apply(source.clone());
+        assert!(technical.library);
+        assert!(!technical.history);
+        assert_eq!(crate::store::tests::history_values(&store), history);
+        source.media.title = "Played title".into();
+        assert!(apply(source.clone()).history);
+        assert_eq!(store.history(10).unwrap()[0].title, "Played title");
+        store
+            .edit_track(id, Some("Personal title"), None, None, None, None)
+            .unwrap();
+        let overridden = crate::store::tests::history_values(&store);
+        source.media.title = "Refreshed title".into();
+        assert!(apply(source).history);
+        assert_ne!(crate::store::tests::history_values(&store), overridden);
+        assert_eq!(store.history(10).unwrap()[0].title, "Refreshed title");
+    }
+}
+
+#[test]
+fn admission_persists_short_sources_and_duplicate_occurrences_across_restart() {
+    let directory = tempfile::tempdir().unwrap();
+    let database = directory.path().join("library.db");
+    let store = Store::open(&database).unwrap();
+    let prepared = admission(
+        &["/outside/second.wav", "/outside/first.wav"],
+        vec![0, 1, 0],
+    );
+    let (inserted, impacts, added) = store.admit_external_queue(&prepared, None, None).unwrap();
+    assert_eq!(inserted, 3);
+    assert_eq!(added, 2);
+    assert!(impacts.structure);
+    assert!(store.queue_projection().unwrap().current_id.is_none());
+    let expected: Vec<_> = store
+        .queue_page(None, 0, 10)
+        .unwrap()
+        .rows
+        .into_iter()
+        .map(|row| row.track.id)
+        .collect();
+    assert_eq!(expected[0], expected[2]);
+    assert_ne!(expected[0], expected[1]);
+    drop(store);
+    let store = Store::open(&database).unwrap();
+    assert_eq!(
+        store
+            .queue_page(None, 0, 10)
+            .unwrap()
+            .rows
+            .into_iter()
+            .map(|row| row.track.id)
+            .collect::<Vec<_>>(),
+        expected
+    );
+    assert_eq!(store.track_count().unwrap(), 2);
+    assert_eq!(
+        store.track(expected[0]).unwrap().unwrap().duration,
+        Some(0.01)
+    );
+}
+
+#[test]
+fn invalid_position_and_failed_queue_write_leave_no_registered_residue() {
+    let store = Store::open(Path::new(":memory:")).unwrap();
+    let prepared = admission(&["/outside/one.wav"], vec![0]);
+    store.admit_external_queue(&prepared, None, None).unwrap();
+    let next = admission(&["/outside/two.wav"], vec![0]);
+    assert!(store.admit_external_queue(&next, Some(2), None).is_err());
+    assert!(
+        store
+            .track_id_for_identity(crate::store::TrackIdentity::File(Path::new(
+                "/outside/two.wav"
+            )))
+            .unwrap()
+            .is_none()
+    );
+    let before = store.queue_projection().unwrap();
+    store.conn.execute_batch("CREATE TEMP TRIGGER reject_admission BEFORE INSERT ON playlist_entries WHEN new.playlist_id=0 BEGIN SELECT RAISE(ABORT,'rejected queue write'); END;").unwrap();
+    assert!(store.admit_external_queue(&next, None, None).is_err());
+    assert!(
+        store
+            .track_id_for_identity(crate::store::TrackIdentity::File(Path::new(
+                "/outside/two.wav"
+            )))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(store.track_count().unwrap(), 1);
+    assert_eq!(store.queue_projection().unwrap(), before);
+}
+
+#[test]
+fn unresolved_occurrence_rolls_back_registration_and_allows_retry() {
+    let store = Store::open(Path::new(":memory:")).unwrap();
+    let existing = admission(&["/outside/old.wav"], vec![0]);
+    store.admit_external_queue(&existing, None, None).unwrap();
+    let current_id = store.queue_ids().unwrap()[0];
+    store.set_queue_current(Some(current_id)).unwrap();
+    let before = store.queue_projection().unwrap();
+    let prepared = admission(
+        &["/outside/first.wav", "/outside/unresolved.wav"],
+        vec![0, 1, 0],
+    );
+    store.conn.execute_batch("CREATE TEMP TRIGGER skip_external_identity BEFORE INSERT ON tracks WHEN new.path='/outside/unresolved.wav' BEGIN SELECT RAISE(IGNORE); END;").unwrap();
+
+    assert!(
+        store
+            .admit_external_queue(&prepared, Some(0), None)
+            .is_err()
+    );
+    assert_eq!(store.track_count().unwrap(), 1);
+    assert_eq!(store.queue_projection().unwrap(), before);
+    assert!(
+        store
+            .track_id_for_identity(crate::store::TrackIdentity::File(Path::new(
+                "/outside/first.wav"
+            )))
+            .unwrap()
+            .is_none()
+    );
+
+    store
+        .conn
+        .execute_batch("DROP TRIGGER skip_external_identity;")
+        .unwrap();
+    let (inserted, _, added) = store
+        .admit_external_queue(&prepared, Some(0), Some(current_id))
+        .unwrap();
+    assert_eq!(inserted, 3);
+    assert_eq!(added, 2);
+    assert_eq!(store.queue_id_at(3).unwrap(), Some(current_id));
+    assert_eq!(
+        store.queue_projection().unwrap().current_id,
+        Some(current_id)
+    );
+}
+
+#[test]
+fn positional_admission_preserves_current_occurrence() {
+    let store = Store::open(Path::new(":memory:")).unwrap();
+    let existing = admission(&["/outside/old.wav"], vec![0, 0]);
+    store.admit_external_queue(&existing, None, None).unwrap();
+    let old = store.queue_ids().unwrap();
+    store.set_queue_current(Some(old[1])).unwrap();
+    let prepared = admission(&["/outside/new.wav"], vec![0, 0]);
+    let before = store.queue_projection().unwrap();
+    let (inserted, _, _) = store
+        .admit_external_queue(&prepared, Some(1), Some(old[1]))
+        .unwrap();
+    assert_eq!(inserted, 2);
+    let inserted = [
+        store.queue_id_at(1).unwrap().unwrap(),
+        store.queue_id_at(2).unwrap().unwrap(),
+    ];
+    assert_eq!(
+        store.queue_ids().unwrap(),
+        vec![old[0], inserted[0], inserted[1], old[1]]
+    );
+    let after = store.queue_projection().unwrap();
+    assert_eq!(after.current_id, before.current_id);
+    assert_eq!(after.current_position, Some(3));
+}
+
+#[test]
+fn ordinary_identity_is_reused_without_cue_reconciliation_or_relocation() {
+    let store = Store::open(Path::new(":memory:")).unwrap();
+    let cue = CueRecord::registered(
+        std::sync::Arc::new(record("/outside/shared.wav")),
+        CueSegment {
+            sheet: "/outside/shared.cue".into(),
+            number: 1,
+            start_frame: 0,
+            end_frame: None,
+        },
+        RegisteredCueMetadata {
+            title: "Registered segment".into(),
+            artist: String::new(),
+            album: String::new(),
+            track_number: None,
+            disc_number: None,
+            release_date: None,
+        },
+        Some(0.01),
+    );
+    let ordinary = record("/outside/existing.wav");
+    let absent = record("/outside/absent.wav");
+    store
+        .apply_scan(&ScanResult {
+            segments: vec![cue],
+            records: vec![std::sync::Arc::new(ordinary), std::sync::Arc::new(absent)],
+            ..ScanResult::default()
+        })
+        .unwrap();
+    let ordinary_id = store
+        .track_id_for_identity(crate::store::TrackIdentity::File(Path::new(
+            "/outside/existing.wav",
+        )))
+        .unwrap()
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "UPDATE tracks SET title='Keep title',favorite=1,play_count=7,missing=1 WHERE id=?1",
+            [ordinary_id],
+        )
+        .unwrap();
+    let mut copied = record("/outside/copied.wav");
+    copied.fingerprint = record("/outside/absent.wav").fingerprint;
+    let prepared = ExternalAdmission::from_test_records(
+        vec![
+            record("/outside/shared.wav"),
+            record("/outside/existing.wav"),
+            copied,
+        ],
+        vec![1, 0, 1, 2],
+    );
+    let (_, _, added) = store.admit_external_queue(&prepared, None, None).unwrap();
+    assert_eq!(added, 2);
+    let track = store.track(ordinary_id).unwrap().unwrap();
+    assert_eq!(track.title, record("/outside/existing.wav").media.title);
+    assert!(track.favorite);
+    assert_eq!(track.play_count, 7);
+    assert!(!track.missing);
+    assert!(
+        store
+            .track_id_for_identity(crate::store::TrackIdentity::Cue(
+                Path::new("/outside/shared.cue"),
+                1
+            ))
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        store
+            .track_id_for_identity(crate::store::TrackIdentity::File(Path::new(
+                "/outside/shared.wav"
+            )))
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        store
+            .track_id_for_identity(crate::store::TrackIdentity::File(Path::new(
+                "/outside/absent.wav"
+            )))
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        store
+            .queue_page(None, 0, 10)
+            .unwrap()
+            .rows
+            .into_iter()
+            .filter(|row| row.track.id == ordinary_id)
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn existing_tags_and_technical_facts_refresh_without_losing_user_state_or_references() {
+    let store = Store::open(Path::new(":memory:")).unwrap();
+    let mut prepared = admission(&["/outside/existing.wav"], vec![0]);
+    store.admit_external_queue(&prepared, None, None).unwrap();
+    let old_queue = store.queue_ids().unwrap();
+    let id = store.queue_track_id(old_queue[0]).unwrap();
+    let playlist = store
+        .create_playlist_with_tracks("Retained", &[id])
+        .unwrap();
+    store.conn.execute("UPDATE tracks SET title='User title',artist='User artist',album='User album',favorite=1,play_count=7,last_played=42,missing=1 WHERE id=?1", [id]).unwrap();
+    let before = store.track(id).unwrap().unwrap();
+    let mut updated = record("/outside/existing.wav");
+    updated.size = 1234;
+    updated.modified_ns = 5678;
+    updated.fingerprint = Some(blake3::hash(b"fresh encoded content"));
+    let media = &mut updated.media;
+    media.title = "Fresh raw title".into();
+    media.artist = "Fresh raw artist".into();
+    media.album = "Fresh raw album".into();
+    media.duration = Some(2.5);
+    media.codec = "flac".into();
+    media.sample_rate = 96_000;
+    media.channels = 2;
+    media.bitrate_bps = Some(512_000);
+    media.bitrate_exact = true;
+    prepared = ExternalAdmission::from_test_records(vec![updated], vec![0, 0]);
+    let (inserted, impacts, added) = store
+        .admit_external_queue(&prepared, None, Some(old_queue[0]))
+        .unwrap();
+    assert_eq!(inserted, 2);
+    let inserted = [
+        store.queue_id_at(1).unwrap().unwrap(),
+        store.queue_id_at(2).unwrap().unwrap(),
+    ];
+    assert_eq!(added, 0);
+    assert!(
+        impacts.changed && impacts.library && impacts.duplicate_groups && impacts.duplicate_members
+    );
+    assert!(!impacts.structure);
+    let refreshed = store.track(id).unwrap().unwrap();
+    assert_eq!(refreshed.id, id);
+    assert_eq!(refreshed.title, "Fresh raw title");
+    assert_eq!(refreshed.artist, "Fresh raw artist");
+    assert_eq!(refreshed.album, "Fresh raw album");
+    assert_eq!(refreshed.favorite, before.favorite);
+    assert_eq!(refreshed.play_count, before.play_count);
+    assert_eq!(refreshed.last_played, before.last_played);
+    assert_eq!(refreshed.duration, Some(2.5));
+    assert_eq!(refreshed.codec, "flac");
+    assert_eq!(refreshed.sample_rate, 96_000);
+    assert!(!refreshed.missing);
+    let known = store
+        .known_source(Path::new("/outside/existing.wav"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(known.fingerprint, prepared.records()[0].fingerprint);
+    assert_eq!(known.size, 1234);
+    assert_eq!(known.modified_ns, 5678);
+    assert_eq!(known.media.unwrap().title, "Fresh raw title");
+    assert_eq!(
+        store.queue_ids().unwrap(),
+        vec![old_queue[0], inserted[0], inserted[1]]
+    );
+    assert_eq!(store.queue_track_id(inserted[0]).unwrap(), id);
+    assert_eq!(store.queue_track_id(inserted[1]).unwrap(), id);
+    assert_eq!(
+        store
+            .playlist_entries_page(playlist, None, 0, 10)
+            .unwrap()
+            .rows[0]
+            .track_id,
+        id
+    );
+}
