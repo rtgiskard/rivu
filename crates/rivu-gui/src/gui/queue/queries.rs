@@ -536,15 +536,10 @@ impl Queue {
             .model
             .navigation
             .or_else(|| self.model.active().map(|row| row.offset));
-        let offset = match current {
-            Some(index) if down => index.saturating_add(1).min(total - 1),
-            Some(index) => index.saturating_sub(1),
-            None if down => 0,
-            None => total - 1,
-        };
-        if current == Some(offset) {
+        let Some(offset) = crate::gui::occurrence_selection::step_offset(current, total, down)
+        else {
             return;
-        }
+        };
         self.start_queue_navigation(offset, false, cx);
     }
 

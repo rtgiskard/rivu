@@ -3986,7 +3986,8 @@ mod tests {
         };
         client.configuration.config =
             owner.read_with(cx, |owner, _| Arc::clone(&owner.state.system.config));
-        let snapshot = GuiSnapshot::from_client(&client, Default::default());
+        let snapshot =
+            GuiSnapshot::from_client(&client, Default::default(), client.system.revision);
         let format = snapshot.equalizer_format().unwrap();
         assert_eq!(format.track_id, client.current_track.as_ref().unwrap().id);
         assert_eq!(format.generation, 42);
@@ -4018,7 +4019,11 @@ mod tests {
         client.source_generation += 1;
         owner.update(cx, |owner, cx| {
             owner.reconcile(
-                Rc::new(GuiSnapshot::from_client(&client, Default::default())),
+                Rc::new(GuiSnapshot::from_client(
+                    &client,
+                    Default::default(),
+                    client.system.revision,
+                )),
                 cx,
             );
         });
@@ -4030,7 +4035,11 @@ mod tests {
         Arc::make_mut(client.current_track.as_mut().unwrap()).id += 1;
         owner.update(cx, |owner, cx| {
             owner.reconcile(
-                Rc::new(GuiSnapshot::from_client(&client, Default::default())),
+                Rc::new(GuiSnapshot::from_client(
+                    &client,
+                    Default::default(),
+                    client.system.revision,
+                )),
                 cx,
             );
         });

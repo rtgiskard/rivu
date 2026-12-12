@@ -45,3 +45,22 @@ pub(super) fn reconcile<K: Copy + Eq + Hash, Row: Copy>(
     }
     restored
 }
+
+pub(super) fn reclaim_capacity<K: Eq + Hash, Row>(selected: &mut HashMap<K, Row>, len: usize) {
+    if selected.capacity() > 64.max(len.saturating_mul(4)) {
+        selected.shrink_to(len.saturating_mul(2));
+    }
+}
+
+pub(super) fn step_offset(current: Option<usize>, total: usize, down: bool) -> Option<usize> {
+    if total == 0 {
+        return None;
+    }
+    let offset = match current {
+        Some(index) if down => index.saturating_add(1).min(total - 1),
+        Some(index) => index.saturating_sub(1),
+        None if down => 0,
+        None => total - 1,
+    };
+    (current != Some(offset)).then_some(offset)
+}

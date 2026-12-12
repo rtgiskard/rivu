@@ -42,12 +42,14 @@ struct Published {
 
 impl Published {
     fn gui_snapshot(&self) -> GuiSnapshot {
-        let mut snapshot =
-            GuiSnapshot::from_client(self.observed.snapshot(), self.observed.applied());
+        let mut snapshot = GuiSnapshot::from_client(
+            self.observed.snapshot(),
+            self.observed.applied(),
+            self.publication,
+        );
         if let Some(error) = &self.error {
             snapshot.system.last_error = Some(error.clone());
         }
-        snapshot.system.revision = self.publication;
         snapshot.system.shutting_down |= self.disconnected;
         snapshot
     }

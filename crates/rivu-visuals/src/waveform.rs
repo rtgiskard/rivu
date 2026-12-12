@@ -243,35 +243,22 @@ fn merge_progressive(
             peaks.reserve(bins);
             rms.reserve(bins);
             counts.reserve(bins);
+            let source = ChannelBins {
+                peaks: &old_peaks,
+                rms: &old_rms,
+                counts: &old_counts,
+            };
+            let source_len = old_peaks.len() as u128;
             for bin in 0..bins {
                 let start = bin as u128 * width;
-                let end = (bin as u128 + 1) * width;
-                let first = (start / source_width).min(old_peaks.len() as u128) as usize;
-                let last = end.div_ceil(source_width).min(old_peaks.len() as u128) as usize;
-                let mut peak: Option<f32> = None;
-                let mut energy = 0.0;
-                let mut count = 0.0;
-                for (source, value) in old_peaks.iter().copied().enumerate().take(last).skip(first)
-                {
-                    if let Some(value) = value {
-                        peak = Some(peak.unwrap_or(0.0).max(value));
-                    }
-                    let overlap = end.min((source as u128 + 1) * source_width)
-                        - start.max(source as u128 * source_width);
-                    let weight = old_counts.get(source).copied().unwrap_or(0) as f64
-                        * (overlap as f64 / source_width as f64);
-                    if let Some(value) = old_rms.get(source).copied().flatten() {
-                        energy += f64::from(value).powi(2) * weight;
-                        count += weight;
-                    }
-                }
+                let end = start + width;
+                let first = (start / source_width).min(source_len) as usize;
+                let last = end.div_ceil(source_width).min(source_len) as usize;
+                let (peak, rms_value, rms_count) =
+                    source.rebin(first..last, start..end, source_width, |_| true);
                 peaks.push(peak);
-                rms.push((count > 0.0).then(|| (energy / count).sqrt() as f32));
-                counts.push(if count > 0.0 {
-                    (count.round() as u64).max(1)
-                } else {
-                    0
-                });
+                rms.push(rms_value);
+                counts.push(rms_count);
             }
         }
         display.span_seconds = progressive.span_seconds;
@@ -370,37 +357,22 @@ fn merge_progressive(
                 counts[bin] = count;
                 continue;
             }
-            let mut peak: Option<f32> = None;
-            let mut energy = 0.0;
-            let mut count = 0.0;
-            for source in first..last {
-                if progressive
-                    .bin_revisions
-                    .get(source)
-                    .is_none_or(|revision| *revision <= baseline)
-                    || progressive.bin_epochs.get(source).copied().unwrap_or(0) != epoch
-                {
-                    continue;
-                }
-                if let Some(value) = source_peaks.get(source).copied().flatten() {
-                    peak = Some(peak.unwrap_or(0.0).max(value));
-                }
-                let overlap = end.min((source as u128 + 1) * source_width)
-                    - start.max(source as u128 * source_width);
-                let weight = source_counts.get(source).copied().unwrap_or(0) as f64
-                    * (overlap as f64 / source_width as f64);
-                if let Some(value) = source_rms.get(source).copied().flatten() {
-                    energy += f64::from(value).powi(2) * weight;
-                    count += weight;
-                }
-            }
-            peaks[bin] = peak;
-            rms[bin] = (count > 0.0).then(|| (energy / count).sqrt() as f32);
-            counts[bin] = if count > 0.0 {
-                (count.round() as u64).max(1)
-            } else {
-                0
+            let source = ChannelBins {
+                peaks: source_peaks,
+                rms: source_rms,
+                counts: source_counts,
             };
+            let (peak, rms_value, rms_count) =
+                source.rebin(first..last, start..end, source_width, |index| {
+                    progressive
+                        .bin_revisions
+                        .get(index)
+                        .is_some_and(|revision| *revision > baseline)
+                        && progressive.bin_epochs.get(index).copied().unwrap_or(0) == epoch
+                });
+            peaks[bin] = peak;
+            rms[bin] = rms_value;
+            counts[bin] = rms_count;
         }
         changed = true;
     }
@@ -1719,6 +1691,53 @@ impl Waveform {
 impl Drop for Waveform {
     fn drop(&mut self) {
         self.cancel_full();
+    }
+}
+
+struct ChannelBins<'a> {
+    peaks: &'a [Option<f32>],
+    rms: &'a [Option<f32>],
+    counts: &'a [u64],
+}
+
+impl ChannelBins<'_> {
+    #[inline]
+    fn rebin(
+        &self,
+        sources: std::ops::Range<usize>,
+        range: std::ops::Range<u128>,
+        source_width: u128,
+        include: impl Fn(usize) -> bool,
+    ) -> (Option<f32>, Option<f32>, u64) {
+        let len = self.peaks.len();
+        let first = sources.start.min(len);
+        let last = sources.end.min(len);
+        let mut peak: Option<f32> = None;
+        let mut energy = 0.0;
+        let mut count = 0.0;
+        for source in first..last {
+            if !include(source) {
+                continue;
+            }
+            if let Some(value) = self.peaks[source] {
+                peak = Some(peak.unwrap_or(0.0).max(value));
+            }
+            if let Some(value) = self.rms.get(source).copied().flatten() {
+                let overlap = range.end.min((source as u128 + 1) * source_width)
+                    - range.start.max(source as u128 * source_width);
+                let weight = self.counts.get(source).copied().unwrap_or(0) as f64
+                    * (overlap as f64 / source_width as f64);
+                energy += f64::from(value).powi(2) * weight;
+                count += weight;
+            }
+        }
+        let rms = (count > 0.0).then(|| (energy / count).sqrt() as f32);
+        let rounded_count = if count > 0.0 {
+            (count.round() as u64).max(1)
+        } else {
+            0
+        };
+        (peak, rms, rounded_count)
     }
 }
 

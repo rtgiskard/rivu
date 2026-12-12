@@ -182,9 +182,7 @@ pub(super) struct QueueBrowser {
 }
 impl QueueBrowser {
     fn reclaim_selection_capacity(&mut self, len: usize) {
-        if self.selected.capacity() > 64.max(len.saturating_mul(4)) {
-            self.selected.shrink_to(len.saturating_mul(2));
-        }
+        occurrence_selection::reclaim_capacity(&mut self.selected, len);
     }
     pub(super) fn len(&self) -> usize {
         self.selected.len()

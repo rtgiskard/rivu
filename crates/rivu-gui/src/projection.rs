@@ -63,6 +63,7 @@ impl GuiSnapshot {
     pub(crate) fn from_client(
         state: &ClientSnapshot,
         revisions: rivu_protocol::response::StateRevisions,
+        publication: u64,
     ) -> Self {
         Self {
             revisions,
@@ -79,7 +80,7 @@ impl GuiSnapshot {
                 scan_owner: state.system.scan_owner,
                 last_error: state.system.last_error.clone(),
                 devices: Arc::clone(&state.system.devices),
-                revision: state.system.revision,
+                revision: publication,
                 config: Arc::clone(&state.configuration.config),
                 mpris_status: state.system.mpris_status.clone(),
                 ffmpeg_status: state.system.ffmpeg_status.clone(),
@@ -145,14 +146,14 @@ mod tests {
             ..Default::default()
         };
         Arc::make_mut(&mut state.configuration.config).processing_bypassed = true;
-        let snapshot = GuiSnapshot::from_client(&state, Default::default());
+        let snapshot = GuiSnapshot::from_client(&state, Default::default(), state.system.revision);
         assert_eq!(snapshot.system.processing_selection, Some(selection));
         assert_eq!(snapshot.system.processing_audition, None);
         assert!(snapshot.system.config.processing_bypassed);
 
         Arc::make_mut(&mut state.configuration.config).processing_bypassed = false;
         state.processing_audition = Some(selection);
-        let snapshot = GuiSnapshot::from_client(&state, Default::default());
+        let snapshot = GuiSnapshot::from_client(&state, Default::default(), state.system.revision);
         assert_eq!(snapshot.system.processing_selection, Some(selection));
         assert_eq!(snapshot.system.processing_audition, Some(selection));
     }

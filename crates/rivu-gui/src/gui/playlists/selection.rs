@@ -148,9 +148,7 @@ pub(in crate::gui) struct EntrySelection {
 }
 impl EntrySelection {
     fn reclaim_selection_capacity(&mut self, len: usize) {
-        if self.selected.capacity() > 64.max(len.saturating_mul(4)) {
-            self.selected.shrink_to(len.saturating_mul(2));
-        }
+        occurrence_selection::reclaim_capacity(&mut self.selected, len);
     }
     pub(in crate::gui) fn sync_projection(
         &mut self,
@@ -483,13 +481,7 @@ impl EntrySelection {
             .filter(|(target_scope, _)| target_scope.same_occurrences(scope))
             .map(|(_, offset)| offset)
             .or(self.active.map(|row| row.offset));
-        let offset = match current {
-            Some(index) if down => index.saturating_add(1).min(total - 1),
-            Some(index) => index.saturating_sub(1),
-            None if down => 0,
-            None => total - 1,
-        };
-        (current != Some(offset)).then_some(offset)
+        occurrence_selection::step_offset(current, total, down)
     }
     fn navigate_to(
         &mut self,
