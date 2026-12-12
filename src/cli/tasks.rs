@@ -118,6 +118,27 @@ pub(super) fn run(
     }
 }
 
+fn emit_task<T: serde::Serialize>(
+    instance_id: u32,
+    id: u64,
+    task: &T,
+    json: bool,
+    write_text: impl FnOnce(&mut std::io::StdoutLock<'_>) -> Result<()>,
+) -> Result<()> {
+    let mut output = std::io::stdout().lock();
+    if json {
+        writeln!(
+            output,
+            "{}",
+            serde_json::to_string_pretty(&task_json(instance_id, id, task)?)?
+        )?;
+    } else {
+        write_text(&mut output)?;
+    }
+    output.flush()?;
+    Ok(())
+}
+
 pub(super) fn emit_processing(
     i18n: &Localizer,
     instance_id: u32,
@@ -125,14 +146,7 @@ pub(super) fn emit_processing(
     json: bool,
     show_error: bool,
 ) -> Result<()> {
-    let mut output = std::io::stdout().lock();
-    if json {
-        writeln!(
-            output,
-            "{}",
-            serde_json::to_string_pretty(&task_json(instance_id, task.id, task)?)?
-        )?;
-    } else {
+    emit_task(instance_id, task.id, task, json, |output| {
         let phase = rivu_presentation::processing::phase_key(task.phase);
         writeln!(
             output,
@@ -173,10 +187,10 @@ pub(super) fn emit_processing(
         if show_error && let Some(error) = &task.error {
             writeln!(output, "{}", TerminalEscaped(error))?;
         }
-    }
-    output.flush()?;
-    Ok(())
+        Ok(())
+    })
 }
+
 fn emit_scan(
     i18n: &Localizer,
     instance_id: u32,
@@ -184,14 +198,7 @@ fn emit_scan(
     json: bool,
     reported_error: Option<&str>,
 ) -> Result<()> {
-    let mut output = std::io::stdout().lock();
-    if json {
-        writeln!(
-            output,
-            "{}",
-            serde_json::to_string_pretty(&task_json(instance_id, task.id, task)?)?
-        )?;
-    } else {
+    emit_task(instance_id, task.id, task, json, |output| {
         writeln!(
             output,
             "{}",
@@ -201,16 +208,15 @@ fn emit_scan(
             }
         )?;
         show_scan(i18n, &task.progress)?;
-        write_scan_outcome(&mut output, i18n, task, reported_error)?;
+        write_scan_outcome(output, i18n, task, reported_error)?;
         if let Some(error) = &task.error
             && error != &task.message
             && Some(error.as_str()) != reported_error
         {
             writeln!(output, "{}", TerminalEscaped(error))?;
         }
-    }
-    output.flush()?;
-    Ok(())
+        Ok(())
+    })
 }
 
 fn write_scan_outcome(
@@ -255,14 +261,7 @@ fn emit_relocation(
     json: bool,
     show_error: bool,
 ) -> Result<()> {
-    let mut output = std::io::stdout().lock();
-    if json {
-        writeln!(
-            output,
-            "{}",
-            serde_json::to_string_pretty(&task_json(instance_id, task.id, task)?)?
-        )?;
-    } else {
+    emit_task(instance_id, task.id, task, json, |output| {
         let phase = i18n.text(match task.phase {
             RelocationPhase::Verifying => "core-verifying",
             RelocationPhase::Completed => "core-completed",
@@ -293,9 +292,8 @@ fn emit_relocation(
         if show_error && let Some(error) = &task.error {
             writeln!(output, "{}", TerminalEscaped(error))?;
         }
-    }
-    output.flush()?;
-    Ok(())
+        Ok(())
+    })
 }
 
 fn wait_outcome(

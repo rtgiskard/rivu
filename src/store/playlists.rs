@@ -1,7 +1,9 @@
 use super::albums::insert_album_members;
-use super::positions::{close_gaps, move_selection};
+use super::positions::{
+    append_sources, append_track_ids, close_gaps, collection_entry_locations, move_selection,
+};
 use super::rows::cue_from_row;
-use super::tracks::{SOURCE_FILTER, search_filter, search_query, validate_encoded_track_ids};
+use super::tracks::{search_filter, search_query};
 use super::{Store, batch_limit, changed};
 use crate::library::PlaylistExportTrack;
 use anyhow::{Context, Result, anyhow, bail};
@@ -12,6 +14,23 @@ use rivu_protocol::model::{
 };
 use rusqlite::{OptionalExtension, Transaction, params};
 use std::path::PathBuf;
+
+macro_rules! playlist_summary_select {
+    ($rest:literal) => {
+        concat!(
+            "SELECT p.id,p.name,(SELECT COALESCE(MAX(position)+1,0) FROM playlist_entries e WHERE e.playlist_id=p.id) FROM playlists p WHERE ",
+            $rest,
+        )
+    };
+}
+
+fn playlist_summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PlaylistSummary> {
+    Ok(PlaylistSummary {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        entry_count: row.get::<_, i64>(2)? as usize,
+    })
+}
 
 const ENTRY_COLUMNS: &str = "e.position,e.id,e.track_id,
     t.title,t.artist,
@@ -84,56 +103,20 @@ impl Store {
         if total == 0 {
             return Ok(None);
         }
-        let encoded;
-        let (sql, identity): (_, &dyn rusqlite::ToSql) = if let (Some(_), [id]) =
-            (&query, entry_ids)
-        {
-            (
-                concat!(
-                    "SELECT e.id,e.track_id,e.position,
-                    (SELECT COUNT(*) FROM playlist_entries p JOIN tracks t ON t.id=p.track_id
-                     WHERE p.playlist_id=?1 AND p.position<=e.position
-                       AND (p.position,p.id)<(e.position,e.id) AND ",
-                    search_filter!("t", "?3"),
-                    ")
-                 FROM playlist_entries e JOIN tracks t ON t.id=e.track_id
-                 WHERE e.id=?2 AND e.playlist_id=?1 AND ",
-                    search_filter!("t", "?3"),
-                ),
-                id,
-            )
-        } else {
-            encoded = serde_json::to_string(entry_ids)?;
-            // Share the prefix through the last requested position across targets.
-            let sql = if query.is_some() {
-                concat!(
-                "WITH matched AS (
-                    SELECT e.id,e.track_id,e.position,row_number() OVER (ORDER BY e.position,e.id)-1 AS offset
-                    FROM playlist_entries e LEFT JOIN tracks t ON t.id=e.track_id
-                    WHERE e.playlist_id=?1 AND e.position <= (
-                        SELECT MAX(target.position) FROM playlist_entries target NOT INDEXED
-                        WHERE target.playlist_id=?1 AND target.id IN (SELECT value FROM json_each(?2))
-                    ) AND ",
-                search_filter!("t", "?3"),
-                ") SELECT id,track_id,position,offset FROM matched
-                 WHERE id IN (SELECT value FROM json_each(?2)) ORDER BY position,id",
-            )
-            } else {
-                "SELECT id,track_id,position,position AS offset FROM playlist_entries NOT INDEXED WHERE playlist_id=?1 AND id IN (SELECT value FROM json_each(?2)) AND ?3 IS NULL ORDER BY position,id"
-            };
-            (sql, &encoded)
-        };
-        let mut statement = self.conn.prepare_cached(sql)?;
-        let rows = statement
-            .query_map(params![playlist_id, identity, query], |row| {
+        let rows = collection_entry_locations(
+            &self.conn,
+            playlist_id,
+            query.as_deref(),
+            entry_ids,
+            |row| {
                 Ok(PlaylistEntryLocationRow {
                     id: row.get(0)?,
-                    track_id: row.get(1)?,
-                    position: row.get::<_, i64>(2)? as usize,
+                    position: row.get::<_, i64>(1)? as usize,
+                    track_id: row.get(2)?,
                     offset: row.get::<_, i64>(3)? as usize,
                 })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+            },
+        )?;
         Ok((!rows.is_empty()).then_some(PlaylistEntryLocationBatch {
             playlist_id,
             total,
@@ -168,15 +151,10 @@ impl Store {
     }
 
     pub fn playlist_summary(&self, playlist_id: i64) -> Result<Option<PlaylistSummary>> {
-        Ok(self.conn.prepare_cached("SELECT p.id,p.name,(SELECT COALESCE(MAX(position)+1,0) FROM playlist_entries e WHERE e.playlist_id=p.id)
-         FROM playlists p WHERE p.id=?1 AND p.id>0")?.query_row([playlist_id],
-        |row| {
-            Ok(PlaylistSummary {
-                id: row.get(0)?,
-                name: row.get(1)?,
-                entry_count: row.get::<_, i64>(2)? as usize,
-            })
-        },)
+        Ok(self
+            .conn
+            .prepare_cached(playlist_summary_select!("p.id=?1 AND p.id>0"))?
+            .query_row([playlist_id], playlist_summary_from_row)
             .optional()?)
     }
 
@@ -209,8 +187,9 @@ impl Store {
                 rows: Vec::new(),
             });
         }
-        let mut stmt = self.conn.prepare_cached("SELECT p.id,p.name,(SELECT COALESCE(MAX(position)+1,0) FROM playlist_entries e WHERE e.playlist_id=p.id)
-         FROM playlists p WHERE p.id>0 AND (?1 IS NULL OR instr(lower(p.name),?1)>0) ORDER BY p.position,p.id LIMIT ?2 OFFSET ?3")?;
+        let mut stmt = self.conn.prepare_cached(playlist_summary_select!(
+            "p.id>0 AND (?1 IS NULL OR instr(lower(p.name),?1)>0) ORDER BY p.position,p.id LIMIT ?2 OFFSET ?3"
+        ))?;
         let rows = stmt
             .query_map(
                 params![
@@ -218,13 +197,7 @@ impl Store {
                     limit.min(rivu_protocol::model::MAX_QUERY_ROWS) as i64,
                     offset.min(i64::MAX as usize) as i64
                 ],
-                |row| {
-                    Ok(PlaylistSummary {
-                        id: row.get(0)?,
-                        name: row.get(1)?,
-                        entry_count: row.get::<_, i64>(2)? as usize,
-                    })
-                },
+                playlist_summary_from_row,
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(Page { total, rows })
@@ -251,9 +224,7 @@ impl Store {
         }
         let (directories, ids) = self.source_parameters(directories, track_ids, other_roots)?;
         // Assign positions in SQL; playlist size never determines Rust allocation.
-        let inserted = tx.execute(&format!(
-            "WITH selected AS (SELECT id FROM tracks WHERE {SOURCE_FILTER}), ordered AS (SELECT id,row_number() OVER (ORDER BY id)-1 AS ordinal FROM selected) INSERT INTO playlist_entries(playlist_id,track_id,position) SELECT ?3,id,(SELECT COALESCE(MAX(position),-1)+1 FROM playlist_entries WHERE playlist_id=?3)+ordinal FROM ordered"
-        ), params![directories, ids, playlist_id])?;
+        let inserted = append_sources(&tx, playlist_id, &directories, &ids)?;
         tx.commit()?;
         Ok(inserted != 0)
     }
@@ -266,16 +237,16 @@ impl Store {
     ) -> Result<Batch<PlaylistSummary, i64>> {
         let limit = batch_limit(limit)?;
         let query = search_query(query);
-        let cursor = if after.is_some() {
-            "(p.position,p.id)>(SELECT position,id FROM playlists WHERE id=?2 AND id>0)"
+        let sql = if after.is_some() {
+            playlist_summary_select!(
+                "p.id>0 AND (?1 IS NULL OR instr(lower(p.name),?1)>0) AND (p.position,p.id)>(SELECT position,id FROM playlists WHERE id=?2 AND id>0) ORDER BY p.position,p.id LIMIT ?3"
+            )
         } else {
-            "?2 IS NULL"
+            playlist_summary_select!(
+                "p.id>0 AND (?1 IS NULL OR instr(lower(p.name),?1)>0) AND ?2 IS NULL ORDER BY p.position,p.id LIMIT ?3"
+            )
         };
-        let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT p.id,p.name,
-                    (SELECT COALESCE(MAX(position)+1,0) FROM playlist_entries e WHERE e.playlist_id=p.id)
-             FROM playlists p WHERE p.id>0 AND (?1 IS NULL OR instr(lower(p.name),?1)>0) AND {cursor} ORDER BY p.position,p.id LIMIT ?3",
-        ))?;
+        let mut stmt = self.conn.prepare_cached(sql)?;
         let mut db_rows = stmt.query(params![query, after, limit + 1])?;
         let mut rows = Vec::with_capacity(limit as usize);
         let mut has_more = false;
@@ -284,11 +255,7 @@ impl Store {
                 has_more = true;
                 break;
             }
-            rows.push(PlaylistSummary {
-                id: row.get(0)?,
-                name: row.get(1)?,
-                entry_count: row.get::<_, i64>(2)? as usize,
-            });
+            rows.push(playlist_summary_from_row(row)?);
         }
         let next = has_more
             .then(|| rows.last().map(|summary| summary.id))
@@ -478,7 +445,7 @@ impl Store {
     pub fn create_playlist_with_tracks(&self, name: &str, tracks: &[i64]) -> Result<i64> {
         let tx = self.conn.unchecked_transaction()?;
         let id = insert_playlist(&tx, name)?;
-        append_tracks(&tx, id, tracks)?;
+        append_track_ids(&tx, id, tracks)?;
         tx.commit()?;
         Ok(id)
     }
@@ -580,7 +547,7 @@ impl Store {
     pub fn add_playlist(&self, id: i64, tracks: &[i64]) -> Result<bool> {
         let tx = self.conn.unchecked_transaction()?;
         exists_playlist(&tx, id)?;
-        let inserted = append_tracks(&tx, id, tracks)?;
+        let inserted = append_track_ids(&tx, id, tracks)?;
         tx.commit()?;
         Ok(inserted != 0)
     }
@@ -765,12 +732,6 @@ fn selected_entries(tx: &Transaction<'_>, playlist_id: i64, ids: &str) -> Result
     Ok(statement
         .query_map(params![playlist_id, ids], |row| row.get(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?)
-}
-
-fn append_tracks(tx: &Transaction<'_>, id: i64, tracks: &[i64]) -> Result<usize> {
-    let tracks = serde_json::to_string(tracks)?;
-    validate_encoded_track_ids(tx, &tracks)?;
-    Ok(tx.execute("INSERT INTO playlist_entries(playlist_id,track_id,position) SELECT ?1,value,(SELECT COALESCE(MAX(position)+1,0) FROM playlist_entries WHERE playlist_id=?1)+CAST(key AS INTEGER) FROM json_each(?2) ORDER BY CAST(key AS INTEGER)", params![id, tracks])?)
 }
 
 fn insert_playlist(tx: &Transaction<'_>, name: &str) -> Result<i64> {

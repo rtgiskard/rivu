@@ -1,5 +1,101 @@
+use super::tracks::{SOURCE_FILTER, search_filter, validate_encoded_track_ids};
 use anyhow::{Context, Result, ensure};
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+
+/// Append explicit track occurrences in input order, preserving multiplicity.
+pub(super) fn append_track_ids(
+    tx: &Transaction<'_>,
+    collection_id: i64,
+    tracks: &[i64],
+) -> Result<usize> {
+    let encoded = serde_json::to_string(tracks)?;
+    validate_encoded_track_ids(tx, &encoded)?;
+    Ok(tx.execute(
+        "INSERT INTO playlist_entries(playlist_id,track_id,position)
+         SELECT ?1,value,(SELECT COALESCE(MAX(position)+1,0) FROM playlist_entries WHERE playlist_id=?1)+CAST(key AS INTEGER)
+         FROM json_each(?2) ORDER BY CAST(key AS INTEGER)",
+        params![collection_id, encoded],
+    )?)
+}
+
+/// Append a source-filtered track set in track-ID order.
+pub(super) fn append_sources(
+    tx: &Transaction<'_>,
+    collection_id: i64,
+    directories: &str,
+    ids: &str,
+) -> Result<usize> {
+    Ok(tx.execute(
+        &format!(
+            "INSERT INTO playlist_entries(playlist_id,track_id,position)
+             SELECT ?3,tracks.id,(SELECT COALESCE(MAX(position)+1,0) FROM playlist_entries WHERE playlist_id=?3)+row_number() OVER (ORDER BY tracks.id)-1
+             FROM tracks WHERE {SOURCE_FILTER} ORDER BY tracks.id"
+        ),
+        params![directories, ids, collection_id],
+    )?)
+}
+
+/// Resolve entry positions and display ranks within a collection, ordered by `(position, id)`.
+/// Selected columns are `(id, position, track_id, match_offset)`.
+pub(super) fn collection_entry_locations<T>(
+    conn: &Connection,
+    collection_id: i64,
+    query: Option<&str>,
+    ids: &[i64],
+    mut decode: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> Result<Vec<T>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    // A target's rank only depends on the prefix through its position.
+    // Read the bounded ID set by rowid, not by scanning playlist_order.
+    let encoded;
+    let (sql, identity): (&'static str, &dyn rusqlite::ToSql) = if let (Some(_), [id]) =
+        (query, ids)
+    {
+        (
+            concat!(
+                "SELECT e.id,e.position,e.track_id,
+                    (SELECT COUNT(*) FROM playlist_entries p JOIN tracks t ON t.id=p.track_id
+                     WHERE p.playlist_id=?1 AND p.position<=e.position
+                       AND (p.position,p.id)<(e.position,e.id) AND ",
+                search_filter!("t", "?3"),
+                ") AS match_offset
+                 FROM playlist_entries e JOIN tracks t ON t.id=e.track_id
+                 WHERE e.id=?2 AND e.playlist_id=?1 AND ",
+                search_filter!("t", "?3"),
+            ),
+            id,
+        )
+    } else {
+        encoded = serde_json::to_string(ids)?;
+        let sql = if query.is_some() {
+            concat!(
+                "WITH matched AS (
+                    SELECT e.id,e.track_id,e.position,row_number() OVER (ORDER BY e.position,e.id)-1 AS match_offset
+                    FROM playlist_entries e JOIN tracks t ON t.id=e.track_id
+                    WHERE e.playlist_id=?1 AND e.position <= (
+                        SELECT MAX(target.position) FROM playlist_entries target NOT INDEXED
+                        WHERE target.playlist_id=?1 AND target.id IN (SELECT value FROM json_each(?2))
+                    ) AND ",
+                search_filter!("t", "?3"),
+                ") SELECT e.id,e.position,e.track_id,e.match_offset
+                 FROM matched e
+                 WHERE e.id IN (SELECT value FROM json_each(?2)) ORDER BY e.position,e.id",
+            )
+        } else {
+            "SELECT e.id,e.position,e.track_id,e.position AS match_offset
+             FROM playlist_entries e NOT INDEXED
+             WHERE e.playlist_id=?1 AND e.id IN (SELECT value FROM json_each(?2)) AND ?3 IS NULL
+             ORDER BY e.position,e.id"
+        };
+        (sql, &encoded)
+    };
+    let mut statement = conn.prepare_cached(sql)?;
+    Ok(statement
+        .query_map(params![collection_id, identity, query], |row| decode(row))?
+        .collect::<rusqlite::Result<_>>()?)
+}
 
 /// Copy all occurrences to an empty destination, preserving their positions.
 pub(super) fn copy_into_empty_collection(

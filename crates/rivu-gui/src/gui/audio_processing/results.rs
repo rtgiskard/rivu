@@ -232,10 +232,7 @@ impl AudioProcessing {
             .cloned()
         {
             let id = task.id;
-            let terminal = matches!(
-                task.phase,
-                ProcessingPhase::Complete | ProcessingPhase::Cancelled | ProcessingPhase::Failed
-            );
+            let terminal = task.phase.is_terminal();
             let phase = self.tr(rivu_presentation::processing::phase_key(task.phase));
             let operation = self.tr(match task.operation {
                 ProcessingOperation::Denoise => "processing-restoration",
@@ -532,10 +529,7 @@ impl AudioProcessing {
                 .whitespace_nowrap(),
             );
         }
-        if !matches!(
-            task.phase,
-            ProcessingPhase::Complete | ProcessingPhase::Cancelled | ProcessingPhase::Failed
-        ) {
+        if !task.phase.is_terminal() {
             actions = actions.child(
                 crate::gui::appearance::material::button(
                     ("graph-cancel-task", panel),

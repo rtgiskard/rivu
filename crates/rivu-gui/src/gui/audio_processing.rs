@@ -2752,12 +2752,12 @@ impl AudioProcessing {
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = rivu_ui::theme::palette(cx);
-        let busy = self.state.system.processing.as_ref().is_some_and(|t| {
-            matches!(
-                t.phase,
-                ProcessingPhase::Queued | ProcessingPhase::Rendering | ProcessingPhase::Processing
-            )
-        });
+        let busy = self
+            .state
+            .system
+            .processing
+            .as_ref()
+            .is_some_and(|t| !t.phase.is_terminal());
         let supported = self.input_track().is_some_and(|t| match operation {
             ProcessingOperation::Separate => t.channels == 2,
             ProcessingOperation::Speech => (1..=2).contains(&t.channels),

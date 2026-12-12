@@ -106,8 +106,21 @@ pub(super) fn track_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
     })
 }
 
-pub(super) const LIBRARY_ROW_COLUMNS: &str = "id,title,artist,album,duration,favorite,missing,play_count,codec,bitrate_bps,bitrate_exact,path,channels,sample_rate,bits_per_sample,cue_number";
-pub(super) const LIBRARY_ROW_COLUMNS_QUALIFIED: &str = "t.id,t.title,t.artist,t.album,t.duration,t.favorite,t.missing,t.play_count,t.codec,t.bitrate_bps,t.bitrate_exact,t.path,t.channels,t.sample_rate,t.bits_per_sample,t.cue_number";
+macro_rules! library_row_columns {
+    ($p:literal; $first:literal $(, $col:literal)*) => {
+        concat!($p, $first $(, ",", $p, $col)*)
+    };
+    ($p:literal) => {
+        library_row_columns!(
+            $p; "id", "title", "artist", "album", "duration", "favorite", "missing", "play_count",
+            "codec", "bitrate_bps", "bitrate_exact", "path", "channels", "sample_rate",
+            "bits_per_sample", "cue_number"
+        )
+    };
+}
+
+pub(super) const LIBRARY_ROW_COLUMNS: &str = library_row_columns!("");
+pub(super) const LIBRARY_ROW_COLUMNS_QUALIFIED: &str = library_row_columns!("t.");
 
 pub(super) fn library_row_at(
     row: &rusqlite::Row<'_>,

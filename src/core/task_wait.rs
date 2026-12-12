@@ -219,14 +219,7 @@ impl Core {
                 let status = self.processing.status(id).ok_or_else(|| {
                     QueryError::Message("Unknown or expired processing task".into())
                 })?;
-                if self.processing.active_id() == Some(id)
-                    || !matches!(
-                        status.phase,
-                        ProcessingPhase::Complete
-                            | ProcessingPhase::Cancelled
-                            | ProcessingPhase::Failed
-                    )
-                {
+                if self.processing.active_id() == Some(id) || !status.phase.is_terminal() {
                     return Ok(None);
                 }
                 Ok(Some(TaskOutcome::Processing(Box::new(status.clone()))))

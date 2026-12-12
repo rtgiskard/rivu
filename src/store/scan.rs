@@ -30,6 +30,19 @@ pub(super) fn encode_probe_version(probe: ProbeProvenance) -> i64 {
 pub(super) const SOURCE_FIELDS: &str = "path,fingerprint,file_size,modified_ns,title,artist,album,duration,codec,channels,sample_rate,probe_version,bitrate_bps,bitrate_exact,track_number,disc_number,bits_per_sample,release_date,replaygain_track_gain";
 const CUE_FIELDS: &str = "cue_sheet,cue_number,cue_start_frame,cue_end_frame";
 
+pub(super) fn staged_size_and_bitrate(
+    size: u64,
+    bitrate_bps: Option<u64>,
+    bitrate_exact: bool,
+) -> Result<(i64, Option<i64>, bool)> {
+    let size = i64::try_from(size).context("Audio file size exceeds database range")?;
+    let bitrate = bitrate_bps
+        .map(i64::try_from)
+        .transpose()
+        .context("Audio bitrate exceeds database range")?;
+    Ok((size, bitrate, bitrate_exact && bitrate.is_some()))
+}
+
 // Keep both identity selectors on the same projection without allocating SQL.
 macro_rules! effective_source_select {
     ($identity:literal) => {
@@ -1131,12 +1144,11 @@ impl Store {
                 .as_ref()
                 .and_then(|cue| cue.end_frame)
                 .map(|end| end as i64);
-            let bitrate = m
-                .source
-                .bitrate_bps
-                .map(i64::try_from)
-                .transpose()
-                .context("Audio bitrate exceeds database range")?;
+            let (size, bitrate, bitrate_exact) = staged_size_and_bitrate(
+                r.source.size,
+                m.source.bitrate_bps,
+                m.source.bitrate_exact,
+            )?;
             stage.execute(params![
                 id,
                 r.source.path.to_str(),
@@ -1144,18 +1156,18 @@ impl Store {
                     .fingerprint
                     .as_ref()
                     .map(|hash| hash.as_bytes().as_slice()),
-                r.source.size as i64,
+                size,
                 r.source.modified_ns,
                 m.title,
                 m.artist,
                 m.album,
                 m.duration,
                 m.source.codec,
-                m.source.channels as i64,
-                m.source.sample_rate as i64,
+                i64::from(m.source.channels),
+                i64::from(m.source.sample_rate),
                 encode_probe_version(r.source.probe_provenance),
                 bitrate,
-                m.source.bitrate_exact && bitrate.is_some(),
+                bitrate_exact,
                 m.track_number,
                 m.disc_number,
                 m.source.bits_per_sample,

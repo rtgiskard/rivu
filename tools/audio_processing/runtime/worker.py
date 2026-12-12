@@ -147,8 +147,8 @@ def build_engine(manifest, base, device, controls=None):
         from df.enhance import init_df, enhance
         from df.model import ModelParams
         from libdf import DF
-        model, initial_state, _ = init_df(str(base / "DeepFilterNet3"), log_file=None, log_level="ERROR",
-                                         post_filter=controls.get("post_filter", False))
+        model, _, _ = init_df(str(base / "DeepFilterNet3"), log_file=None, log_level="ERROR",
+                              post_filter=controls.get("post_filter", False))
         parameters = ModelParams()
         common.require(parameters.sr == 48000, "model_manifest", "DeepFilterNet3 config must be 48 kHz")
         def run(audio):

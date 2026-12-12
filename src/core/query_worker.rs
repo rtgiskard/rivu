@@ -9,13 +9,17 @@ struct ReadState {
 }
 
 impl ReadState {
-    fn capture(state: &CoreState, query: &Query) -> Self {
+    fn capture_with_config(state: &CoreState, query: &Query, config: Arc<ConfigSettings>) -> Self {
         Self {
-            config: Arc::clone(&state.configuration.config),
+            config,
             revisions: state.query_revisions_for(query),
             playlist_entry_revisions: Arc::clone(&state.library.playlist_entry_revisions),
             metadata_revisions: Arc::clone(&state.library.metadata_revisions),
         }
+    }
+
+    fn capture(state: &CoreState, query: &Query) -> Self {
+        Self::capture_with_config(state, query, Arc::clone(&state.configuration.config))
     }
 }
 
@@ -25,15 +29,12 @@ struct ReadView<'a> {
     maintenance: bool,
 }
 impl ReadView<'_> {
-    fn database_maintenance_active(&self) -> bool {
-        self.maintenance
-    }
     fn view_in_snapshot(
         &self,
         query: &Query,
         current: QueryRevisions,
     ) -> Result<ViewResponse, QueryError> {
-        if self.database_maintenance_active() {
+        if self.maintenance {
             return Err(QueryError::Message(
                 "Database maintenance is in progress; retry this read after it finishes".into(),
             ));
@@ -389,13 +390,7 @@ pub(super) fn read_snapshot(
     maintenance: bool,
     config: &Arc<ConfigSettings>,
 ) -> QueryResponse {
-    ReadState {
-        config: Arc::clone(config),
-        revisions: state.query_revisions_for(query),
-        playlist_entry_revisions: Arc::clone(&state.library.playlist_entry_revisions),
-        metadata_revisions: Arc::clone(&state.library.metadata_revisions),
-    }
-    .read(store, query, maintenance)
+    ReadState::capture_with_config(state, query, Arc::clone(config)).read(store, query, maintenance)
 }
 
 impl ReadState {
@@ -453,6 +448,37 @@ impl ReadFence {
             retired.await;
         }
     }
+
+    fn wait_for_owner(&self) -> parking_lot::MutexGuard<'_, GateState> {
+        let mut gate = self.state.lock();
+        while gate.owner_busy {
+            self.owner_ready.wait(&mut gate);
+        }
+        gate
+    }
+
+    fn try_acquire(
+        self: &Arc<Self>,
+        cancelled: impl Fn() -> bool,
+    ) -> std::result::Result<ReadLease, AcquireError> {
+        if cancelled() {
+            return Err(AcquireError::Cancelled);
+        }
+        let mut gate = self.wait_for_owner();
+        if cancelled() {
+            return Err(AcquireError::Cancelled);
+        }
+        if gate.maintenance {
+            return Err(AcquireError::Maintenance);
+        }
+        gate.active = true;
+        Ok(ReadLease(Arc::clone(self)))
+    }
+}
+
+enum AcquireError {
+    Cancelled,
+    Maintenance,
 }
 
 pub(super) struct OwnerTransition {
@@ -512,6 +538,26 @@ struct ReadConnection {
     // Library count inputs, queue structure and queue search inputs.
     scalar_revisions: (u64, u64, u64),
     scalar_playlist_revisions: Arc<std::collections::BTreeMap<i64, u64>>,
+}
+
+impl ReadConnection {
+    fn open_or_get<'a>(
+        reader: &'a mut Option<Self>,
+        path: &Path,
+        revisions: QueryRevisions,
+        playlist_entry_revisions: impl FnOnce() -> Arc<std::collections::BTreeMap<i64, u64>>,
+    ) -> Result<&'a mut Self> {
+        if let Some(connection) = reader {
+            return Ok(connection);
+        }
+        Ok(reader.insert(Self {
+            store: Store::open_reader(path)?,
+            library_revision: revisions.library,
+            duplicate_groups_revision: revisions.duplicate_groups,
+            scalar_revisions: scalar_revisions(revisions),
+            scalar_playlist_revisions: playlist_entry_revisions(),
+        }))
+    }
 }
 
 fn scalar_revisions(revisions: QueryRevisions) -> (u64, u64, u64) {
@@ -606,40 +652,19 @@ impl ReadQueries {
         demand: projections::ProjectionDemand,
     ) -> projections::PreparedProjections {
         let stopping = || fence.stopping.load(Ordering::Acquire);
-        if stopping() {
+        let Ok(_lease) = fence.try_acquire(stopping) else {
             return projections::PreparedProjections::default();
-        }
-        {
-            let mut gate = fence.state.lock();
-            while gate.owner_busy {
-                fence.owner_ready.wait(&mut gate);
-            }
-            if stopping() || gate.maintenance {
-                return projections::PreparedProjections::default();
-            }
-            gate.active = true;
-        }
-        let _lease = ReadLease(Arc::clone(fence));
+        };
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
             || -> Result<projections::PreparedProjections> {
-                if reader.is_none() {
-                    *reader = Some(ReadConnection {
-                        store: Store::open_reader(path)?,
-                        library_revision: demand.revisions.library,
-                        duplicate_groups_revision: demand.revisions.duplicate_groups,
-                        scalar_revisions: scalar_revisions(demand.revisions),
-                        scalar_playlist_revisions: Arc::clone(
-                            &shared.read().library.playlist_entry_revisions,
-                        ),
-                    });
-                }
-                let store = &reader.as_ref().expect("reader opened").store;
+                let connection =
+                    ReadConnection::open_or_get(reader, path, demand.revisions, || {
+                        Arc::clone(&shared.read().library.playlist_entry_revisions)
+                    })?;
+                let store = &connection.store;
                 let snapshot = store.read_snapshot()?;
                 let demand = {
-                    let mut gate = fence.state.lock();
-                    while gate.owner_busy {
-                        fence.owner_ready.wait(&mut gate);
-                    }
+                    let gate = fence.wait_for_owner();
                     (!stopping() && !gate.maintenance)
                         .then(|| demand.matching_revisions(shared.read().query_revisions()))
                 };
@@ -678,48 +703,28 @@ impl ReadQueries {
             revisions,
             result: Err(error),
         };
-        if request.is_cancelled(fence) {
-            return failed(QueryError::Cancelled);
-        }
-        {
-            let mut gate = fence.state.lock();
-            while gate.owner_busy {
-                fence.owner_ready.wait(&mut gate);
-            }
-            if request.is_cancelled(fence) {
-                return failed(QueryError::Cancelled);
-            }
-            if gate.maintenance {
+        // A failed begin/rollback discards the connection before this physical
+        // lease can retire. Successful requests reuse the reader/statements.
+        let _lease = match fence.try_acquire(|| request.is_cancelled(fence)) {
+            Ok(lease) => lease,
+            Err(AcquireError::Cancelled) => return failed(QueryError::Cancelled),
+            Err(AcquireError::Maintenance) => {
                 return failed(QueryError::Message(
                     "Database maintenance is in progress; retry this read after it finishes".into(),
                 ));
             }
-            gate.active = true;
-        }
-        // A failed begin/rollback discards the connection before this physical
-        // lease can retire. Successful requests reuse the reader/statements.
-        let _lease = ReadLease(Arc::clone(fence));
-        if reader.is_none() {
-            match Store::open_reader(path) {
-                Ok(store) => {
-                    *reader = Some(ReadConnection {
-                        store,
-                        library_revision: request.state.revisions.library,
-                        duplicate_groups_revision: request.state.revisions.duplicate_groups,
-                        scalar_revisions: scalar_revisions(request.state.revisions),
-                        scalar_playlist_revisions: Arc::clone(
-                            &request.state.playlist_entry_revisions,
-                        ),
-                    })
-                }
+        };
+        let connection =
+            match ReadConnection::open_or_get(reader, path, request.state.revisions, || {
+                Arc::clone(&request.state.playlist_entry_revisions)
+            }) {
+                Ok(connection) => connection,
                 Err(error) => {
                     return failed(QueryError::Message(format!(
                         "Opening read connection: {error:#}"
                     )));
                 }
-            }
-        }
-        let connection = reader.as_mut().expect("reader opened");
+            };
         let result = Self::read_pinned(connection, shared, fence, request);
         match result {
             Ok(response) => response,
@@ -749,10 +754,7 @@ impl ReadQueries {
             || {
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     {
-                        let mut gate = fence.state.lock();
-                        while gate.owner_busy {
-                            fence.owner_ready.wait(&mut gate);
-                        }
+                        let gate = fence.wait_for_owner();
                         if request.is_cancelled(fence) {
                             return failed(QueryError::Cancelled);
                         }

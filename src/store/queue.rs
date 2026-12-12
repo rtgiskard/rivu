@@ -1,6 +1,8 @@
-use super::positions::{close_gaps, move_selection};
+use super::positions::{
+    append_sources, append_track_ids, close_gaps, collection_entry_locations, move_selection,
+};
 use super::rows::{LIBRARY_ROW_COLUMNS_QUALIFIED, library_row_at};
-use super::tracks::{SOURCE_FILTER, search_filter, search_query};
+use super::tracks::{search_filter, search_query};
 use super::{Store, batch_limit};
 use anyhow::{Context, Result, ensure};
 use rivu_protocol::model::{
@@ -471,64 +473,23 @@ impl Store {
             return Ok(Vec::new());
         }
         let query = search_query(query);
-        // A target's rank only depends on the prefix through its position.
-        // Read the bounded ID set by rowid, not by scanning playlist_order.
-        let encoded;
-        let single_id;
-        let (sql, identity): (_, &dyn rusqlite::ToSql) = if let (Some(_), [id]) = (&query, ids) {
+        let decode = |row: &rusqlite::Row<'_>| queue_identity(row, Some(integer(row, 3)?));
+        if let [id] = ids {
             let Ok(id) = i64::try_from(*id) else {
                 return Ok(Vec::new());
             };
-            single_id = id;
-            let filter = search_filter!("t", "?2");
-            (
-                format!(
-                    "SELECT q.id,q.position,q.track_id,
-                    (SELECT COUNT(*) FROM playlist_entries p JOIN tracks t ON t.id=p.track_id
-                     WHERE p.playlist_id=0 AND p.position<=q.position
-                       AND (p.position,p.id)<(q.position,q.id) AND {filter}) AS match_offset
-                 FROM playlist_entries q JOIN tracks t ON t.id=q.track_id
-                 WHERE q.id=?1 AND q.playlist_id=0 AND {filter}"
-                ),
-                &single_id,
-            )
-        } else {
-            encoded = serde_json::to_string(ids)?;
-            let sql = if query.is_some() {
-                format!(
-                "WITH matched AS (
-                    SELECT q.id,q.track_id,q.position,row_number() OVER (ORDER BY q.position,q.id)-1 AS match_offset
-                    FROM playlist_entries q JOIN tracks t ON t.id=q.track_id
-                    WHERE q.playlist_id=0 AND q.position <= (
-                        SELECT MAX(target.position) FROM playlist_entries target NOT INDEXED
-                        WHERE target.playlist_id=0 AND target.id IN (SELECT value FROM json_each(?1))
-                    ) AND {}
-                 ) SELECT q.id,q.position,q.track_id,q.match_offset
-                 FROM matched q
-                 WHERE q.id IN (SELECT value FROM json_each(?1)) ORDER BY q.position,q.id",
-                search_filter!("t", "?2")
-            )
-            } else {
-                "SELECT q.id,q.position,q.track_id,q.position AS match_offset
-                 FROM playlist_entries q NOT INDEXED
-                 WHERE q.playlist_id=0 AND q.id IN (SELECT value FROM json_each(?1)) AND ?2 IS NULL
-                 ORDER BY q.position,q.id"
-                    .to_owned()
-            };
-            (sql, &encoded)
-        };
-        let mut statement = self.conn.prepare_cached(&sql)?;
-        Ok(statement
-            .query_map(params![identity, query], |row| {
-                queue_identity(row, Some(row.get::<_, i64>("match_offset")? as usize))
-            })?
-            .collect::<rusqlite::Result<_>>()?)
+            return collection_entry_locations(&self.conn, 0, query.as_deref(), &[id], decode);
+        }
+        let valid_ids: Vec<i64> = ids
+            .iter()
+            .filter_map(|&id| i64::try_from(id).ok())
+            .collect();
+        collection_entry_locations(&self.conn, 0, query.as_deref(), &valid_ids, decode)
     }
 
     pub(crate) fn enqueue_tracks(&self, ids: &[i64]) -> Result<bool> {
         let tx = self.conn.unchecked_transaction()?;
-        let ids = self.validated_track_ids(ids)?;
-        let changed = tx.execute("INSERT INTO playlist_entries(playlist_id,track_id,position) SELECT 0,value,(SELECT COALESCE(MAX(position)+1,0) FROM playlist_entries WHERE playlist_id=0)+CAST(key AS INTEGER) FROM json_each(?1) ORDER BY CAST(key AS INTEGER)", [ids])?;
+        let changed = append_track_ids(&tx, 0, ids)?;
         tx.commit()?;
         Ok(changed != 0)
     }
@@ -544,7 +505,7 @@ impl Store {
         }
         let tx = self.conn.unchecked_transaction()?;
         let (directories, ids) = self.source_parameters(directories, ids, other_roots)?;
-        let changed = tx.execute(&format!("INSERT INTO playlist_entries(playlist_id,track_id,position) SELECT 0,tracks.id,(SELECT COALESCE(MAX(position)+1,0) FROM playlist_entries WHERE playlist_id=0)+row_number() OVER (ORDER BY tracks.id)-1 FROM tracks WHERE {SOURCE_FILTER} ORDER BY tracks.id"), params![directories, ids])?;
+        let changed = append_sources(&tx, 0, &directories, &ids)?;
         tx.commit()?;
         Ok(changed != 0)
     }

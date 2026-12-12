@@ -1,6 +1,6 @@
 use super::Store;
 use super::cache::TrackCache;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use rivu_protocol::model::DatabaseOptimization;
 use rusqlite::Connection;
 use std::cell::RefCell;
@@ -64,15 +64,7 @@ impl Store {
             Ok((database_size, wal_size))
         };
         let (database_bytes_before, wal_bytes_before) = sizes()?;
-        self.conn.execute_batch("VACUUM; PRAGMA optimize;")?;
-        let busy: i64 = self
-            .conn
-            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
-        if busy != 0 {
-            bail!(
-                "Database checkpoint blocked by another reader; retry optimization after closing it"
-            );
-        }
+        rivu_format::database::optimize(&self.conn)?;
         let (database_bytes_after, wal_bytes_after) = sizes()?;
         Ok(DatabaseOptimization {
             database_bytes_before,

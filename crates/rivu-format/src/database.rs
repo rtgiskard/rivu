@@ -495,6 +495,17 @@ fn install_summary_triggers(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Compact the database, refresh query planner statistics, and truncate the WAL.
+pub fn optimize(conn: &Connection) -> Result<()> {
+    conn.execute_batch("VACUUM; PRAGMA optimize;")?;
+    let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
+    ensure!(
+        busy == 0,
+        "Database checkpoint blocked by another reader; retry optimization after closing it"
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

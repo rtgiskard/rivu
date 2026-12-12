@@ -1,8 +1,8 @@
 use super::positions::insert_staged_tracks;
 use super::scan::{
     effective_source_from_row, effective_source_select, encode_probe_version,
-    staged_bitrate_update_sql, staged_catalog_changes, staged_insert_sql, staged_table_schema,
-    staged_update_sql,
+    staged_bitrate_update_sql, staged_catalog_changes, staged_insert_sql, staged_size_and_bitrate,
+    staged_table_schema, staged_update_sql,
 };
 use super::{CatalogChanges, Store};
 use crate::library::ExternalAdmission;
@@ -50,11 +50,8 @@ impl Store {
                     .query_row([path], |row| row.get::<_, i64>(0))
                     .optional()?;
                 let media = &record.media;
-                let bitrate = media
-                    .bitrate_bps
-                    .map(i64::try_from)
-                    .transpose()
-                    .context("Audio bitrate exceeds database range")?;
+                let (size, bitrate, bitrate_exact) =
+                    staged_size_and_bitrate(record.size, media.bitrate_bps, media.bitrate_exact)?;
                 stage.execute(params![
                     i64::try_from(ordinal)?,
                     id,
@@ -63,7 +60,7 @@ impl Store {
                         .fingerprint
                         .as_ref()
                         .map(|hash| hash.as_bytes().as_slice()),
-                    i64::try_from(record.size).context("Audio file size exceeds database range")?,
+                    size,
                     record.modified_ns,
                     media.title,
                     media.artist,
@@ -74,7 +71,7 @@ impl Store {
                     i64::from(media.sample_rate),
                     encode_probe_version(record.probe_provenance),
                     bitrate,
-                    media.bitrate_exact && bitrate.is_some(),
+                    bitrate_exact,
                     media.track_number,
                     media.disc_number,
                     media.bits_per_sample,
