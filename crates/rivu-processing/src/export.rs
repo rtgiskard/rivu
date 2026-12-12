@@ -211,16 +211,10 @@ pub(super) fn prepare_streaming_encoded_export(
     );
     let options = &request.encoding;
     options.validate()?;
+    let input_mask = audio::Channel::validate_unique_layout(layout, "Export")?;
     let mut order = [0; 32];
-    let mut input_mask = 0_u32;
-    for (index, speaker) in layout.iter().enumerate() {
-        let bit = 1_u32 << speaker.standard_index();
-        ensure!(
-            input_mask & bit == 0,
-            "Export has a duplicate speaker: {speaker:?}"
-        );
-        input_mask |= bit;
-        order[index] = index;
+    for (index, slot) in order[..layout.len()].iter_mut().enumerate() {
+        *slot = index;
     }
     order[..layout.len()].sort_unstable_by_key(|&index| layout[index].standard_index());
     let rate = options.sample_rate.unwrap_or(sample_rate);

@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::processor::{NativeNodePlan, NativeProcessor};
 use anyhow::{Context, Result, bail, ensure};
 use rivu_dsp::denoise::{BlockDenoiser, DenoiseMode};
-use rivu_dsp::mix::{DelayLine, write_finite_pcm};
+use rivu_dsp::mix::{DelayLine, MixInput, mix_inputs};
 use rivu_format::config::processing_graph::{
     EqImplementation, GraphNodeKind, GraphPort, ProcessingGraph, ValidatedGraph,
 };
@@ -24,14 +24,9 @@ const MAX_STATE_BYTES: usize = 64 * 1024 * 1024;
 // Conservative arithmetic-work admission units, not a wall-clock deadline.
 const MAX_WORK_PER_SECOND: u64 = 300_000_000;
 
-struct Input {
-    node: usize,
-    gain: f64,
-    delay: DelayLine,
-}
 struct Node {
     id: u64,
-    inputs: Vec<Input>,
+    inputs: Vec<MixInput>,
     // None is the source boundary; all downstream nodes own a native processor.
     processor: Option<NativeProcessor>,
     output: Vec<f32>,
@@ -80,7 +75,7 @@ impl GraphSnapshot {
 
 struct PlannedNode<'a> {
     port: GraphPort,
-    inputs: Vec<Input>,
+    inputs: Vec<MixInput>,
     native: Option<NativeNodePlan<'a>>,
     needs_sum: bool,
     latency: usize,
@@ -314,7 +309,7 @@ impl GraphRunner {
                         .get(&edge.from)
                         .context("graph input was not compiled")?;
                     upstream_latency = upstream_latency.max(nodes[index].latency);
-                    inputs.push(Input {
+                    inputs.push(MixInput {
                         node: index,
                         gain: 1.0,
                         delay: DelayLine::new(0),
@@ -610,22 +605,17 @@ impl GraphRunner {
                         &previous[index].output
                     }
                 };
-                if !node.needs_sum {
-                    output.copy_from_slice(&samples(node.inputs[0].node)[..output.len()]);
-                } else {
-                    let sum = &mut self.sum[..output.len()];
-                    sum.fill(0.0);
-                    for input in &mut node.inputs {
-                        input
-                            .delay
-                            .add(&samples(input.node)[..output.len()], sum, input.gain);
-                    }
-                    ensure!(
-                        write_finite_pcm(sum, output),
-                        "graph node {} produced non-finite PCM",
-                        node.id
-                    );
-                }
+                ensure!(
+                    mix_inputs(
+                        &mut node.inputs,
+                        node.needs_sum,
+                        &mut self.sum,
+                        output,
+                        samples
+                    ),
+                    "graph node {} produced non-finite PCM",
+                    node.id
+                );
                 let input_frames = self.source_frames.map_or(output_frames, |source| {
                     (source + node.input_tail as u64)
                         .saturating_sub(self.processed_frames)

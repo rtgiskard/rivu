@@ -221,14 +221,7 @@ async fn capture(
     Arc<rivu_format::config::ConfigSettings>,
 )> {
     if let Some(range) = read_range {
-        ensure!(
-            range.start_seconds.is_finite()
-                && range.start_seconds >= 0.0
-                && range
-                    .end_seconds
-                    .is_none_or(|end| end.is_finite() && end >= range.start_seconds),
-            "Invalid PCM read range"
-        );
+        ensure!(range.is_valid_read_range(), "Invalid PCM read range");
     }
     let current = handle.state(StateSections {
         current_track: source.is_some(),

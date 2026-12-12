@@ -574,11 +574,8 @@ impl ArtworkManager {
             }
             let after = file.metadata().map_err(|_| EmbeddedError::Identity)?;
             if hasher.finalize().to_hex().as_str() != expected
-                || before.len() != after.len()
-                || before.mtime() != after.mtime()
-                || before.mtime_nsec() != after.mtime_nsec()
-                || before.ctime() != after.ctime()
-                || before.ctime_nsec() != after.ctime_nsec()
+                || rivu_utils::regular_file::FileStamp::from_metadata(&before)
+                    != rivu_utils::regular_file::FileStamp::from_metadata(&after)
             {
                 return Err(EmbeddedError::Identity);
             }

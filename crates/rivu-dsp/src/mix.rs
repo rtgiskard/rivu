@@ -45,6 +45,39 @@ impl DelayLine {
     }
 }
 
+/// One aligned graph input edge feeding a native processor.
+pub struct MixInput {
+    pub node: usize,
+    pub gain: f64,
+    pub delay: DelayLine,
+}
+
+/// Copy a single unity undelayed input or accumulate all delayed/scaled inputs into `output`.
+/// Returns `false` if wide accumulation produces non-finite PCM.
+#[inline]
+pub fn mix_inputs<'a>(
+    inputs: &mut [MixInput],
+    needs_sum: bool,
+    sum: &mut [f64],
+    output: &mut [f32],
+    mut samples: impl FnMut(usize) -> &'a [f32],
+) -> bool {
+    if !needs_sum {
+        debug_assert!(inputs.len() == 1 && inputs[0].gain == 1.0 && inputs[0].delay.is_empty());
+        output.copy_from_slice(&samples(inputs[0].node)[..output.len()]);
+        true
+    } else {
+        let sum = &mut sum[..output.len()];
+        sum.fill(0.0);
+        for input in inputs {
+            input
+                .delay
+                .add(&samples(input.node)[..output.len()], sum, input.gain);
+        }
+        write_finite_pcm(sum, output)
+    }
+}
+
 /// Round each sum once to PCM. Returns false for unequal lengths or nonfinite
 /// PCM. On failure the output may be partially written and must not be published.
 #[inline]

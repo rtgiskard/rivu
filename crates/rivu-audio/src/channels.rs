@@ -2,100 +2,71 @@
 
 use anyhow::{Result, bail};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Channel {
-    FrontLeft,
-    FrontRight,
-    FrontCenter,
-    Lfe,
-    RearLeft,
-    RearRight,
-    FrontLeftCenter,
-    FrontRightCenter,
-    RearCenter,
-    SideLeft,
-    SideRight,
-    TopCenter,
-    TopFrontLeft,
-    TopFrontCenter,
-    TopFrontRight,
-    TopRearLeft,
-    TopRearCenter,
-    TopRearRight,
+macro_rules! define_channels {
+    ($($variant:ident = $index:literal => $short:literal),+ $(,)?) => {
+        #[repr(u8)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Channel {
+            $($variant = $index,)+
+        }
+
+        impl Channel {
+            /// All standard speakers in `standard_index` order (`0..18`).
+            pub const ALL: [Self; 18] = [$(Self::$variant,)+];
+
+            /// Speaker abbreviation shared by source diagnostics and output negotiation.
+            pub(crate) fn short_name(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $short,)+
+                }
+            }
+        }
+    };
+}
+
+define_channels! {
+    FrontLeft = 0 => "FL",
+    FrontRight = 1 => "FR",
+    FrontCenter = 2 => "FC",
+    Lfe = 3 => "LFE",
+    RearLeft = 4 => "RL",
+    RearRight = 5 => "RR",
+    FrontLeftCenter = 6 => "FLC",
+    FrontRightCenter = 7 => "FRC",
+    RearCenter = 8 => "RC",
+    SideLeft = 9 => "SL",
+    SideRight = 10 => "SR",
+    TopCenter = 11 => "TC",
+    TopFrontLeft = 12 => "TFL",
+    TopFrontCenter = 13 => "TFC",
+    TopFrontRight = 14 => "TFR",
+    TopRearLeft = 15 => "TRL",
+    TopRearCenter = 16 => "TRC",
+    TopRearRight = 17 => "TRR",
 }
 
 impl Channel {
-    /// Speaker abbreviation shared by source diagnostics and output negotiation.
-    pub(crate) fn short_name(self) -> &'static str {
-        match self {
-            Self::FrontLeft => "FL",
-            Self::FrontRight => "FR",
-            Self::FrontCenter => "FC",
-            Self::Lfe => "LFE",
-            Self::RearLeft => "RL",
-            Self::RearRight => "RR",
-            Self::RearCenter => "RC",
-            Self::SideLeft => "SL",
-            Self::SideRight => "SR",
-            Self::FrontLeftCenter => "FLC",
-            Self::FrontRightCenter => "FRC",
-            Self::TopCenter => "TC",
-            Self::TopFrontLeft => "TFL",
-            Self::TopFrontCenter => "TFC",
-            Self::TopFrontRight => "TFR",
-            Self::TopRearLeft => "TRL",
-            Self::TopRearCenter => "TRC",
-            Self::TopRearRight => "TRR",
-        }
-    }
-
     /// WAVE speaker-mask bit index, also shared by FFmpeg's first 18 AVChannel IDs.
     pub fn standard_index(self) -> u32 {
-        match self {
-            Self::FrontLeft => 0,
-            Self::FrontRight => 1,
-            Self::FrontCenter => 2,
-            Self::Lfe => 3,
-            Self::RearLeft => 4,
-            Self::RearRight => 5,
-            Self::FrontLeftCenter => 6,
-            Self::FrontRightCenter => 7,
-            Self::RearCenter => 8,
-            Self::SideLeft => 9,
-            Self::SideRight => 10,
-            Self::TopCenter => 11,
-            Self::TopFrontLeft => 12,
-            Self::TopFrontCenter => 13,
-            Self::TopFrontRight => 14,
-            Self::TopRearLeft => 15,
-            Self::TopRearCenter => 16,
-            Self::TopRearRight => 17,
-        }
+        u32::from(self as u8)
     }
 
     /// Resolves a standard speaker bit without guessing from the channel count.
     pub fn from_standard_index(index: u32) -> Option<Self> {
-        Some(match index {
-            0 => Self::FrontLeft,
-            1 => Self::FrontRight,
-            2 => Self::FrontCenter,
-            3 => Self::Lfe,
-            4 => Self::RearLeft,
-            5 => Self::RearRight,
-            6 => Self::FrontLeftCenter,
-            7 => Self::FrontRightCenter,
-            8 => Self::RearCenter,
-            9 => Self::SideLeft,
-            10 => Self::SideRight,
-            11 => Self::TopCenter,
-            12 => Self::TopFrontLeft,
-            13 => Self::TopFrontCenter,
-            14 => Self::TopFrontRight,
-            15 => Self::TopRearLeft,
-            16 => Self::TopRearCenter,
-            17 => Self::TopRearRight,
-            _ => return None,
-        })
+        Self::ALL.get(index as usize).copied()
+    }
+
+    /// Reject duplicate speakers and return the combined WAVE speaker bitmask.
+    pub fn validate_unique_layout(layout: &[Self], context: &str) -> Result<u32> {
+        let mut mask = 0_u32;
+        for &channel in layout {
+            let bit = 1_u32 << channel.standard_index();
+            if mask & bit != 0 {
+                bail!("{context} has a duplicate speaker: {channel:?}");
+            }
+            mask |= bit;
+        }
+        Ok(mask)
     }
 }
 
@@ -103,16 +74,8 @@ pub(super) fn mapping(source: &[Channel], device: &[Channel]) -> Result<Vec<Opti
     if source.is_empty() || device.is_empty() {
         bail!("Empty source or device speaker layout");
     }
-    for (index, channel) in source.iter().enumerate() {
-        if source[..index].contains(channel) {
-            bail!("Duplicate source speaker: {channel:?}");
-        }
-    }
-    for (index, channel) in device.iter().enumerate() {
-        if device[..index].contains(channel) {
-            bail!("Duplicate device speaker: {channel:?}");
-        }
-    }
+    Channel::validate_unique_layout(source, "Source")?;
+    Channel::validate_unique_layout(device, "Device")?;
     // Preserve the established mono-on-stereo behavior, explicitly duplicating
     // a single center signal. No multichannel signal is ever downmixed here.
     if source == [Channel::FrontCenter]

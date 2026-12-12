@@ -2316,37 +2316,13 @@ fn parse_position_names<'a>(names: impl Iterator<Item = &'a str>) -> Result<Vec<
             if name == "MONO" {
                 return Ok(Channel::FrontCenter);
             }
-            all_channels()
+            Channel::ALL
                 .iter()
                 .copied()
                 .find(|channel| channel.short_name() == name)
                 .with_context(|| format!("Unsupported or unspecified PipeWire speaker {name:?}"))
         })
         .collect()
-}
-
-fn all_channels() -> &'static [Channel] {
-    use Channel::*;
-    &[
-        FrontLeft,
-        FrontRight,
-        FrontCenter,
-        Lfe,
-        RearLeft,
-        RearRight,
-        RearCenter,
-        SideLeft,
-        SideRight,
-        FrontLeftCenter,
-        FrontRightCenter,
-        TopCenter,
-        TopFrontLeft,
-        TopFrontCenter,
-        TopFrontRight,
-        TopRearLeft,
-        TopRearCenter,
-        TopRearRight,
-    ]
 }
 
 fn spa_position(channel: Channel) -> u32 {
@@ -3847,8 +3823,8 @@ mod routing_tests {
             let speakers = parse_positions(invalid).unwrap();
             assert!(channels::mapping(&[FrontLeft, FrontRight], &speakers).is_err());
         }
-        for channel in all_channels() {
-            assert_eq!(parse_positions(channel.short_name()).unwrap(), [*channel]);
+        for channel in Channel::ALL {
+            assert_eq!(parse_positions(channel.short_name()).unwrap(), [channel]);
         }
     }
 

@@ -21,7 +21,6 @@ use std::{
     fs::File,
     io::Seek,
     ops::Range,
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -100,12 +99,13 @@ pub fn source_identity(file: &File) -> Result<SourceIdentity> {
 
 /// Convert an existing metadata snapshot without opening or refreshing a path.
 pub fn source_identity_from_metadata(metadata: &std::fs::Metadata) -> SourceIdentity {
+    let stamp = rivu_utils::regular_file::FileStamp::from_metadata(metadata);
     SourceIdentity::File {
-        device: metadata.dev(),
-        inode: metadata.ino(),
-        len: metadata.len(),
-        modified: (metadata.mtime(), metadata.mtime_nsec()),
-        changed: (metadata.ctime(), metadata.ctime_nsec()),
+        device: stamp.device,
+        inode: stamp.inode,
+        len: stamp.len,
+        modified: stamp.modified,
+        changed: stamp.changed,
     }
 }
 
@@ -1268,12 +1268,7 @@ impl Source {
         check_cancelled(cancelled)?;
         super::validate_seek_position(selection.start)?;
         if let Some(range) = selection.range {
-            if !range.start_seconds.is_finite()
-                || range.start_seconds < 0.0
-                || range
-                    .end_seconds
-                    .is_some_and(|end| !end.is_finite() || end <= range.start_seconds)
-            {
+            if !range.is_valid_segment() {
                 bail!("Invalid audio segment bounds");
             }
             self.complete_stream = false;
@@ -1724,11 +1719,7 @@ impl Source {
         let sample_rate = self.info.sample_rate;
         let channels = self.layout.len();
         if let Some(range) = snapshot.read_range
-            && (!range.start_seconds.is_finite()
-                || range.start_seconds < 0.0
-                || range
-                    .end_seconds
-                    .is_some_and(|end| !end.is_finite() || end < range.start_seconds))
+            && !range.is_valid_read_range()
         {
             bail!("Invalid selected-source read range");
         }

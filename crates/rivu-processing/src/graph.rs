@@ -3,7 +3,7 @@ use super::render::{ProgressReporter, check_cancel, validate_output};
 use super::*;
 use anyhow::bail;
 use rivu_dsp::denoise::{DenoiseMode, NoiseProfile, ProfileCollector};
-use rivu_dsp::mix::{DelayLine, write_finite_pcm};
+use rivu_dsp::mix::{DelayLine, MixInput, mix_inputs};
 use rivu_format::config::processing_graph::ValidatedGraph;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -168,15 +168,9 @@ impl std::fmt::Display for EvaluatingNode {
     }
 }
 
-struct Edge {
-    node: usize,
-    gain: f64,
-    delay: DelayLine,
-}
-
 struct Node {
     id: u64,
-    inputs: Vec<Edge>,
+    inputs: Vec<MixInput>,
     source: Option<audio::PcmAudio>,
     // None is an immutable source boundary or the streaming decoder input.
     processor: Option<audio::NativeProcessor>,
@@ -305,7 +299,7 @@ impl Engine {
                     .context("Disconnected graph input")?;
                 let node = self.compile(graph, edge.from, boundaries, profiles, cancel)?;
                 latency = latency.max(self.nodes[node].latency);
-                inputs.push(Edge {
+                inputs.push(MixInput {
                     node,
                     gain,
                     delay: DelayLine::new(0),
@@ -430,19 +424,15 @@ impl Engine {
                             node.output.as_slice()
                         }
                     };
-                    if !node.needs_sum {
-                        output.copy_from_slice(&samples(node.inputs[0].node)[..output.len()]);
-                    } else {
-                        let sum = &mut self.sum[..output.len()];
-                        sum.fill(0.0);
-                        for edge in &mut node.inputs {
-                            let input = &samples(edge.node)[..output.len()];
-                            edge.delay.add(input, sum, edge.gain);
-                        }
-                        if !write_finite_pcm(sum, output) {
-                            return Err(anyhow::anyhow!("Nonfinite graph output")
-                                .context(EvaluatingNode(node.id)));
-                        }
+                    if !mix_inputs(
+                        &mut node.inputs,
+                        node.needs_sum,
+                        &mut self.sum,
+                        output,
+                        samples,
+                    ) {
+                        return Err(anyhow::anyhow!("Nonfinite graph output")
+                            .context(EvaluatingNode(node.id)));
                     }
                     let input_frames = input_end.map_or(frames, |end| {
                         end.saturating_sub(position).min(frames as u64) as usize
@@ -875,11 +865,7 @@ pub(super) fn execute(
                 GraphNodeKind::Denoise { config, profile }
                     if config.mode == DenoiseMode::Profile =>
                 {
-                    let selection = profile
-                        .context("Profile mode requires an explicit selected noise-only range")?;
-                    selection.validate()?;
-                    let start = (selection.start_seconds * f64::from(rate)).floor() as u64;
-                    let end = (selection.end_seconds * f64::from(rate)).floor() as u64;
+                    let (start, end) = parse_profile_range(*profile, rate)?;
                     let frames = status
                         .frames
                         .context("Missing decoded source frame count")?;
@@ -896,26 +882,21 @@ pub(super) fn execute(
                         &profiles,
                         cancel,
                     )?;
-                    let offset = engine.nodes[upstream].latency;
-                    let start = start
-                        .checked_add(offset)
-                        .context("Profile offset overflow")?;
-                    let end = end.checked_add(offset).context("Profile offset overflow")?;
-                    let mut collector =
-                        ProfileCollector::new(rate, channels, config.fft_size, end - start)?;
-                    engine.stream(upstream, Some(end), cancel, |position, samples| {
-                        let begin = position.max(start);
-                        let finish = (position + (samples.len() / channels) as u64).min(end);
-                        if begin < finish {
-                            collector.push_block(
-                                &samples[(begin - position) as usize * channels
-                                    ..(finish - position) as usize * channels],
-                                &mut || cancel.load(Ordering::Acquire),
-                            )?;
-                        }
-                        Ok(())
-                    })?;
-                    profiles.insert(id, collector.finish()?);
+                    let mut window = ProfileWindow::new(
+                        rate,
+                        channels,
+                        config.fft_size,
+                        start,
+                        end,
+                        engine.nodes[upstream].latency,
+                    )?;
+                    engine.stream(
+                        upstream,
+                        Some(window.finish),
+                        cancel,
+                        |position, samples| window.push(position, samples, cancel),
+                    )?;
+                    profiles.insert(id, window.collect()?);
                 }
                 GraphNodeKind::Speech { config } | GraphNodeKind::Separate { config } => {
                     let operation = if matches!(kind, GraphNodeKind::Speech { .. }) {
@@ -1301,11 +1282,7 @@ pub(super) fn execute_native(
             if let GraphNodeKind::Denoise { config, profile } = &graph.node(id)?.kind
                 && config.mode == DenoiseMode::Profile
             {
-                let selection = profile
-                    .context("Profile mode requires an explicit selected noise-only range")?;
-                selection.validate()?;
-                let start = (selection.start_seconds * f64::from(rate)).floor() as u64;
-                let end = (selection.end_seconds * f64::from(rate)).floor() as u64;
+                let (start, end) = parse_profile_range(*profile, rate)?;
                 ensure!(
                     start < end,
                     "Noise profile selection contains no source frames"
@@ -1318,16 +1295,13 @@ pub(super) fn execute_native(
                     &profiles,
                     cancel,
                 )?;
-                let offset = engine.nodes[upstream].latency;
-                let begin = start
-                    .checked_add(offset)
-                    .context("Profile offset overflow")?;
-                let finish = end.checked_add(offset).context("Profile offset overflow")?;
-                let mut collector = ProfileCollector::new(
+                let mut window = ProfileWindow::new(
                     rate,
                     usize::from(channels),
                     config.fft_size,
-                    end - start,
+                    start,
+                    end,
+                    engine.nodes[upstream].latency,
                 )?;
                 let source_frames = engine.decode(
                     upstream,
@@ -1335,27 +1309,15 @@ pub(super) fn execute_native(
                         Some(renderer) => renderer,
                         None => reopen()?,
                     },
-                    Some(finish),
+                    Some(window.finish),
                     cancel,
-                    |position, samples, _| {
-                        let from = position.max(begin);
-                        let to =
-                            (position + (samples.len() / usize::from(channels)) as u64).min(finish);
-                        if from < to {
-                            collector.push_block(
-                                &samples[(from - position) as usize * usize::from(channels)
-                                    ..(to - position) as usize * usize::from(channels)],
-                                &mut || cancel.load(Ordering::Acquire),
-                            )?;
-                        }
-                        Ok(())
-                    },
+                    |position, samples, _| window.push(position, samples, cancel),
                 )?;
                 ensure!(
                     end <= source_frames,
                     "Noise profile selection lies outside the source"
                 );
-                profiles.insert(id, collector.finish()?);
+                profiles.insert(id, window.collect()?);
             }
         }
         // Compilation, decoding, and publication execute the requested output;
@@ -1539,6 +1501,68 @@ pub(super) fn plan_info(runner: &audio::GraphRunner) -> GraphPlanInfo {
         estimated_work_per_frame: runner.estimated_work_per_frame(),
         latency_frames: runner.latency_frames() as u64,
         tail_frames: runner.tail_frames() as u64,
+    }
+}
+
+fn parse_profile_range(
+    profile: Option<rivu_format::config::processing_graph::NoiseSelection>,
+    rate: u32,
+) -> Result<(u64, u64)> {
+    let selection =
+        profile.context("Profile mode requires an explicit selected noise-only range")?;
+    selection.validate()?;
+    let start = (selection.start_seconds * f64::from(rate)).floor() as u64;
+    let end = (selection.end_seconds * f64::from(rate)).floor() as u64;
+    Ok((start, end))
+}
+
+struct ProfileWindow {
+    begin: u64,
+    finish: u64,
+    channels: usize,
+    collector: ProfileCollector,
+}
+
+impl ProfileWindow {
+    fn new(
+        rate: u32,
+        channels: usize,
+        fft_size: usize,
+        start: u64,
+        end: u64,
+        offset: u64,
+    ) -> Result<Self> {
+        let frames = end
+            .checked_sub(start)
+            .context("Invalid noise profile window")?;
+        let begin = start
+            .checked_add(offset)
+            .context("Profile offset overflow")?;
+        let finish = end.checked_add(offset).context("Profile offset overflow")?;
+        let collector = ProfileCollector::new(rate, channels, fft_size, frames)?;
+        Ok(Self {
+            begin,
+            finish,
+            channels,
+            collector,
+        })
+    }
+
+    fn push(&mut self, position: u64, samples: &[f32], cancel: &AtomicBool) -> Result<()> {
+        let from = position.max(self.begin);
+        let to = (position + (samples.len() / self.channels) as u64).min(self.finish);
+        if from < to {
+            self.collector.push_block(
+                &samples[(from - position) as usize * self.channels
+                    ..(to - position) as usize * self.channels],
+                &mut || cancel.load(Ordering::Acquire),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn collect(self) -> Result<NoiseProfile> {
+        self.collector.finish()
     }
 }
 

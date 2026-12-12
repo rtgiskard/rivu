@@ -40,6 +40,26 @@ pub struct PlaybackRange {
     pub end_seconds: Option<f64>,
 }
 
+impl PlaybackRange {
+    /// Nonnegative finite read range; zero-length (`end == start`) is allowed.
+    pub fn is_valid_read_range(self) -> bool {
+        self.start_seconds.is_finite()
+            && self.start_seconds >= 0.0
+            && self
+                .end_seconds
+                .is_none_or(|end| end.is_finite() && end >= self.start_seconds)
+    }
+
+    /// Nonnegative finite playback segment; an explicit end must be strictly after start.
+    pub fn is_valid_segment(self) -> bool {
+        self.start_seconds.is_finite()
+            && self.start_seconds >= 0.0
+            && self
+                .end_seconds
+                .is_none_or(|end| end.is_finite() && end > self.start_seconds)
+    }
+}
+
 /// Client expectation only; Core still reloads and compares the authoritative track.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ExpectedSource {

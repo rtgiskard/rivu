@@ -428,13 +428,8 @@ fn validate_requested(after: &crate::Tags, patch: &TagPatch) -> Result<()> {
 fn identity(a: &Metadata, b: &Metadata) -> bool {
     a.is_file()
         && b.is_file()
-        && a.dev() == b.dev()
-        && a.ino() == b.ino()
-        && a.len() == b.len()
-        && a.mtime() == b.mtime()
-        && a.mtime_nsec() == b.mtime_nsec()
-        && a.ctime() == b.ctime()
-        && a.ctime_nsec() == b.ctime_nsec()
+        && rivu_utils::regular_file::FileStamp::from_metadata(a)
+            == rivu_utils::regular_file::FileStamp::from_metadata(b)
         && a.nlink() == 1
         && b.nlink() == 1
         && a.mode() == b.mode()

@@ -279,11 +279,7 @@ impl PcmBuilder {
         if rate == 0 || layout.is_empty() {
             bail!("PCM requires a nonzero sample rate and a nonempty speaker layout");
         }
-        for (index, channel) in layout.iter().enumerate() {
-            if layout[..index].contains(channel) {
-                bail!("PCM has a duplicate speaker: {channel:?}");
-            }
-        }
+        Channel::validate_unique_layout(&layout, "PCM")?;
         // Conservatively charge this small shared layout with each storage owner.
         let directory = budget.reserve(
             (std::mem::size_of::<Storage>()
