@@ -587,6 +587,10 @@ pub struct SystemState {
     pub scan_owner: Option<MediaTaskOwner>,
     pub last_error: Option<String>,
     pub devices: Arc<Vec<String>>,
+    #[serde(default)]
+    pub devices_refreshing: bool,
+    #[serde(default)]
+    pub device_refresh_error: Option<String>,
     pub selected_device: Option<String>,
     /// In-process publication/wakeup sequence; not a query-domain invalidation token.
     pub revision: u64,
@@ -610,6 +614,8 @@ impl Default for SystemState {
             scan_owner: None,
             last_error: None,
             devices: Arc::new(Vec::new()),
+            devices_refreshing: false,
+            device_refresh_error: None,
             selected_device: None,
             revision: 0,
             mpris_status: String::new(),
@@ -1099,6 +1105,7 @@ pub enum Command {
         request: AudioExportRequest,
     },
     ProbeAudioExportFormats,
+    RefreshAudioDevices,
     StartProcessing {
         track_id: i64,
         operation: ProcessingOperation,

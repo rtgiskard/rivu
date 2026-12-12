@@ -39,6 +39,8 @@ pub struct GuiSystemSnapshot {
     pub scan_owner: Option<MediaTaskOwner>,
     pub last_error: Option<String>,
     pub devices: Arc<Vec<String>>,
+    pub devices_refreshing: bool,
+    pub device_refresh_error: Option<String>,
     /// GUI publication/wakeup sequence, independent of query-domain freshness.
     pub revision: u64,
     pub config: Arc<ConfigSettings>,
@@ -80,6 +82,8 @@ impl GuiSnapshot {
                 scan_owner: state.system.scan_owner,
                 last_error: state.system.last_error.clone(),
                 devices: Arc::clone(&state.system.devices),
+                devices_refreshing: state.system.devices_refreshing,
+                device_refresh_error: state.system.device_refresh_error.clone(),
                 revision: publication,
                 config: Arc::clone(&state.configuration.config),
                 mpris_status: state.system.mpris_status.clone(),

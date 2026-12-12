@@ -918,21 +918,15 @@ impl WindowView {
             && same_track
             && state.playback.status == self.state.playback.status;
         if !Arc::ptr_eq(&self.state.system.devices, &state.system.devices)
+            || self.state.system.devices_refreshing != state.system.devices_refreshing
+            || self.state.system.device_refresh_error != state.system.device_refresh_error
             || self.state.system.ffmpeg_status != state.system.ffmpeg_status
             || self.state.system.mpris_status != state.system.mpris_status
             || self.state.system.config.ui_scale != state.system.config.ui_scale
             || self.state.system.config.ui_font_size_pt != state.system.config.ui_font_size_pt
         {
-            self.settings.update(cx, |settings, cx| {
-                settings.sync_runtime(
-                    &state.system.devices,
-                    &state.system.ffmpeg_status,
-                    &state.system.mpris_status,
-                    state.system.config.ui_scale,
-                    state.system.config.ui_font_size_pt,
-                    cx,
-                );
-            });
+            self.settings
+                .update(cx, |settings, cx| settings.sync_runtime(&state.system, cx));
         }
         if self.state.library.revision != state.library.revision {
             self.settings

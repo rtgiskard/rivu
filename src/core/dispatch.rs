@@ -274,12 +274,20 @@ impl Core {
             }
             BusinessEvent::DevicesEnumerated(result) => {
                 if let Some(mut task) = self.initial_devices.take() {
+                    let report_global_error = task.report_global_error;
+                    self.state.system.devices_refreshing = false;
                     match task.join().and(result) {
-                        Ok(devices) => self.state.system.devices = Arc::new(devices),
+                        Ok(devices) => {
+                            self.state.system.devices = Arc::new(devices);
+                            self.state.system.device_refresh_error = None;
+                        }
                         Err(error) => {
-                            tracing::error!(error = %error, "initial_device_enumeration_failed");
-                            self.state.system.last_error =
-                                Some(format!("Enumerating audio devices: {error:#}"));
+                            tracing::error!(error = %error, "device_enumeration_failed");
+                            self.state.system.device_refresh_error = Some(format!("{error:#}"));
+                            if report_global_error {
+                                self.state.system.last_error =
+                                    Some(format!("Enumerating audio devices: {error:#}"));
+                            }
                         }
                     }
                     self.publish();
@@ -320,6 +328,18 @@ impl Core {
             self.publish();
         }
         true
+    }
+
+    pub(super) fn refresh_audio_devices(&mut self) {
+        self.state.system.devices_refreshing = true;
+        self.state.system.device_refresh_error = None;
+        if self.initial_devices.is_none() {
+            self.initial_devices = Some(runtime::InitialDevices::start_refresh(
+                &self.executor,
+                self.workers.clone(),
+                audio::devices,
+            ));
+        }
     }
 
     pub(super) fn initialize(&mut self) {

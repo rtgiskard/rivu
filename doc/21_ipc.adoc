@@ -1467,6 +1467,13 @@ available formats. It is not eagerly populated at startup. Export admission
 still validates the requested codec and conversion; capability discovery alone
 does not guarantee that a particular input layout or sample rate is supported.
 
+`RefreshAudioDevices` requests coalesced background audio output device
+enumeration on Core and acknowledges immediately. While enumeration is in
+flight, `system.devices_refreshing` is `true` and `system.device_refresh_error`
+is cleared; completion publishes updated `system.devices` (or
+`system.device_refresh_error` on failure) and resets `system.devices_refreshing`
+to `false`.
+
 `settings.graph`, `graph_target`, `graph_mode`, and `graph_revision` distinguish
 captured run state from later edits. `graph_outputs` lists only real cached output
 ports and optional causal `start_frame` context (separation ports 0/1 are

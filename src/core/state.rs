@@ -98,6 +98,8 @@ impl CoreState {
                     != old.source_tag_recovery.as_ref().map(Arc::as_ptr)
                 || system.last_error != old.last_error
                 || !Arc::ptr_eq(&system.devices, &old.devices)
+                || system.devices_refreshing != old.devices_refreshing
+                || system.device_refresh_error != old.device_refresh_error
                 || system.selected_device != old.selected_device
                 || system.mpris_status != old.mpris_status
                 || system.ffmpeg_status != old.ffmpeg_status

@@ -691,7 +691,6 @@ pub(super) struct Settings {
     artwork_cache_report: Option<(u64, bool, ArtworkCacheReport)>,
     artwork_cache_error: Option<String>,
     devices: Arc<Vec<String>>,
-    devices_refreshed: bool,
     refreshing_devices: bool,
     device_refresh_error: Option<String>,
     ffmpeg_status: String,
@@ -771,7 +770,6 @@ impl Settings {
             artwork_cache_report: None,
             artwork_cache_error: None,
             devices,
-            devices_refreshed: false,
             refreshing_devices: false,
             device_refresh_error: None,
             ffmpeg_status,
@@ -803,63 +801,47 @@ impl Settings {
         if self.refreshing_devices {
             return;
         }
-        self.refreshing_devices = true;
         self.device_refresh_error = None;
+        match self
+            .handle
+            .send(rivu_protocol::model::Command::RefreshAudioDevices)
+        {
+            Ok(()) => self.refreshing_devices = true,
+            Err(error) => self.device_refresh_error = Some(format!("{error:#}")),
+        }
         cx.notify();
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async { rivu_audio::devices() })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.refreshing_devices = false;
-                match result {
-                    Ok(devices) => {
-                        this.devices_refreshed = true;
-                        if *this.devices != devices {
-                            this.devices = Arc::new(devices);
-                            if this.dropdown_anchor == Measured::Device {
-                                this.dropdown.close();
-                            }
-                        }
-                    }
-                    Err(error) => this.device_refresh_error = Some(format!("{error:#}")),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     pub(super) fn sync_runtime(
         &mut self,
-        devices: &Arc<Vec<String>>,
-        ffmpeg_status: &str,
-        mpris_status: &str,
-        ui_scale: f32,
-        ui_font_size_pt: u32,
+        system: &crate::projection::GuiSystemSnapshot,
         cx: &mut Context<Self>,
     ) {
-        let devices_changed = !self.devices_refreshed
-            && !Arc::ptr_eq(&self.devices, devices)
-            && self.devices != *devices;
-        let scale_changed = self.ui_scale != ui_scale || self.ui_font_size_pt != ui_font_size_pt;
+        let devices_changed =
+            !Arc::ptr_eq(&self.devices, &system.devices) && self.devices != system.devices;
+        let refresh_changed = self.refreshing_devices != system.devices_refreshing
+            || self.device_refresh_error != system.device_refresh_error;
+        let scale_changed = self.ui_scale != system.config.ui_scale
+            || self.ui_font_size_pt != system.config.ui_font_size_pt;
         let changed = devices_changed
-            || self.ffmpeg_status != ffmpeg_status
-            || self.mpris_status != mpris_status
+            || refresh_changed
+            || self.ffmpeg_status != system.ffmpeg_status
+            || self.mpris_status != system.mpris_status
             || scale_changed;
         if !changed {
             return;
         }
         if devices_changed {
-            self.devices = Arc::clone(devices);
+            self.devices = Arc::clone(&system.devices);
         }
+        self.refreshing_devices = system.devices_refreshing;
+        self.device_refresh_error = system.device_refresh_error.clone();
         self.ffmpeg_status.clear();
-        self.ffmpeg_status.push_str(ffmpeg_status);
+        self.ffmpeg_status.push_str(&system.ffmpeg_status);
         self.mpris_status.clear();
-        self.mpris_status.push_str(mpris_status);
-        self.ui_scale = ui_scale;
-        self.ui_font_size_pt = ui_font_size_pt;
+        self.mpris_status.push_str(&system.mpris_status);
+        self.ui_scale = system.config.ui_scale;
+        self.ui_font_size_pt = system.config.ui_font_size_pt;
         if scale_changed || (devices_changed && self.dropdown_anchor == Measured::Device) {
             self.dropdown.close();
         }

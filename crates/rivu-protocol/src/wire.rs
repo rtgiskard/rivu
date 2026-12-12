@@ -18,7 +18,7 @@ use rivu_format::decoder_hint::DecoderHint;
 use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
-pub const PROTOCOL_VERSION: u8 = 64;
+pub const PROTOCOL_VERSION: u8 = 66;
 pub const MAX_REQUEST: usize = 4 * 1024 * 1024;
 pub const MAX_RESPONSE: usize = 16 * 1024 * 1024;
 pub const MAX_CLIENTS: usize = 16;
@@ -547,6 +547,7 @@ pub enum WireCommand {
         request: crate::model::AudioExportRequest,
     },
     ProbeAudioExportFormats,
+    RefreshAudioDevices,
     CheckOtherTracks {
         force: bool,
     },
@@ -1492,6 +1493,7 @@ impl From<Command> for WireCommand {
             }
             Command::AudioExport { request } => Self::AudioExport { request },
             Command::ProbeAudioExportFormats => Self::ProbeAudioExportFormats,
+            Command::RefreshAudioDevices => Self::RefreshAudioDevices,
             Command::StartProcessing {
                 track_id,
                 operation,
@@ -1846,6 +1848,7 @@ impl TryFrom<WireCommand> for Command {
             }
             WireCommand::AudioExport { request } => Self::AudioExport { request },
             WireCommand::ProbeAudioExportFormats => Self::ProbeAudioExportFormats,
+            WireCommand::RefreshAudioDevices => Self::RefreshAudioDevices,
             WireCommand::StartProcessing {
                 track_id,
                 operation,

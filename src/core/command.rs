@@ -300,6 +300,7 @@ impl Core {
                     .map(|id| CommandExecution::Complete(CommandOutput::Processing(id)));
             }
             Command::ProbeAudioExportFormats => self.probe_audio_export_formats(),
+            Command::RefreshAudioDevices => self.refresh_audio_devices(),
             Command::StartProcessing {
                 track_id,
                 operation,

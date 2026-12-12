@@ -1,8 +1,9 @@
 use super::*;
 
-/// One optional startup read; dropping its waiter never detaches physical work.
+/// Coalesced background audio output device enumeration; dropping its waiter never detaches work.
 pub(super) struct InitialDevices {
     pub(super) finished: oneshot::Receiver<Result<Vec<String>>>,
+    pub(super) report_global_error: bool,
     worker: Option<async_executor::Task<()>>,
 }
 
@@ -12,6 +13,23 @@ impl InitialDevices {
         workers: Arc<BlockingExecutor>,
         enumerate: impl FnOnce() -> Result<Vec<String>> + Send + 'static,
     ) -> Self {
+        Self::spawn(executor, workers, enumerate, true)
+    }
+
+    pub(super) fn start_refresh(
+        executor: &async_executor::Executor<'static>,
+        workers: Arc<BlockingExecutor>,
+        enumerate: impl FnOnce() -> Result<Vec<String>> + Send + 'static,
+    ) -> Self {
+        Self::spawn(executor, workers, enumerate, false)
+    }
+
+    fn spawn(
+        executor: &async_executor::Executor<'static>,
+        workers: Arc<BlockingExecutor>,
+        enumerate: impl FnOnce() -> Result<Vec<String>> + Send + 'static,
+        report_global_error: bool,
+    ) -> Self {
         let (completed, finished) = oneshot::channel();
         let worker = executor.spawn(async move {
             let result = workers.execute(enumerate).await.and_then(|result| result);
@@ -20,6 +38,7 @@ impl InitialDevices {
         });
         Self {
             finished,
+            report_global_error,
             worker: Some(worker),
         }
     }

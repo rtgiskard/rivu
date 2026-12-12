@@ -2192,6 +2192,7 @@ fn unified_audio_export_round_trip_preserves_sources_encoding_and_eq_snapshot() 
         }
     }
     assert_command_round_trip(&mut encoded, Command::ProbeAudioExportFormats);
+    assert_command_round_trip(&mut encoded, Command::RefreshAudioDevices);
 }
 
 #[test]
