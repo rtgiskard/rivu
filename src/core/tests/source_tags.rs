@@ -6,9 +6,7 @@ fn wav(path: &Path) {
     rivu_audio::test_support::write_i16_wav(path, 1, 8_000, [123]).unwrap();
 }
 
-fn finish(core: &mut Core) -> CommandReceipt {
-    let (reply, response) = oneshot::channel();
-    core.active_source_tags.as_mut().unwrap().reply = Some(reply);
+fn finish(core: &mut Core, response: oneshot::Receiver<CoreResponse>) -> CommandReceipt {
     core.shutdown_source_tags();
     match futures::executor::block_on(response).unwrap() {
         CoreResponse::Ack(ack) => ack,
@@ -172,13 +170,15 @@ fn file_save_commits_verified_dates_and_numbers_without_backups() {
         disc_number: Some(2),
         replaygain_track_gain: Some(-4.5),
     };
-    core.command(Command::SaveSourceTags {
-        track_id: 1,
-        tags: requested.clone(),
-        expected: Box::new(before.tag_view().into_owned()),
-    })
-    .unwrap();
-    let ack = finish(&mut core);
+    let response = dispatch_command(
+        &mut core,
+        Command::SaveSourceTags {
+            track_id: 1,
+            tags: requested.clone(),
+            expected: Box::new(before.tag_view().into_owned()),
+        },
+    );
+    let ack = finish(&mut core, response);
     assert!(ack.is_success(), "{:?}", ack.error());
     assert!(
         ack.outcome
@@ -248,13 +248,15 @@ fn file_save_updates_shared_cue_source_but_not_equal_content_at_another_path() {
     let expected = before.tag_view().into_owned();
     let mut tags = expected.clone();
     tags.title = "New source title".into();
-    core.command(Command::SaveSourceTags {
-        track_id: 1,
-        tags,
-        expected: Box::new(expected),
-    })
-    .unwrap();
-    let ack = finish(&mut core);
+    let response = dispatch_command(
+        &mut core,
+        Command::SaveSourceTags {
+            track_id: 1,
+            tags,
+            expected: Box::new(expected),
+        },
+    );
+    let ack = finish(&mut core, response);
     assert!(ack.is_success(), "{:?}", ack.error());
     let updated = core.track(2).unwrap();
     assert_ne!(updated.fingerprint, segment.fingerprint);
@@ -286,13 +288,15 @@ fn saving_unchanged_database_tags_refreshes_stopped_source_identity() {
     core.state.current_track = Some(Arc::new(before.clone()));
     let tags = before.tag_view().into_owned();
     let revision = core.state.library.revision;
-    core.command(Command::SaveSourceTags {
-        track_id: 1,
-        tags: tags.clone(),
-        expected: Box::new(tags.clone()),
-    })
-    .unwrap();
-    let ack = finish(&mut core);
+    let response = dispatch_command(
+        &mut core,
+        Command::SaveSourceTags {
+            track_id: 1,
+            tags: tags.clone(),
+            expected: Box::new(tags.clone()),
+        },
+    );
+    let ack = finish(&mut core, response);
     assert!(ack.is_success(), "{:?}", ack.error());
     let stored = core.track(1).unwrap();
     assert_eq!(stored.tag_view(), tags.as_view());
@@ -312,13 +316,15 @@ fn failed_file_write_does_not_commit_displayed_values_to_database() {
     let before = core.track(1).unwrap();
     let mut requested = before.tag_view().into_owned();
     requested.title = "Not saved".into();
-    core.command(Command::SaveSourceTags {
-        track_id: 1,
-        tags: requested,
-        expected: Box::new(before.tag_view().into_owned()),
-    })
-    .unwrap();
-    let ack = finish(&mut core);
+    let response = dispatch_command(
+        &mut core,
+        Command::SaveSourceTags {
+            track_id: 1,
+            tags: requested,
+            expected: Box::new(before.tag_view().into_owned()),
+        },
+    );
+    let ack = finish(&mut core, response);
     assert!(!ack.is_success());
     assert!(
         !ack.outcome
@@ -351,14 +357,16 @@ fn either_database_write_can_fail_and_only_the_verified_save_can_recover() {
             track_number: Some(7),
             ..expected.clone()
         };
-        core.command(Command::SaveSourceTags {
-            track_id: 1,
-            tags: tags.clone(),
-            expected: Box::new(expected.clone()),
-        })
-        .unwrap();
+        let response = dispatch_command(
+            &mut core,
+            Command::SaveSourceTags {
+                track_id: 1,
+                tags: tags.clone(),
+                expected: Box::new(expected.clone()),
+            },
+        );
         assert!(core.ensure_source_tag_scan_allowed().is_err());
-        let ack = finish(&mut core);
+        let ack = finish(&mut core, response);
         assert!(core.ensure_source_tag_scan_allowed().is_err());
         let recovery = core
             .shared
@@ -515,13 +523,15 @@ fn postcommit_refresh_failure_is_not_a_retryable_database_failure() {
         let expected = before.tag_view().into_owned();
         let mut tags = expected.clone();
         tags.title = "Committed before refresh".into();
-        core.command(Command::SaveSourceTags {
-            track_id: 1,
-            tags: tags.clone(),
-            expected: Box::new(expected),
-        })
-        .unwrap();
-        let mut ack = finish(&mut core);
+        let response = dispatch_command(
+            &mut core,
+            Command::SaveSourceTags {
+                track_id: 1,
+                tags: tags.clone(),
+                expected: Box::new(expected),
+            },
+        );
+        let mut ack = finish(&mut core, response);
         if recover_first {
             assert!(!ack.is_success());
             assert!(

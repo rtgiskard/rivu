@@ -5,7 +5,7 @@ use anyhow::ensure;
 /// Exactly one export retains a read snapshot; caller timeout never retires it.
 pub(in crate::core) struct ExportTask {
     pub(in crate::core) finished: oneshot::Receiver<Result<()>>,
-    pub(in crate::core) reply: Option<oneshot::Sender<CoreResponse>>,
+    reply: command::Reply,
     cancellation: library::ScanCancellation,
     worker: Option<async_executor::Task<()>>,
 }
@@ -124,7 +124,12 @@ async fn export_snapshot(
 }
 
 impl Core {
-    pub(in crate::core) fn export_playlist(&mut self, playlist_id: i64, path: &Path) -> Result<()> {
+    pub(in crate::core) fn export_playlist(
+        &mut self,
+        playlist_id: i64,
+        path: PathBuf,
+        reply: &mut command::Reply,
+    ) -> Result<()> {
         ensure!(
             self.active_export.is_none(),
             "A playlist export is already running"
@@ -134,7 +139,6 @@ impl Core {
             "Database maintenance is in progress"
         );
         let database = self.store.database_path()?;
-        let path = path.to_path_buf();
         let cancellation = library::ScanCancellation::default();
         let worker_cancellation = cancellation.clone();
         let (finished_tx, finished) = oneshot::channel();
@@ -165,7 +169,7 @@ impl Core {
         });
         self.active_export = Some(ExportTask {
             finished,
-            reply: None,
+            reply: reply.take(),
             cancellation,
             worker: Some(worker),
         });

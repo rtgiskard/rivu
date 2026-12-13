@@ -2046,9 +2046,9 @@ fn background_mix_applies_actual_gains_without_clipping_or_new_track_identity() 
     }
     assert!(actual.iter().any(|sample| sample.abs() > 1.0));
     assert_eq!(core.state.current_track.as_ref().unwrap().id, 1);
-    core.processing_bypass(true).unwrap();
+    core.processing_bypass(true, &mut None).unwrap();
     assert_eq!(core.processing.audition_id(), Some(1));
-    core.processing_bypass(false).unwrap();
+    core.processing_bypass(false, &mut None).unwrap();
     let resumed = core.processing.audition_pcm().unwrap();
     assert_eq!(pcm_samples(&resumed), actual);
 }
@@ -3681,8 +3681,8 @@ fn master_bypass_async_resume_open_failure_stops_and_reenables_bypass() {
     core.processing_graph_run(1, graph_port(2, 0), GraphExecutionMode::Realtime)
         .unwrap();
     complete(&mut core);
-    core.processing_bypass(true).unwrap();
-    core.processing_bypass(false).unwrap();
+    core.processing_bypass(true, &mut None).unwrap();
+    core.processing_bypass(false, &mut None).unwrap();
     let event = next_processing_event(&mut core, Duration::from_secs(10)).unwrap();
     core.processing_event(event);
     assert!(!core.preferences.settings().processing_bypassed);
@@ -3759,7 +3759,7 @@ fn master_bypass_stop_and_next_source_revoke_retained_selection() {
         core.processing_graph_run(1, graph_port(2, 0), GraphExecutionMode::Realtime)
             .unwrap();
         complete(&mut core);
-        core.processing_bypass(true).unwrap();
+        core.processing_bypass(true, &mut None).unwrap();
         if change_source {
             core.command(Command::Play { track_id: 2 }).unwrap();
         } else {
@@ -3768,7 +3768,7 @@ fn master_bypass_stop_and_next_source_revoke_retained_selection() {
         assert!(core.processing.audition_projection().is_none());
         assert!(core.processing.audition_pcm().is_none());
         assert_completed_graph_nodes(&core.processing_status(1).unwrap());
-        core.processing_bypass(false).unwrap();
+        core.processing_bypass(false, &mut None).unwrap();
         core.publish();
         assert!(core.shared.read().processing_selection.is_none());
         assert!(core.shared.read().processing_audition.is_none());
@@ -3780,7 +3780,7 @@ fn master_bypass_is_core_owned_across_settings_patches() {
     let (_directory, mut core) = fixture();
     let _commands = recording_audio(&mut core);
     let stale = core.preferences.settings().clone();
-    core.processing_bypass(true).unwrap();
+    core.processing_bypass(true, &mut None).unwrap();
     core.mutate_config(ConfigMutation::Settings(Box::new(ConfigPatch::between(
         &core.preferences.checkpoint(),
         &stale,
@@ -3796,7 +3796,7 @@ fn master_bypass_is_core_owned_across_settings_patches() {
     .unwrap();
     assert!(core.preferences.settings().equalizer.enabled);
     assert!(!core.playback_equalizer().enabled);
-    core.processing_bypass(false).unwrap();
+    core.processing_bypass(false, &mut None).unwrap();
     assert!(core.playback_equalizer().enabled);
 }
 
@@ -3809,7 +3809,7 @@ fn master_bypass_keeps_eq_edits_silent_and_restores_current_settings() {
         EqualizerEdit::Enabled(true),
     )
     .unwrap();
-    core.processing_bypass(true).unwrap();
+    core.processing_bypass(true, &mut None).unwrap();
     for _ in 0..2 {
         assert!(matches!(
             commands.recv_timeout(Duration::from_secs(2)).unwrap(),
@@ -3831,13 +3831,13 @@ fn master_bypass_keeps_eq_edits_silent_and_restores_current_settings() {
     assert!(core.preferences.settings().equalizer.enabled);
     assert!(core.preferences.settings().processing_bypassed);
     assert!(recorded_audio(&audio_port(&mut core), &commands).is_empty());
-    core.processing_bypass(false).unwrap();
+    core.processing_bypass(false, &mut None).unwrap();
     assert!(
         matches!(commands.recv_timeout(Duration::from_secs(2)).unwrap(),
         AudioCommand::Equalizer(config) if config.enabled && config.preamp_db == -7.0
             && config.output_gain_db == -2.0)
     );
-    core.processing_bypass(false).unwrap();
+    core.processing_bypass(false, &mut None).unwrap();
     assert!(recorded_audio(&audio_port(&mut core), &commands).is_empty());
 }
 
@@ -3854,7 +3854,7 @@ fn master_bypass_cached_roundtrip_preserves_selection_position_and_new_eq() {
     let selected = core.processing.audition_projection();
     started(&mut core, Some(4096.0 / 48000.0)).unwrap();
     core.seek(0.035).unwrap();
-    core.processing_bypass(true).unwrap();
+    core.processing_bypass(true, &mut None).unwrap();
     core.equalizer_edit(
         core.state.revisions.configuration,
         EqualizerEdit::Enabled(true),
@@ -3866,7 +3866,7 @@ fn master_bypass_cached_roundtrip_preserves_selection_position_and_new_eq() {
     )
     .unwrap();
     recorded_audio(&audio_port(&mut core), &commands);
-    core.processing_bypass(false).unwrap();
+    core.processing_bypass(false, &mut None).unwrap();
     assert_eq!(core.processing.audition_projection(), selected);
     assert_eq!(core.state.playback.position, 0.035);
     loop {
@@ -3934,7 +3934,7 @@ fn master_bypass_live_roundtrip_rebuilds_frozen_runner_and_checks_source() {
             );
         }
         let before = core.transport.generation;
-        core.processing_bypass(true).unwrap();
+        core.processing_bypass(true, &mut None).unwrap();
         assert_eq!(core.processing.audition_projection(), Some(selected));
         recorded_audio(&audio_port(&mut core), &commands);
         let release = core.processing.hold_reclamation();
@@ -3999,14 +3999,14 @@ fn master_bypass_live_roundtrip_rebuilds_frozen_runner_and_checks_source() {
                 break;
             }
         }
-        core.processing_bypass(true).unwrap();
+        core.processing_bypass(true, &mut None).unwrap();
         std::fs::write(directory.path().join("1.wav"), b"changed source").unwrap();
         let generation = core.transport.generation;
-        core.processing_bypass(false).unwrap_err();
+        core.processing_bypass(false, &mut None).unwrap_err();
         assert!(core.preferences.settings().processing_bypassed);
         assert_eq!(core.transport.generation, generation);
         assert!(core.processing.audition_projection().is_none());
-        core.processing_bypass(false).unwrap();
+        core.processing_bypass(false, &mut None).unwrap();
         assert!(!core.preferences.settings().processing_bypassed);
     }
 }
@@ -4020,7 +4020,7 @@ fn master_bypass_rejects_superseded_and_stale_live_resume_completions() {
         .unwrap();
     complete(&mut core);
     let selected = core.processing.audition_projection().unwrap();
-    core.processing_bypass(true).unwrap();
+    core.processing_bypass(true, &mut None).unwrap();
     recorded_audio(&audio_port(&mut core), &commands);
     let generation = core.transport.generation;
 
@@ -4074,7 +4074,7 @@ fn master_bypass_cancels_blocked_resume_on_stop_and_shutdown() {
         core.processing_graph_run(1, graph_port(2, 0), GraphExecutionMode::Realtime)
             .unwrap();
         complete(&mut core);
-        core.processing_bypass(true).unwrap();
+        core.processing_bypass(true, &mut None).unwrap();
         recorded_audio(&audio_port(&mut core), &commands);
 
         let release = core.processing.hold_reclamation();
@@ -4132,7 +4132,7 @@ fn master_bypass_live_resume_rechecks_capacity_and_persistence_at_cutover() {
     core.processing_graph_run(1, graph_port(2, 0), GraphExecutionMode::Realtime)
         .unwrap();
     complete(&mut core);
-    core.processing_bypass(true).unwrap();
+    core.processing_bypass(true, &mut None).unwrap();
     recorded_audio(&audio_port(&mut core), &commands);
     let selected = core.processing.audition_projection();
     let generation = core.transport.generation;
@@ -4175,7 +4175,7 @@ fn master_bypass_live_resume_restores_bypass_when_route_is_rejected() {
     core.processing_graph_run(1, graph_port(2, 0), GraphExecutionMode::Realtime)
         .unwrap();
     complete(&mut core);
-    core.processing_bypass(true).unwrap();
+    core.processing_bypass(true, &mut None).unwrap();
     let generation = core.transport.generation;
 
     let reply = request_processing_resume(&mut core, Command::ProcessingBypass { bypassed: false });
@@ -4222,19 +4222,19 @@ fn master_bypass_resume_capacity_and_save_failure_keep_selection_and_original() 
     let _commands = recording_audio(&mut core);
     core.audition_processing(1, AuditionMode::Denoised, 0.0, 0.0)
         .unwrap();
-    core.processing_bypass(true).unwrap();
+    core.processing_bypass(true, &mut None).unwrap();
     let selected = core.processing.audition_projection();
     let generation = core.transport.generation;
     let (commands, receive) = async_channel::bounded(1);
     let previous = core.engine.replace_commands(commands);
-    core.processing_bypass(false).unwrap_err();
+    core.processing_bypass(false, &mut None).unwrap_err();
     assert!(receive.try_recv().is_err());
     assert_eq!(core.processing.audition_projection(), selected);
     assert!(core.preferences.settings().processing_bypassed);
     core.engine.replace_commands(previous);
     let commands = recording_audio(&mut core);
     core.state.configuration.config_path = directory.path().to_path_buf();
-    core.processing_bypass(false).unwrap_err();
+    core.processing_bypass(false, &mut None).unwrap_err();
     assert!(recorded_audio(&audio_port(&mut core), &commands).is_empty());
     assert_eq!(core.processing.audition_projection(), selected);
     assert_eq!(core.transport.generation, generation);
@@ -4246,7 +4246,7 @@ fn master_bypass_rejects_audition_but_allows_background_graph_and_export() {
     let (directory, mut core) = fixture();
     source(directory.path());
     let commands = recording_audio(&mut core);
-    core.processing_bypass(true).unwrap();
+    core.processing_bypass(true, &mut None).unwrap();
     core.processing_graph_run(1, graph_port(2, 0), GraphExecutionMode::Auto)
         .unwrap();
     complete(&mut core);
@@ -4791,7 +4791,7 @@ fn processing_acks_identify_only_the_task_admitted_by_that_command() {
         }),
         Some(3)
     );
-    core.processing_bypass(true).unwrap();
+    core.processing_bypass(true, &mut None).unwrap();
     complete(&mut core);
     let export = processing_command_ack(
         &mut core,
@@ -4850,7 +4850,7 @@ fn playback_bypass_does_not_relax_mix_source_admission() {
             &event,
             rivu_processing::Event::MixFinished { result: Ok(_), .. }
         ));
-        core.processing_bypass(true).unwrap();
+        core.processing_bypass(true, &mut None).unwrap();
         match change {
             "file" => std::fs::write(directory.path().join("1.wav"), b"changed source").unwrap(),
             "decoder" => core
@@ -4954,7 +4954,7 @@ fn processing_mix_ack_reports_admission_but_synchronous_audition_does_not() {
         );
     }
     let event = mix_completion(&mut core);
-    core.processing_bypass(true).unwrap();
+    core.processing_bypass(true, &mut None).unwrap();
     core.processing_event(event);
     assert_eq!(
         core.processing_status(1).unwrap().phase,
@@ -5568,7 +5568,7 @@ fn failed_cancelled_or_revoked_mix_preparation_never_opens_its_source() {
                 .map(|_| ())
                 .unwrap(),
             "bypass" => {
-                core.processing_bypass(true).unwrap();
+                core.processing_bypass(true, &mut None).unwrap();
             }
             "failure" => {}
             _ => unreachable!(),

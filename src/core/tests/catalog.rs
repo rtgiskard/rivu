@@ -2343,9 +2343,7 @@ fn settle_optimization(core: &mut Core) -> Result<()> {
 #[test]
 fn database_optimization_remains_single_flight_after_requester_disconnects() {
     let (_directory, mut core) = fixture_with_database(Some(10.0));
-    core.command(Command::OptimizeDatabase).unwrap();
-    let (reply, requester) = oneshot::channel();
-    core.active_optimization.as_mut().unwrap().reply = Some(reply);
+    let requester = dispatch_command(&mut core, Command::OptimizeDatabase);
     drop(requester);
     assert!(core.command(Command::OptimizeDatabase).is_err());
     assert!(core.active_optimization.is_some());
@@ -2401,9 +2399,7 @@ fn database_optimization_checkpoint_failure_retires_owner_and_allows_explicit_re
 #[test]
 fn database_optimization_shutdown_waits_for_final_worker_result() {
     let (_directory, mut core) = fixture_with_database(Some(10.0));
-    core.command(Command::OptimizeDatabase).unwrap();
-    let (reply, receiver) = oneshot::channel();
-    core.active_optimization.as_mut().unwrap().reply = Some(reply);
+    let receiver = dispatch_command(&mut core, Command::OptimizeDatabase);
     let (reply, result) = core.shutdown_optimization().unwrap();
     assert!(core.active_optimization.is_none());
     let report = result.as_ref().unwrap().clone();

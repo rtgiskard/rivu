@@ -317,6 +317,15 @@ fn recorded_audio(port: &AudioPort, commands: &Receiver<AudioCommand>) -> Vec<Au
     recorded
 }
 
+fn dispatch_command(core: &mut Core, command: Command) -> oneshot::Receiver<CoreResponse> {
+    let (reply, response) = oneshot::channel();
+    core.dispatch_request(Request {
+        operation: Operation::Command(command),
+        reply: Some(reply),
+    });
+    response
+}
+
 fn operation_ack(core: &mut Core, operation: Operation) -> CommandReceipt {
     let (reply, response) = oneshot::channel();
     assert!(

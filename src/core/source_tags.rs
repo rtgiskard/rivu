@@ -10,7 +10,7 @@ const SAVED_SOURCE_SYNC_FAILED: &str =
 /// One explicit file operation per Core. Its worker outlives caller timeouts.
 pub(in crate::core) struct SourceTagTask {
     pub(in crate::core) finished: oneshot::Receiver<SourceTagFinished>,
-    pub(in crate::core) reply: Option<oneshot::Sender<CoreResponse>>,
+    reply: command::Reply,
     track: Track,
     expected: Option<TagValues>,
     worker: Option<async_executor::Task<()>>,
@@ -75,6 +75,7 @@ impl Core {
         track_id: i64,
         encoding: TagEncoding,
         save: Option<(TagValues, TagValues)>,
+        reply: &mut command::Reply,
     ) -> Result<()> {
         ensure!(
             self.active_source_tags.is_none(),
@@ -147,7 +148,7 @@ impl Core {
         });
         self.active_source_tags = Some(SourceTagTask {
             finished,
-            reply: None,
+            reply: reply.take(),
             track,
             expected,
             worker: Some(worker),

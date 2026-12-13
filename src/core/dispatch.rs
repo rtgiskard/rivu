@@ -471,50 +471,20 @@ impl Core {
             }
             Operation::Command(command) => {
                 use command::CommandExecution;
-                let result = self.command(command);
+                let mut reply = request.reply;
+                let result = self.command_with_reply(command, &mut reply);
                 if let Err(error) = &result
-                    && (!error.library_owned || request.reply.is_none())
+                    && (!error.library_owned || reply.is_none())
                 {
                     self.state.system.last_error = Some(format!("{:#}", error.error));
                 }
                 self.publish();
                 let result = match result {
                     Ok(CommandExecution::Complete(output)) => Ok(output),
-                    Ok(CommandExecution::DeferredSourceTags) => {
-                        self.active_source_tags
-                            .as_mut()
-                            .expect("source tag operation was accepted")
-                            .reply = request.reply;
-                        return;
-                    }
-                    Ok(CommandExecution::DeferredExport) => {
-                        self.active_export
-                            .as_mut()
-                            .expect("export was accepted")
-                            .reply = request.reply;
-                        return;
-                    }
-                    Ok(CommandExecution::DeferredOptimization) => {
-                        self.active_optimization
-                            .as_mut()
-                            .expect("optimization was accepted")
-                            .reply = request.reply;
-                        return;
-                    }
-                    Ok(CommandExecution::DeferredProcessingResume) => {
-                        self.pending_processing_resume
-                            .as_mut()
-                            .expect("audition resume was accepted")
-                            .reply = request.reply;
-                        return;
-                    }
-                    Ok(CommandExecution::DeferredNeuralActivation(activation)) => {
-                        self.queue_neural_activation(*activation, request.reply);
-                        return;
-                    }
+                    Ok(CommandExecution::Deferred) => return,
                     Err(error) => Err(error.error),
                 };
-                self.reply_to_command(request.reply, result);
+                self.reply_to_command(reply, result);
             }
             Operation::MprisSeek { queue_id, offset } => {
                 let result = self.mpris_seek(queue_id, offset);

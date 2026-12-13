@@ -4,7 +4,7 @@ use anyhow::ensure;
 /// The owner outlives request timeouts and retires only after its connection closes.
 pub(in crate::core) struct OptimizationTask {
     pub(in crate::core) finished: oneshot::Receiver<Result<DatabaseOptimization>>,
-    pub(in crate::core) reply: Option<oneshot::Sender<CoreResponse>>,
+    reply: command::Reply,
     worker: Option<async_executor::Task<()>>,
 }
 
@@ -24,7 +24,7 @@ impl Drop for OptimizationTask {
 }
 
 impl Core {
-    pub(in crate::core) fn optimize_database(&mut self) -> Result<()> {
+    pub(in crate::core) fn optimize_database(&mut self, reply: &mut command::Reply) -> Result<()> {
         ensure!(
             self.active_optimization.is_none(),
             "Database optimization is already running"
@@ -81,7 +81,7 @@ impl Core {
         });
         self.active_optimization = Some(OptimizationTask {
             finished,
-            reply: None,
+            reply: reply.take(),
             worker: Some(worker),
         });
         tracing::info!("database_optimization_started");

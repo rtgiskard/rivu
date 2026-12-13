@@ -2,14 +2,13 @@ use super::queue::QueueRefresh;
 use super::*;
 use anyhow::{bail, ensure};
 
+pub(super) type Reply = Option<oneshot::Sender<CoreResponse>>;
+
 #[derive(Debug)]
 pub(super) enum CommandExecution {
     Complete(CommandOutput),
-    DeferredExport,
-    DeferredOptimization,
-    DeferredSourceTags,
-    DeferredProcessingResume,
-    DeferredNeuralActivation(Box<NeuralActivation>),
+    /// The accepted task now owns the reply, including during shutdown.
+    Deferred,
 }
 
 #[derive(Debug)]
@@ -103,6 +102,14 @@ impl Core {
         &mut self,
         command: Command,
     ) -> std::result::Result<CommandExecution, CommandError> {
+        self.command_with_reply(command, &mut None)
+    }
+
+    pub(super) fn command_with_reply(
+        &mut self,
+        command: Command,
+        reply: &mut Reply,
+    ) -> std::result::Result<CommandExecution, CommandError> {
         // Scan failures with an awaiting caller belong to that library surface;
         // fire-and-forget failures still reach the shared system error.
         let library_owned = matches!(
@@ -119,7 +126,7 @@ impl Core {
             if self.database_maintenance_active() {
                 self.maintenance_control(&command)?;
             }
-            self.apply_command(command)
+            self.apply_command(command, reply)
         })();
         result.map_err(|error| CommandError {
             error,
@@ -135,12 +142,12 @@ impl Core {
         Ok(())
     }
 
-    fn apply_command(&mut self, command: Command) -> Result<CommandExecution> {
+    fn apply_command(&mut self, command: Command, reply: &mut Reply) -> Result<CommandExecution> {
         self.source_tag_control(&command)?;
         match command {
             Command::LoadSourceTags { track_id, encoding } => {
-                self.start_source_tags(track_id, encoding, None)?;
-                return Ok(CommandExecution::DeferredSourceTags);
+                self.start_source_tags(track_id, encoding, None, reply)?;
+                return Ok(CommandExecution::Deferred);
             }
             Command::SaveSourceTags {
                 track_id,
@@ -151,8 +158,9 @@ impl Core {
                     track_id,
                     rivu_format::tags::TagEncoding::Declared,
                     Some((tags, *expected)),
+                    reply,
                 )?;
-                return Ok(CommandExecution::DeferredSourceTags);
+                return Ok(CommandExecution::Deferred);
             }
             Command::SyncTrackTags {
                 track_id,
@@ -263,8 +271,10 @@ impl Core {
             }
             Command::CancelRelocation { id } => self.cancel_relocation(id)?,
             Command::KeepTrackIndependent { track_id } => self.keep_track_independent(track_id)?,
-            Command::ProcessingBypass { bypassed } => return self.processing_bypass(bypassed),
-            Command::ToggleProcessing { target } => return self.toggle_processing(target),
+            Command::ProcessingBypass { bypassed } => {
+                return self.processing_bypass(bypassed, reply);
+            }
+            Command::ToggleProcessing { target } => return self.toggle_processing(target, reply),
             Command::EqualizerEdit {
                 expected_revision,
                 edit,
@@ -272,7 +282,8 @@ impl Core {
             Command::DenoiseEdit { patch } => self.denoise_edit(*patch)?,
             Command::NeuralEdit { patch } => self.neural_edit(*patch)?,
             Command::NeuralActivate { activation } => {
-                return Ok(CommandExecution::DeferredNeuralActivation(activation));
+                self.queue_neural_activation(*activation, reply)?;
+                return Ok(CommandExecution::Deferred);
             }
             Command::ProcessingGraphEdit {
                 expected_revision,
@@ -340,6 +351,7 @@ impl Core {
                     } else {
                         Command::Resume
                     },
+                    reply,
                 );
             }
             Command::Stop => self.stop()?,
@@ -365,9 +377,12 @@ impl Core {
             }
             Command::AdjustVolume { delta } => {
                 ensure!(delta.is_finite(), "Volume delta must be finite");
-                return self.apply_command(Command::Volume {
-                    value: (self.preferences.live().volume + delta).clamp(0.0, 1.0),
-                });
+                return self.apply_command(
+                    Command::Volume {
+                        value: (self.preferences.live().volume + delta).clamp(0.0, 1.0),
+                    },
+                    reply,
+                );
             }
             Command::Speed { value } => {
                 let speed = audio::PlaybackSpeed::new(value).with_context(|| {
@@ -384,7 +399,7 @@ impl Core {
                 ensure!(delta.is_finite(), "Speed delta must be finite");
                 let value =
                     rivu_format::playback_speed::adjust(self.preferences.live().speed, delta);
-                return self.apply_command(Command::Speed { value });
+                return self.apply_command(Command::Speed { value }, reply);
             }
             Command::Enqueue { track_ids } => self.enqueue(&track_ids)?,
             Command::EnqueueSources {
@@ -585,8 +600,8 @@ impl Core {
                     .map(|id| CommandExecution::Complete(CommandOutput::Scan(id)));
             }
             Command::ExportPlaylist { playlist_id, path } => {
-                self.export_playlist(playlist_id, &path)?;
-                return Ok(CommandExecution::DeferredExport);
+                self.export_playlist(playlist_id, path, reply)?;
+                return Ok(CommandExecution::Deferred);
             }
             Command::EditTrack {
                 track_id,
@@ -652,8 +667,8 @@ impl Core {
                 return Ok(CommandExecution::Complete(CommandOutput::None));
             }
             Command::OptimizeDatabase => {
-                self.optimize_database()?;
-                return Ok(CommandExecution::DeferredOptimization);
+                self.optimize_database(reply)?;
+                return Ok(CommandExecution::Deferred);
             }
         }
         Ok(CommandExecution::Complete(CommandOutput::None))
