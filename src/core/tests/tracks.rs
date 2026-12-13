@@ -14,14 +14,14 @@ fn mark_track_missing(core: &mut Core, id: i64) {
 
 #[test]
 fn metadata_history_refresh_uses_committed_facts_not_cached_entries_or_title_intent() {
-    let (directory, mut core) = fixture_with_database(Some(10.0));
+    let (directory, mut core) = fixture();
     core.store.mark_played(1, 123).unwrap();
     assert!(core.state.library.history.is_empty());
     core.edit_track(1, Some("Changed".into()), None, None, None, None)
         .unwrap();
     assert_eq!(core.state.library.history[0].title, "Changed");
     let history = Arc::clone(&core.state.library.history);
-    let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+    let connection = open_library(directory.path());
     connection
         .execute("UPDATE tracks SET last_played='unreadable' WHERE id=3", [])
         .unwrap();
@@ -46,10 +46,9 @@ fn metadata_history_refresh_uses_committed_facts_not_cached_entries_or_title_int
 fn never_played_deletions_do_not_dirty_history_but_preserve_pending_recovery() {
     for missing in [false, true] {
         for pending in [false, true] {
-            let (directory, mut core) = fixture_with_database(Some(10.0));
+            let (directory, mut core) = fixture();
             let history = Arc::clone(&core.state.library.history);
-            let connection =
-                rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+            let connection = open_library(directory.path());
             connection
                 .execute_batch(
                     "UPDATE tracks SET last_played='unreadable' WHERE id=3;
@@ -83,7 +82,7 @@ fn deletion_metadata_scope_overflow_keeps_every_playlist_entry_invalidation() {
     let bound = rivu_protocol::model::MAX_METADATA_SCOPES;
     for missing in [false, true] {
         for affected_count in [bound - 1, bound] {
-            let (directory, mut core) = fixture_with_database(Some(10.0));
+            let (directory, mut core) = fixture();
             core.command(Command::CreatePlaylistWithTracks {
                 name: "Unrelated".into(),
                 track_ids: vec![3],
@@ -97,8 +96,7 @@ fn deletion_metadata_scope_overflow_keeps_every_playlist_entry_invalidation() {
                 .unwrap();
             }
             if missing {
-                let connection =
-                    rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+                let connection = open_library(directory.path());
                 connection
                     .execute("UPDATE tracks SET missing=1 WHERE id=2", [])
                     .unwrap();
@@ -138,10 +136,9 @@ fn deletion_metadata_scope_overflow_keeps_every_playlist_entry_invalidation() {
 
 #[test]
 fn committed_history_removal_retains_session_suppression_when_refresh_fails() {
-    let (directory, mut core) = fixture();
-    pending(&mut core, 1);
+    let (directory, mut core) = pending_fixture(1);
     started(&mut core, Some(10.0)).unwrap();
-    let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+    let connection = open_library(directory.path());
     connection
         .execute("UPDATE tracks SET last_played='unreadable' WHERE id=4", [])
         .unwrap();
@@ -164,8 +161,8 @@ fn committed_history_removal_retains_session_suppression_when_refresh_fails() {
 
 #[test]
 fn broad_track_removal_prunes_unsaved_history() {
-    let (directory, mut core) = fixture_with_database(Some(10.0));
-    let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+    let (directory, mut core) = fixture();
+    let connection = open_library(directory.path());
     connection
         .execute_batch(
             "WITH RECURSIVE ids(id) AS (VALUES(100) UNION ALL SELECT id+1 FROM ids WHERE id<355)
@@ -276,7 +273,7 @@ fn history_removal_rolls_back_batch_and_does_not_suppress_on_failure() {
         core.store.mark_played(id, id * 10).unwrap();
     }
     pending(&mut core, 1);
-    let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+    let connection = open_library(directory.path());
     connection.execute_batch("CREATE TRIGGER reject_history_removal BEFORE UPDATE OF last_played ON tracks WHEN NEW.id=2 AND NEW.last_played IS NULL BEGIN SELECT RAISE(ABORT,'history rejected'); END;").unwrap();
     let before = core.state.query_revisions();
     assert!(
@@ -301,8 +298,7 @@ fn history_removal_rolls_back_batch_and_does_not_suppress_on_failure() {
 #[test]
 fn removed_active_history_stays_removed_through_late_start_progress_and_stop() {
     for late_start in [false, true] {
-        let (_directory, mut core) = fixture();
-        pending(&mut core, 1);
+        let (_directory, mut core) = pending_fixture(1);
         if !late_start {
             started(&mut core, Some(10.0)).unwrap();
         }
@@ -331,8 +327,7 @@ fn removed_active_history_stays_removed_through_late_start_progress_and_stop() {
 
 #[test]
 fn removed_retired_history_discards_deferred_activity_but_counts_heard_audio() {
-    let (_directory, mut core) = fixture();
-    pending(&mut core, 1);
+    let (_directory, mut core) = pending_fixture(1);
     started(&mut core, Some(10.0)).unwrap();
     let mut stats = core.transport.session.take().unwrap();
     stats.record_heard(3.0, 100);
@@ -353,12 +348,12 @@ fn removed_retired_history_discards_deferred_activity_but_counts_heard_audio() {
 
 #[test]
 fn committed_track_edit_invalidates_before_failed_refresh_and_same_edit_is_noop() {
-    let (directory, mut core) = fixture_with_database(Some(10.0));
+    let (directory, mut core) = fixture();
     core.state.queue.current_id = Some(1);
     core.state.current_track = Some(Arc::new(core.track(1).unwrap()));
     core.save_queue().unwrap();
     let current = Arc::clone(core.state.current_track.as_ref().unwrap());
-    let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+    let connection = open_library(directory.path());
     // SQLite accepts text in this INTEGER-affinity column; Track decoding does not.
     connection
         .execute_batch(
@@ -366,14 +361,7 @@ fn committed_track_edit_invalidates_before_failed_refresh_and_same_edit_is_noop(
          WHEN NEW.id=1 BEGIN UPDATE tracks SET channels='unreadable' WHERE id=NEW.id; END;",
         )
         .unwrap();
-    let edit = || Command::EditTrack {
-        track_id: 1,
-        title: Some("Committed title".into()),
-        artist: None,
-        album: None,
-        decoder_hint: None,
-        release_date: None,
-    };
+    let edit = || edit_title(1, "Committed title");
     let before = core.state.query_revisions();
     core.command(edit()).unwrap_err();
     let title: String = connection
@@ -454,11 +442,11 @@ fn committed_track_edit_invalidates_before_failed_refresh_and_same_edit_is_noop(
 #[test]
 fn committed_favorite_refresh_failure_recovers_without_replaying_toggle() {
     for toggle in [false, true] {
-        let (directory, mut core) = fixture_with_database(Some(10.0));
+        let (directory, mut core) = fixture();
         core.state.queue.current_id = Some(1);
         core.state.current_track = Some(Arc::new(core.track(1).unwrap()));
         core.save_queue().unwrap();
-        let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+        let connection = open_library(directory.path());
         connection.execute_batch("CREATE TRIGGER fail_favorite_refresh AFTER UPDATE OF favorite ON tracks WHEN NEW.id=1 BEGIN UPDATE tracks SET channels='unreadable' WHERE id=1; END;").unwrap();
         let result = if toggle {
             core.toggle_favorite(&[1, 1])
@@ -486,8 +474,8 @@ fn committed_favorite_refresh_failure_recovers_without_replaying_toggle() {
 
 #[test]
 fn failed_edits_and_empty_deletions_do_not_invalidate() {
-    let (directory, mut core) = fixture_with_database(Some(10.0));
-    let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+    let (directory, mut core) = fixture();
+    let connection = open_library(directory.path());
     connection
         .execute_batch(
             "CREATE TRIGGER reject_edit BEFORE UPDATE OF title ON tracks
@@ -495,16 +483,7 @@ fn failed_edits_and_empty_deletions_do_not_invalidate() {
         )
         .unwrap();
     let before = core.state.query_revisions();
-    let error = core
-        .command(Command::EditTrack {
-            track_id: 1,
-            title: Some("Not committed".into()),
-            artist: None,
-            album: None,
-            decoder_hint: None,
-            release_date: None,
-        })
-        .unwrap_err();
+    let error = core.command(edit_title(1, "Not committed")).unwrap_err();
     assert!(format!("{error:#}").contains("edit rejected"));
     assert_eq!(core.track(1).unwrap().title, "Track 1");
     assert_eq!(core.state.query_revisions(), before);
@@ -519,7 +498,7 @@ fn failed_edits_and_empty_deletions_do_not_invalidate() {
 #[test]
 fn committed_track_deletions_invalidate_before_failed_refresh() {
     for missing in [false, true] {
-        let (directory, mut core) = fixture_with_database(Some(10.0));
+        let (directory, mut core) = fixture();
         if missing {
             mark_track_missing(&mut core, 2);
         }
@@ -547,7 +526,7 @@ fn committed_track_deletions_invalidate_before_failed_refresh() {
         core.state.current_track = Some(Arc::new(core.track(1).unwrap()));
         core.save_queue().unwrap();
         let current = Arc::clone(core.state.current_track.as_ref().unwrap());
-        let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+        let connection = open_library(directory.path());
         connection
             .execute_batch(
                 "CREATE TRIGGER fail_delete_refresh AFTER DELETE ON tracks WHEN OLD.id=2
@@ -597,7 +576,7 @@ fn committed_track_deletions_invalidate_before_failed_refresh() {
 fn committed_deletions_isolate_history_and_queue_read_failures() {
     for missing in [false, true] {
         for fail_queue_projection in [false, true] {
-            let (directory, mut core) = fixture_with_database(Some(10.0));
+            let (directory, mut core) = fixture();
             if missing {
                 mark_track_missing(&mut core, 2);
             }
@@ -623,8 +602,7 @@ fn committed_deletions_isolate_history_and_queue_read_failures() {
             core.transport.history = vec![1, 2, 3, 4, 5];
             core.transport.history_cursor = 4;
             let before = core.state.query_revisions();
-            let connection =
-                rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+            let connection = open_library(directory.path());
             let failure = if fail_queue_projection {
                 // The scalar projection requires the singleton metadata row.
                 "DELETE FROM rivu_meta;"
@@ -725,8 +703,7 @@ fn replaygain_load_uses_database_values_and_started_file_tags_do_not_overwrite_t
 
 #[test]
 fn replaygain_audio_delivery_failure_keeps_committed_edit_for_projection_recovery() {
-    let (_directory, mut core) = fixture();
-    playing(&mut core, 1);
+    let (_directory, mut core) = playing_fixture(1);
     let (commands, audio) = async_channel::bounded(1);
     drop(audio);
     let _idle_commands = core.engine.replace_commands(commands);
@@ -744,8 +721,7 @@ fn replaygain_audio_delivery_failure_keeps_committed_edit_for_projection_recover
     );
     assert!(core.projections.current_track);
 
-    let (commands, audio) = async_channel::bounded(1);
-    let _failed_commands = core.engine.replace_commands(commands);
+    let (audio, _failed_commands) = prefilled_audio(&mut core, 1, 0);
     core.refresh_current_track().unwrap();
     assert_eq!(
         core.state.current_track().unwrap().replaygain_track_gain,
@@ -761,12 +737,10 @@ fn replaygain_audio_delivery_failure_keeps_committed_edit_for_projection_recover
 
 #[test]
 fn replaygain_edits_refresh_live_metadata_without_restarting_playback() {
-    let (_directory, mut core) = fixture();
-    playing(&mut core, 1);
+    let (_directory, mut core) = playing_fixture(1);
     let generation = core.transport.generation;
     let playback = core.state.playback.clone();
-    let (commands, audio) = async_channel::bounded(1);
-    let _idle_commands = core.engine.replace_commands(commands);
+    let (audio, _idle_commands) = prefilled_audio(&mut core, 1, 0);
     for value in [Some(-7.25), Some(6.0), Some(0.0), None] {
         core.command(Command::SetReplayGain { track_id: 1, value })
             .unwrap();
@@ -797,12 +771,10 @@ fn replaygain_edits_refresh_live_metadata_without_restarting_playback() {
 
 #[test]
 fn replaygain_edits_reject_invalid_values_before_mutating_or_sending_audio() {
-    let (_directory, mut core) = fixture();
-    playing(&mut core, 1);
+    let (_directory, mut core) = playing_fixture(1);
     let stored = core.track(1).unwrap();
     let revisions = core.state.query_revisions();
-    let (commands, audio) = async_channel::bounded(1);
-    let _idle_commands = core.engine.replace_commands(commands);
+    let (audio, _idle_commands) = prefilled_audio(&mut core, 1, 0);
     for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         assert!(
             core.command(Command::SetReplayGain {
@@ -827,8 +799,7 @@ fn replaygain_edits_reject_invalid_values_before_mutating_or_sending_audio() {
 
 #[test]
 fn replaygain_live_edit_rejects_busy_audio_before_database_commit() {
-    let (_directory, mut core) = fixture();
-    playing(&mut core, 1);
+    let (_directory, mut core) = playing_fixture(1);
     let stored = core.track(1).unwrap();
     let revisions = core.state.query_revisions();
     let (audio, _idle_commands) = prefilled_audio(&mut core, 1, 1);
@@ -890,15 +861,7 @@ fn metadata_intents_merge_and_pages_invalidate_only_for_queued_changes() {
         core.publish();
         let before = core.state.revisions;
         let queue = core.state.queue.clone();
-        core.command(Command::EditTrack {
-            track_id: 4,
-            title: Some("Unqueued".into()),
-            artist: None,
-            album: None,
-            decoder_hint: None,
-            release_date: None,
-        })
-        .unwrap();
+        core.command(edit_title(4, "Unqueued")).unwrap();
         core.publish();
         assert_eq!(core.state.queue, queue);
         assert_eq!(
@@ -929,15 +892,7 @@ fn unchanged_metadata_favorite_and_playlist_intents_preserve_revisions() {
     // Equal-value tag edits are true no-ops, including duplicate-member facts.
     let before = core.state.query_revisions();
     let before_current = Arc::clone(core.state.current_track.as_ref().unwrap());
-    core.command(Command::EditTrack {
-        track_id: 1,
-        title: Some("Track 1".into()),
-        artist: None,
-        album: None,
-        decoder_hint: None,
-        release_date: None,
-    })
-    .unwrap();
+    core.command(edit_title(1, "Track 1")).unwrap();
     let created = core.state.query_revisions();
     assert_eq!(created, before);
     assert!(Arc::ptr_eq(
@@ -1013,23 +968,14 @@ fn unchanged_metadata_favorite_and_playlist_intents_preserve_revisions() {
 
 #[test]
 fn decoder_hint_intent_refreshes_current_without_invalidating_queue_or_restarting_audio() {
-    let (_directory, mut core) = fixture();
-    playing(&mut core, 3);
+    let (_directory, mut core) = playing_fixture(3);
     core.publish();
     let revisions = core.state.query_revisions();
     let sections = core.state.revisions;
     let playback = core.state.playback.clone();
     let generation = core.transport.generation;
     for hint in [DecoderHint::Ffmpeg, DecoderHint::Native, DecoderHint::Auto] {
-        core.command(Command::EditTrack {
-            track_id: 2,
-            title: None,
-            artist: None,
-            album: None,
-            decoder_hint: Some(hint),
-            release_date: None,
-        })
-        .unwrap();
+        core.command(edit_decoder(2, hint)).unwrap();
         core.publish();
         assert_eq!(core.state.current_track().unwrap().decoder_hint, hint);
         assert_eq!(core.track(2).unwrap().decoder_hint, hint);
@@ -1046,15 +992,7 @@ fn decoder_hint_intent_refreshes_current_without_invalidating_queue_or_restartin
         };
         assert!(matches!(core.view(&query), Ok(ViewResponse::QueueBatch(_))));
         let before_repeat = core.state.revisions;
-        core.command(Command::EditTrack {
-            track_id: 2,
-            title: None,
-            artist: None,
-            album: None,
-            decoder_hint: Some(hint),
-            release_date: None,
-        })
-        .unwrap();
+        core.command(edit_decoder(2, hint)).unwrap();
         core.publish();
         assert_eq!(core.state.revisions, before_repeat);
     }
@@ -1066,8 +1004,7 @@ fn decoder_hint_intent_refreshes_current_without_invalidating_queue_or_restartin
 
 #[test]
 fn date_edit_refreshes_current_without_audio_and_preserves_no_op_snapshots() {
-    let (_directory, mut core) = fixture();
-    pending(&mut core, 1);
+    let (_directory, mut core) = pending_fixture(1);
     core.publish();
     let (receive, _idle_commands) = prefilled_audio(&mut core, 1, 1);
     let original = Arc::clone(core.state.current_track.as_ref().unwrap());
@@ -1149,14 +1086,7 @@ fn targeted_metadata_preserves_unrelated_track_and_playlist_reads() {
         expected: Some(baseline),
     };
     for command in [
-        Command::EditTrack {
-            track_id: 1,
-            title: Some("new title".into()),
-            artist: None,
-            album: None,
-            decoder_hint: None,
-            release_date: None,
-        },
+        edit_title(1, "new title"),
         Command::SetFavorite {
             track_ids: vec![1, 1],
             favorite: true,
@@ -1182,14 +1112,10 @@ fn targeted_metadata_preserves_unrelated_track_and_playlist_reads() {
     let before_decoder = core.query_response(&related).revisions;
     let edited = Query::Track { track_id: 1 };
     let edited_before = edited.stamp(core.query_response(&edited).revisions);
-    core.command(Command::EditTrack {
-        track_id: 1,
-        title: None,
-        artist: None,
-        album: None,
-        decoder_hint: Some(rivu_format::decoder_hint::DecoderHint::Native),
-        release_date: None,
-    })
+    core.command(edit_decoder(
+        1,
+        rivu_format::decoder_hint::DecoderHint::Native,
+    ))
     .unwrap();
     assert_eq!(
         related.stamp(before_decoder),
@@ -1413,8 +1339,7 @@ fn favorite_edits_reuse_unaffected_history_and_keep_published_snapshots_immutabl
 
 #[test]
 fn favorite_updates_preserve_counts_and_recent_history() {
-    let (_directory, mut core) = fixture();
-    playing(&mut core, 1);
+    let (_directory, mut core) = playing_fixture(1);
     progress(&mut core, 3.0, 3.0);
     let played_at = core.store.history(200).unwrap()[0].played_at;
     core.command(Command::SetFavorite {
@@ -1443,8 +1368,7 @@ fn favorite_updates_preserve_counts_and_recent_history() {
 
 #[test]
 fn favorite_toggle_inverts_mixed_tracks_once_and_rejects_invalid_groups() {
-    let (_directory, mut core) = fixture();
-    playing(&mut core, 1);
+    let (_directory, mut core) = playing_fixture(1);
     progress(&mut core, 3.0, 3.0);
     core.command(Command::SetFavorite {
         track_ids: vec![2],
@@ -1544,8 +1468,7 @@ fn removing_missing_tracks_reuses_queue_playlist_and_recent_cleanup_without_disk
 #[test]
 fn removing_missing_tracks_retires_session_after_failed_scan_projection() {
     for selected_track in [Some(1), Some(2), None] {
-        let (directory, mut core) = fixture();
-        playing(&mut core, 1);
+        let (directory, mut core) = playing_fixture(1);
         let generation = core.transport.generation;
         let late_started = started_event(&core, Some(10.0));
         let current = Arc::clone(core.state.current_track.as_ref().unwrap());
@@ -1556,7 +1479,7 @@ fn removing_missing_tracks_retires_session_after_failed_scan_projection() {
             })
             .unwrap();
         assert!(core.store.track(1).unwrap().unwrap().missing);
-        let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+        let connection = open_library(directory.path());
         connection
             .execute_batch(
                 "CREATE TABLE saved_queue_meta AS SELECT * FROM rivu_meta;
@@ -1597,12 +1520,8 @@ fn removing_missing_tracks_retires_session_after_failed_scan_projection() {
         assert_queue_saved(&core);
 
         core.audio_event(late_started).unwrap();
-        core.audio_event(AudioEvent::Ended {
-            generation,
-            completed_duration: None,
-            bitrate_bps: None,
-        })
-        .unwrap();
+        core.audio_event(ended_event(generation, None, None))
+            .unwrap();
         assert!(core.transport.session.is_none());
         assert_eq!(core.state.playback.status, PlaybackStatus::Stopped);
         assert_eq!(core.state.queue.current_id, None);
@@ -1611,8 +1530,7 @@ fn removing_missing_tracks_retires_session_after_failed_scan_projection() {
 
 #[test]
 fn removing_missing_tracks_preserves_session_when_only_cached_track_is_missing() {
-    let (_directory, mut core) = fixture();
-    playing(&mut core, 1);
+    let (_directory, mut core) = playing_fixture(1);
     let generation = core.transport.generation;
     let impacts = core
         .store
@@ -1639,8 +1557,7 @@ fn removing_missing_tracks_preserves_session_when_only_cached_track_is_missing()
 
 #[test]
 fn track_removal_validates_the_set_before_stopping_playback() {
-    let (_directory, mut core) = fixture();
-    playing(&mut core, 1);
+    let (_directory, mut core) = playing_fixture(1);
     let generation = core.transport.generation;
     assert!(
         core.command(Command::RemoveTracks {
@@ -1676,7 +1593,7 @@ fn failed_track_deletion_retains_persisted_current_occurrence_and_fences_audio()
             PlaybackStatus::Paused,
             PlaybackStatus::Playing,
         ] {
-            let (directory, mut core) = fixture_with_database(Some(10.0));
+            let (directory, mut core) = fixture();
             if missing {
                 mark_track_missing(&mut core, 2);
             }
@@ -1696,8 +1613,7 @@ fn failed_track_deletion_retains_persisted_current_occurrence_and_fences_audio()
                 .create_playlist_with_tracks("Keep", &[1, 2])
                 .unwrap();
             core.playlist_created(playlist, true).unwrap();
-            let connection =
-                rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+            let connection = open_library(directory.path());
             connection
                 .execute_batch(
                     "CREATE TRIGGER reject_track_delete BEFORE DELETE ON tracks
@@ -1728,12 +1644,8 @@ fn failed_track_deletion_retains_persisted_current_occurrence_and_fences_audio()
             assert_eq!(core.store.playlist_track_ids(playlist, 10).unwrap(), [1, 2]);
             assert_queue_saved(&core);
             core.audio_event(late_started).unwrap();
-            core.audio_event(AudioEvent::Ended {
-                generation,
-                completed_duration: None,
-                bitrate_bps: None,
-            })
-            .unwrap();
+            core.audio_event(ended_event(generation, None, None))
+                .unwrap();
             assert_eq!(core.state.queue.current_id, Some(3));
             assert_eq!(core.state.playback.status, PlaybackStatus::Stopped);
             core.load_initial_state().unwrap();
@@ -1805,8 +1717,7 @@ fn unrelated_track_deletion_preserves_current_occurrence_and_playback_status() {
 
 #[test]
 fn removing_tracks_prunes_history_and_previous_retains_the_remaining_gap() {
-    let (_directory, mut core) = fixture();
-    playing(&mut core, 4);
+    let (_directory, mut core) = playing_fixture(4);
     edit_preferences(&mut core, |config| config.shuffle = true);
     core.transport.history = vec![1, 2, 3, 4, 5];
     core.transport.history_cursor = 4;
@@ -1823,8 +1734,7 @@ fn removing_tracks_prunes_history_and_previous_retains_the_remaining_gap() {
 
 #[test]
 fn metadata_edit_refreshes_published_history_without_rewriting_old_snapshots() {
-    let (_directory, mut core) = fixture();
-    playing(&mut core, 1);
+    let (_directory, mut core) = playing_fixture(1);
     playing(&mut core, 2);
     core.publish();
     let before = core.shared.read().library.history.clone();
@@ -1834,15 +1744,7 @@ fn metadata_edit_refreshes_published_history_without_rewriting_old_snapshots() {
         .find(|row| row.track_id == 1)
         .unwrap()
         .played_at;
-    core.command(Command::EditTrack {
-        track_id: 1,
-        title: Some("Renamed history".to_owned()),
-        artist: None,
-        album: None,
-        decoder_hint: None,
-        release_date: None,
-    })
-    .unwrap();
+    core.command(edit_title(1, "Renamed history")).unwrap();
     core.publish();
     let published = core.shared.read().library.history.clone();
     let row = published.iter().find(|row| row.track_id == 1).unwrap();
@@ -1868,8 +1770,7 @@ fn metadata_edit_refreshes_published_history_without_rewriting_old_snapshots() {
 
 #[test]
 fn current_metadata_edit_preflights_capacity_without_blocking_unrelated_facts() {
-    let (_directory, mut core) = fixture();
-    pending(&mut core, 1);
+    let (_directory, mut core) = pending_fixture(1);
     let (receive, _idle_commands) = prefilled_audio(&mut core, 1, 1);
     let current = Arc::clone(core.state.current_track.as_ref().unwrap());
     let before = core.state.query_revisions();
@@ -1897,15 +1798,7 @@ fn current_metadata_edit_preflights_capacity_without_blocking_unrelated_facts() 
     .unwrap();
     let stats = core.store.mark_played(1, 7).unwrap().unwrap();
     core.update_track_stats(1, stats);
-    core.command(Command::EditTrack {
-        track_id: 2,
-        title: Some("Unrelated title".into()),
-        artist: None,
-        album: None,
-        decoder_hint: None,
-        release_date: None,
-    })
-    .unwrap();
+    core.command(edit_title(2, "Unrelated title")).unwrap();
     assert_eq!(core.state.current_track().unwrap().title, "Track 1");
     assert!(core.state.current_track().unwrap().favorite);
     assert_eq!(core.state.current_track().unwrap().last_played, Some(7));
@@ -1932,8 +1825,7 @@ fn current_metadata_edit_preflights_capacity_without_blocking_unrelated_facts() 
 
 #[test]
 fn committed_metadata_refresh_preserves_the_old_snapshot_until_audio_admission() {
-    let (_directory, mut core) = fixture();
-    pending(&mut core, 1);
+    let (_directory, mut core) = pending_fixture(1);
     let (receive, _idle_commands) = prefilled_audio(&mut core, 1, 1);
     let current = Arc::clone(core.state.current_track.as_ref().unwrap());
     core.store
@@ -2005,15 +1897,7 @@ fn committed_metadata_refresh_preserves_the_old_snapshot_until_audio_admission()
 #[test]
 fn album_member_queries_follow_library_content_changes() {
     let (_directory, mut core) = fixture();
-    core.command(Command::EditTrack {
-        track_id: 1,
-        title: None,
-        artist: None,
-        album: Some("Scoped album".into()),
-        decoder_hint: None,
-        release_date: None,
-    })
-    .unwrap();
+    core.command(edit_album(1, "Scoped album")).unwrap();
     let query = Query::AlbumTracks {
         key: AlbumKey {
             directory: core.track(1).unwrap().path.parent().unwrap().into(),
@@ -2024,26 +1908,10 @@ fn album_member_queries_follow_library_content_changes() {
         limit: 10,
     };
     let before = query.stamp(core.query_response(&query).revisions);
-    core.command(Command::EditTrack {
-        track_id: 2,
-        title: Some("Unrelated edit".into()),
-        artist: None,
-        album: None,
-        decoder_hint: None,
-        release_date: None,
-    })
-    .unwrap();
+    core.command(edit_title(2, "Unrelated edit")).unwrap();
     let intermediate = query.stamp(core.query_response(&query).revisions);
     assert_ne!(intermediate, before);
-    core.command(Command::EditTrack {
-        track_id: 1,
-        title: Some("Changed member".into()),
-        artist: None,
-        album: None,
-        decoder_hint: None,
-        release_date: None,
-    })
-    .unwrap();
+    core.command(edit_title(1, "Changed member")).unwrap();
     let response = core.query_response(&query);
     assert_ne!(query.stamp(response.revisions), intermediate);
     let ViewResponse::AlbumTracks(page) = response.result.unwrap() else {

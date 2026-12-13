@@ -82,7 +82,7 @@ fn incomplete_startup_domains_recover_counts_history_and_playlist_edit_tokens() 
         core.state.library.track_total = 0;
         core.state.library.playlist_total = 0;
         core.state.library.playlist_entry_revisions = Arc::default();
-        let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+        let connection = open_library(directory.path());
         let (break_read, restore_read) = match failure {
             "track_count" => (
                 "ALTER TABLE tracks RENAME TO unavailable_tracks",
@@ -172,8 +172,7 @@ fn first_playlist_queries_after_partial_startup_capture_recovered_tokens() {
                 .unwrap()
                 .rows;
             core.state.library.playlist_entry_revisions = Arc::default();
-            let connection =
-                rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+            let connection = open_library(directory.path());
             connection.execute_batch(HIDE_PLAYLISTS).unwrap();
             assert!(core.load_initial_state().is_err());
             assert!(core.projections.playlist_tokens);
@@ -260,7 +259,7 @@ fn playlist_token_recovery_failure_blocks_only_dependent_current_queries() {
             .unwrap();
         core.state.library.playlist_entry_revisions = Arc::default();
         core.projections.playlist_tokens = true;
-        let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+        let connection = open_library(directory.path());
         connection
             .execute_batch("ALTER TABLE playlists RENAME COLUMN position TO unavailable_position")
             .unwrap();
@@ -357,14 +356,7 @@ fn synchronous_projection_refreshes_do_not_admit_duplicate_background_reads() {
         attach_read_owner(&mut core, directory.path());
         let transition = core.read_queries.as_ref().unwrap().fence.transition();
         let command = match entry {
-            "edit" => Command::EditTrack {
-                track_id: 1,
-                title: Some("Updated".into()),
-                artist: None,
-                album: None,
-                decoder_hint: None,
-                release_date: None,
-            },
+            "edit" => edit_title(1, "Updated"),
             "remove" => Command::RemoveTracks { track_ids: vec![2] },
             "history" => Command::RemoveHistory { track_ids: vec![1] },
             _ => Command::CreatePlaylist { name: "New".into() },
@@ -403,7 +395,7 @@ fn remaining_dirty_domains_recover_once_and_failures_wait_for_new_demand() {
     core.projections.track_total = true;
     core.projections.playlist_total = true;
     core.transport.history_pending = true;
-    let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+    let connection = open_library(directory.path());
     connection.execute_batch(HIDE_PLAYLISTS).unwrap();
     core.publish();
     attach_read_owner(&mut core, directory.path());
@@ -510,14 +502,7 @@ fn failed_synchronous_reads_wait_for_new_demand_even_when_the_domain_was_already
             attach_read_owner(&mut core, directory.path());
             let transition = core.read_queries.as_ref().unwrap().fence.transition();
             let command = if entry == "catalog" {
-                Command::EditTrack {
-                    track_id: 1,
-                    title: Some("Committed title".into()),
-                    artist: None,
-                    album: None,
-                    decoder_hint: None,
-                    release_date: None,
-                }
+                edit_title(1, "Committed title")
             } else {
                 Command::RemoveHistory { track_ids: vec![1] }
             };
@@ -764,7 +749,7 @@ fn runtime_completion_on_panic_leaves_shutdown_unacknowledged() {
 #[test]
 fn fatal_worker_exit_is_not_an_orderly_shutdown() {
     for audio in [true, false] {
-        let (_directory, mut core) = fixture_with_database(Some(10.0));
+        let (_directory, mut core) = fixture();
         let (control, shutdown) = CoreLifecycle::new();
         let (_sender, requests) = async_channel::bounded(1);
         let expected = if audio {
@@ -810,7 +795,7 @@ fn shutdown_cancels_and_closes_an_async_scan_worker_before_retirement() {
     }
 
     for drop_owner in [false, true] {
-        let (_directory, mut core) = fixture_with_database(Some(10.0));
+        let (_directory, mut core) = fixture();
         // Keep the executor alive until Drop has joined the scan worker.
         let _tasks = core._test_tasks.take().unwrap();
         let cancellation = library::ScanCancellation::default();
@@ -900,7 +885,7 @@ fn shutdown_cancels_and_closes_an_async_scan_worker_before_retirement() {
 
 #[test]
 fn shutdown_drains_scan_saving_and_preserves_committed_facts() {
-    let (directory, mut core) = fixture_with_database(Some(10.0));
+    let (directory, mut core) = fixture();
     let source = directory.path().join("saved-on-shutdown.wav");
     write_pcm(&source);
     core.scan(vec![source.clone()], true).unwrap();
@@ -987,8 +972,7 @@ fn owner_disconnect_after_admission_reports_unknown_not_rejection() {
 #[test]
 fn query_startup_failure_retains_its_cause_after_final_persistence() {
     for invalid_config in [false, true] {
-        let (_directory, mut core) = fixture();
-        let _audio = recording_audio(&mut core);
+        let (_directory, mut core, _audio) = recording_fixture();
         core.flush_config().unwrap();
         let path = core.state.configuration.config_path.clone();
         core.command(Command::Volume { value: 0.25 }).unwrap();
@@ -1020,8 +1004,7 @@ fn query_startup_failure_retains_its_cause_after_final_persistence() {
 #[test]
 fn final_queue_failure_still_attempts_config_and_retains_all_failures() {
     for invalid_config in [false, true] {
-        let (_directory, mut core) = fixture();
-        let _audio = recording_audio(&mut core);
+        let (_directory, mut core, _audio) = recording_fixture();
         core.flush_config().unwrap();
         let path = core.state.configuration.config_path.clone();
         if invalid_config {
@@ -1049,12 +1032,11 @@ fn final_queue_failure_still_attempts_config_and_retains_all_failures() {
 #[test]
 fn failed_initial_load_preserves_saved_selection_through_recovery_and_shutdown() {
     for recover in [false, true] {
-        let (directory, mut core) = fixture();
-        let _audio = recording_audio(&mut core);
+        let (directory, mut core, _audio) = recording_fixture();
         core.store.set_queue_current(Some(3)).unwrap();
         // Recreate the unpublished startup projection, not a new selection intent.
         core.state.queue = QueueState::default();
-        let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+        let connection = open_library(directory.path());
         connection.execute_batch(HIDE_PLAYLISTS).unwrap();
         assert!(core.load_initial_state().is_err());
         connection.execute_batch(RESTORE_PLAYLISTS).unwrap();
@@ -1089,11 +1071,10 @@ fn failed_initial_load_preserves_saved_selection_through_recovery_and_shutdown()
 
 #[test]
 fn shutdown_retries_a_failed_runtime_selection_save() {
-    let (directory, mut core) = fixture();
-    let _audio = recording_audio(&mut core);
+    let (directory, mut core, _audio) = recording_fixture();
     core.store.set_queue_current(Some(1)).unwrap();
     core.refresh_queue_tracks().unwrap();
-    let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+    let connection = open_library(directory.path());
     connection
         .execute_batch(
             "CREATE TRIGGER reject_queue_selection BEFORE UPDATE OF current_queue_entry_id ON rivu_meta
@@ -1121,8 +1102,7 @@ fn shutdown_retries_a_failed_runtime_selection_save() {
 
 #[test]
 fn accepted_shutdown_reports_stop_failure_without_rejecting_the_request() {
-    let (directory, mut core) = fixture_with_database(Some(10.0));
-    let _audio = recording_audio(&mut core);
+    let (directory, mut core, _audio) = recording_fixture();
     pending(&mut core, 1);
     core.transport.session.as_mut().unwrap().paused_at = Some(16);
     started(&mut core, Some(10.0)).unwrap();
@@ -1130,7 +1110,7 @@ fn accepted_shutdown_reports_stop_failure_without_rejecting_the_request() {
     let session = core.transport.session.as_mut().unwrap();
     session.paused_at = Some(17);
     core.queue_history_time(1, 17);
-    let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+    let connection = open_library(directory.path());
     connection
         .execute_batch(
             "UPDATE tracks SET last_played=NULL WHERE id=1;
@@ -1161,7 +1141,7 @@ fn accepted_shutdown_reports_stop_failure_without_rejecting_the_request() {
 
 #[test]
 fn async_replies_and_admission_do_not_need_a_blocking_pool_slot() {
-    let (_directory, mut core) = fixture_with_database(Some(10.0));
+    let (_directory, mut core) = fixture();
     let tasks = TaskRuntime::with_blocking_limit(1).unwrap();
     let executor = Arc::clone(&tasks.handle);
     let workers = Arc::clone(&tasks.workers);
@@ -1361,13 +1341,13 @@ fn owner_failure_retires_background_work_without_blocking_executor() {
 
 #[test]
 fn unrelated_album_query_failure_preserves_command_results_and_scan_identity() {
-    let (directory, mut core) = fixture_with_database(Some(10.0));
+    let (directory, mut core) = fixture();
     let original_error = format!(
         "{:#}",
         core.command(Command::Volume { value: -1.0 }).unwrap_err()
     );
     let (handle, control, worker, _publications) = navigation_runtime(core);
-    let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+    let connection = open_library(directory.path());
     // A missing album query target is a deterministic projection fault, not an
     // online writer whose catalog mutations Core is expected to discover.
     connection.execute_batch("DROP TABLE albums").unwrap();
@@ -1408,7 +1388,7 @@ fn unrelated_album_query_failure_preserves_command_results_and_scan_identity() {
 
 #[test]
 fn speed_is_a_session_control_stepped_in_hundredths_within_range() {
-    let (_directory, mut core) = fixture_with_database(Some(10.0));
+    let (_directory, mut core) = fixture();
     core.command(Command::Speed { value: 1.5 }).unwrap();
     for _ in 0..3 {
         core.command(Command::AdjustSpeed { delta: -0.05 }).unwrap();

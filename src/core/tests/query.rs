@@ -1,3 +1,4 @@
+use super::queue_playlists::{move_entries_before, playlist_entry_id, playlist_with_tracks};
 use super::*;
 
 pub(crate) struct TestQueryPort {
@@ -386,11 +387,8 @@ fn batch_continuation_rejects_library_change_but_not_playback_change() {
 #[test]
 fn batch_errors_distinguish_revision_changes_from_invalid_requests() {
     let (_directory, mut core) = fixture();
-    core.command(Command::CreatePlaylistWithTracks {
-        name: "mix".into(),
-        track_ids: vec![1, 2],
-    })
-    .unwrap();
+    core.command(playlist_with_tracks("mix", vec![1, 2]))
+        .unwrap();
     let expected = core.state.query_revisions();
     let entry_expected = core.state.playlist_query_revisions(1);
     let queries = [
@@ -453,19 +451,13 @@ fn batch_errors_distinguish_revision_changes_from_invalid_requests() {
         Err(QueryError::Message(_))
     ));
     let entry_expected = core.state.playlist_query_revisions(1);
-    let entry_id = core
-        .store
-        .playlist_entries_page(1, None, 0, 1)
-        .unwrap()
-        .rows[0]
-        .id;
-    core.command(Command::MovePlaylistEntries {
-        playlist_id: 1,
-        entry_ids: vec![entry_id],
-        before_entry_id: None,
-        after: false,
-        expected_revision: entry_expected.playlist_entries.unwrap().revision,
-    })
+    let entry_id = playlist_entry_id(&core, 1, 0);
+    core.command(move_entries_before(
+        1,
+        vec![entry_id],
+        None,
+        entry_expected.playlist_entries.unwrap().revision,
+    ))
     .unwrap();
     // Entry content staleness also takes priority independently of metadata.
     assert_eq!(
@@ -494,15 +486,7 @@ fn queue_batch_revisions_ignore_current_only_changes_and_reject_metadata_edits()
         expected: Some(expected),
     };
     assert!(matches!(core.view(&query), Ok(ViewResponse::QueueBatch(_))));
-    core.command(Command::EditTrack {
-        track_id: 2,
-        title: Some("Changed".into()),
-        artist: None,
-        album: None,
-        decoder_hint: None,
-        release_date: None,
-    })
-    .unwrap();
+    core.command(edit_title(2, "Changed")).unwrap();
     assert!(matches!(
         core.view(&query),
         Err(QueryError::RevisionChanged)
@@ -516,15 +500,7 @@ fn queue_batch_revisions_ignore_current_only_changes_and_reject_metadata_edits()
 fn filtered_queue_continuations_bind_rank_query_and_revision_without_expected() {
     let (_directory, mut core) = fixture();
     for track_id in [1, 2, 4] {
-        core.command(Command::EditTrack {
-            track_id,
-            title: Some("needle".into()),
-            artist: None,
-            album: None,
-            decoder_hint: None,
-            release_date: None,
-        })
-        .unwrap();
+        core.command(edit_title(track_id, "needle")).unwrap();
     }
     let batch = |filter: Option<&str>, after| Query::QueueBatch {
         query: filter.map(str::to_owned),
@@ -593,15 +569,7 @@ fn filtered_queue_continuations_bind_rank_query_and_revision_without_expected() 
     let ViewResponse::QueueBatch(fresh) = core.view(&batch(Some("needle"), None)).unwrap() else {
         panic!("expected queue batch")
     };
-    core.command(Command::EditTrack {
-        track_id: 2,
-        title: Some("not matched".into()),
-        artist: None,
-        album: None,
-        decoder_hint: None,
-        release_date: None,
-    })
-    .unwrap();
+    core.command(edit_title(2, "not matched")).unwrap();
     assert_eq!(
         core.view(&batch(Some("needle"), fresh.next)).unwrap_err(),
         QueryError::RevisionChanged
@@ -617,22 +585,11 @@ fn filtered_queue_continuations_bind_rank_query_and_revision_without_expected() 
 fn filtered_playlist_continuations_reject_foreign_query_metadata_and_order() {
     let (_directory, mut core) = fixture();
     for track_id in [1, 3, 4] {
-        core.command(Command::EditTrack {
-            track_id,
-            title: Some("needle".into()),
-            artist: None,
-            album: None,
-            decoder_hint: None,
-            release_date: None,
-        })
-        .unwrap();
+        core.command(edit_title(track_id, "needle")).unwrap();
     }
     for name in ["first", "second"] {
-        core.command(Command::CreatePlaylistWithTracks {
-            name: name.into(),
-            track_ids: vec![1, 2, 3, 4],
-        })
-        .unwrap();
+        core.command(playlist_with_tracks(name, vec![1, 2, 3, 4]))
+            .unwrap();
     }
     let batch = |playlist_id, filter: Option<&str>, after| Query::PlaylistEntryBatch {
         playlist_id,
@@ -672,28 +629,21 @@ fn filtered_playlist_continuations_reject_foreign_query_metadata_and_order() {
     ] {
         assert_eq!(core.view(&query).unwrap_err(), QueryError::RevisionChanged);
     }
-    let other = core
-        .store
-        .playlist_entries_page(2, None, 0, 1)
-        .unwrap()
-        .rows[0]
-        .id;
-    core.command(Command::MovePlaylistEntries {
-        playlist_id: 2,
-        entry_ids: vec![other],
-        before_entry_id: None,
-        after: false,
-        expected_revision: core.state.library.playlist_entry_revisions[&2],
-    })
+    let other = playlist_entry_id(&core, 2, 0);
+    core.command(move_entries_before(
+        2,
+        vec![other],
+        None,
+        core.state.library.playlist_entry_revisions[&2],
+    ))
     .unwrap();
     assert!(core.view(&batch(1, Some("needle"), first)).is_ok());
-    core.command(Command::MovePlaylistEntries {
-        playlist_id: 1,
-        entry_ids: vec![rows[0].id],
-        before_entry_id: None,
-        after: false,
-        expected_revision: core.state.library.playlist_entry_revisions[&1],
-    })
+    core.command(move_entries_before(
+        1,
+        vec![rows[0].id],
+        None,
+        core.state.library.playlist_entry_revisions[&1],
+    ))
     .unwrap();
     assert_eq!(
         core.view(&batch(1, Some("needle"), first)).unwrap_err(),
@@ -712,15 +662,7 @@ fn filtered_playlist_continuations_reject_foreign_query_metadata_and_order() {
         ),
         (3, 1, 0)
     );
-    core.command(Command::EditTrack {
-        track_id: 3,
-        title: Some("not matched".into()),
-        artist: None,
-        album: None,
-        decoder_hint: None,
-        release_date: None,
-    })
-    .unwrap();
+    core.command(edit_title(3, "not matched")).unwrap();
     assert_eq!(
         core.view(&batch(1, Some("needle"), fresh.next))
             .unwrap_err(),

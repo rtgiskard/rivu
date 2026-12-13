@@ -6,6 +6,14 @@ fn wav(path: &Path) {
     rivu_audio::test_support::write_i16_wav(path, 1, 8_000, [123]).unwrap();
 }
 
+fn save_tags(track_id: i64, tags: TagValues, expected: TagValues) -> Command {
+    Command::SaveSourceTags {
+        track_id,
+        tags,
+        expected: Box::new(expected),
+    }
+}
+
 fn finish(core: &mut Core, response: oneshot::Receiver<CoreResponse>) -> CommandReceipt {
     core.shutdown_source_tags();
     match futures::executor::block_on(response).unwrap() {
@@ -95,8 +103,7 @@ fn bulk_sync_rejects_nonfinite_replaygain_without_changing_any_field() {
 
 #[test]
 fn bulk_sync_preflights_live_replaygain_before_committing() {
-    let (_directory, mut core) = fixture();
-    playing(&mut core, 1);
+    let (_directory, mut core) = playing_fixture(1);
     let before = core.track(1).unwrap();
     let expected = before.tag_view().into_owned();
     let revisions = core.state.query_revisions();
@@ -172,11 +179,7 @@ fn file_save_commits_verified_dates_and_numbers_without_backups() {
     };
     let response = dispatch_command(
         &mut core,
-        Command::SaveSourceTags {
-            track_id: 1,
-            tags: requested.clone(),
-            expected: Box::new(before.tag_view().into_owned()),
-        },
+        save_tags(1, requested.clone(), before.tag_view().into_owned()),
     );
     let ack = finish(&mut core, response);
     assert!(ack.is_success(), "{:?}", ack.error());
@@ -192,7 +195,7 @@ fn file_save_commits_verified_dates_and_numbers_without_backups() {
         Some(&requested)
     );
     assert_eq!(core.track(1).unwrap().tag_view(), requested.as_view());
-    let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+    let connection = open_library(directory.path());
     let (hash, size, modified): (Vec<u8>, i64, i64) = connection
         .query_row(
             "SELECT fingerprint,file_size,modified_ns FROM tracks WHERE id=1",
@@ -228,7 +231,7 @@ fn file_save_commits_verified_dates_and_numbers_without_backups() {
 #[test]
 fn file_save_updates_shared_cue_source_but_not_equal_content_at_another_path() {
     let (directory, mut core) = fixture();
-    let db = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+    let db = open_library(directory.path());
     db.execute_batch(
         "UPDATE tracks SET fingerprint=zeroblob(32);
          UPDATE tracks SET path=(SELECT path FROM tracks WHERE id=1),cue_sheet='a.cue',
@@ -248,14 +251,7 @@ fn file_save_updates_shared_cue_source_but_not_equal_content_at_another_path() {
     let expected = before.tag_view().into_owned();
     let mut tags = expected.clone();
     tags.title = "New source title".into();
-    let response = dispatch_command(
-        &mut core,
-        Command::SaveSourceTags {
-            track_id: 1,
-            tags,
-            expected: Box::new(expected),
-        },
-    );
+    let response = dispatch_command(&mut core, save_tags(1, tags, expected));
     let ack = finish(&mut core, response);
     assert!(ack.is_success(), "{:?}", ack.error());
     let updated = core.track(2).unwrap();
@@ -288,14 +284,7 @@ fn saving_unchanged_database_tags_refreshes_stopped_source_identity() {
     core.state.current_track = Some(Arc::new(before.clone()));
     let tags = before.tag_view().into_owned();
     let revision = core.state.library.revision;
-    let response = dispatch_command(
-        &mut core,
-        Command::SaveSourceTags {
-            track_id: 1,
-            tags: tags.clone(),
-            expected: Box::new(tags.clone()),
-        },
-    );
+    let response = dispatch_command(&mut core, save_tags(1, tags.clone(), tags.clone()));
     let ack = finish(&mut core, response);
     assert!(ack.is_success(), "{:?}", ack.error());
     let stored = core.track(1).unwrap();
@@ -318,11 +307,7 @@ fn failed_file_write_does_not_commit_displayed_values_to_database() {
     requested.title = "Not saved".into();
     let response = dispatch_command(
         &mut core,
-        Command::SaveSourceTags {
-            track_id: 1,
-            tags: requested,
-            expected: Box::new(before.tag_view().into_owned()),
-        },
+        save_tags(1, requested, before.tag_view().into_owned()),
     );
     let ack = finish(&mut core, response);
     assert!(!ack.is_success());
@@ -343,7 +328,7 @@ fn either_database_write_can_fail_and_only_the_verified_save_can_recover() {
         let before = core.track(1).unwrap();
         let other = core.track(2).unwrap();
         wav(&before.path);
-        let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+        let connection = open_library(directory.path());
         connection
             .execute_batch(&format!(
                 "CREATE TRIGGER reject_sync BEFORE UPDATE OF {column} ON tracks
@@ -357,14 +342,7 @@ fn either_database_write_can_fail_and_only_the_verified_save_can_recover() {
             track_number: Some(7),
             ..expected.clone()
         };
-        let response = dispatch_command(
-            &mut core,
-            Command::SaveSourceTags {
-                track_id: 1,
-                tags: tags.clone(),
-                expected: Box::new(expected.clone()),
-            },
-        );
+        let response = dispatch_command(&mut core, save_tags(1, tags.clone(), expected.clone()));
         assert!(core.ensure_source_tag_scan_allowed().is_err());
         let ack = finish(&mut core, response);
         assert!(core.ensure_source_tag_scan_allowed().is_err());
@@ -437,11 +415,7 @@ fn either_database_write_can_fail_and_only_the_verified_save_can_recover() {
             .execute_batch("DROP TRIGGER reject_sync;")
             .unwrap();
         for command in [
-            Command::SaveSourceTags {
-                track_id: 1,
-                tags: expected.clone(),
-                expected: Box::new(expected.clone()),
-            },
+            save_tags(1, expected.clone(), expected.clone()),
             Command::SyncTrackTags {
                 track_id: 1,
                 tags: expected.clone(),
@@ -508,7 +482,7 @@ fn postcommit_refresh_failure_is_not_a_retryable_database_failure() {
         let (directory, mut core) = fixture();
         let before = core.track(1).unwrap();
         wav(&before.path);
-        let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+        let connection = open_library(directory.path());
         if recover_first {
             connection
                 .execute_batch(
@@ -523,14 +497,7 @@ fn postcommit_refresh_failure_is_not_a_retryable_database_failure() {
         let expected = before.tag_view().into_owned();
         let mut tags = expected.clone();
         tags.title = "Committed before refresh".into();
-        let response = dispatch_command(
-            &mut core,
-            Command::SaveSourceTags {
-                track_id: 1,
-                tags: tags.clone(),
-                expected: Box::new(expected),
-            },
-        );
+        let response = dispatch_command(&mut core, save_tags(1, tags.clone(), expected));
         let mut ack = finish(&mut core, response);
         if recover_first {
             assert!(!ack.is_success());

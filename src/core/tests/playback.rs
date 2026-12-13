@@ -48,8 +48,7 @@ fn output_diagnostics(generation: u64) -> rivu_protocol::model::AudioOutputState
 
 #[test]
 fn output_diagnostics_reject_old_sources_segments_and_reactivation() {
-    let (_directory, mut core) = fixture();
-    playing(&mut core, 1);
+    let (_directory, mut core) = playing_fixture(1);
     let mut state = output_diagnostics(core.transport.generation);
     core.transport.output_prior_underruns = 3;
     core.transport.output_prior_missing_seconds = 0.02;
@@ -146,8 +145,7 @@ fn playback_snapshots_include_current_diagnostics_even_on_progress_updates() {
 
 #[test]
 fn published_source_generation_tracks_audio_owner_not_pause_state() {
-    let (_directory, mut core) = fixture();
-    playing(&mut core, 1);
+    let (_directory, mut core) = playing_fixture(1);
     core.publish();
     let generation = core.shared.read().source_generation;
     assert_eq!(generation, core.transport.generation);
@@ -165,15 +163,9 @@ fn published_source_generation_tracks_audio_owner_not_pause_state() {
 
 #[test]
 fn accepted_seek_keeps_position_when_older_progress_arrives_and_counts_heard_time() {
-    let (_directory, mut core) = fixture();
-    let commands = recording_audio(&mut core);
+    let (_directory, mut core, commands) = recording_fixture();
     playing(&mut core, 1);
-    let old_progress = AudioEvent::Progress {
-        generation: core.transport.generation,
-        seek_revision: 0,
-        position_seconds: 1.0,
-        listened_seconds: 3.0,
-    };
+    let old_progress = progress_event(core.transport.generation, 0, 1.0, 3.0);
     core.command(Command::Seek { seconds: 8.0 }).unwrap();
     assert!(matches!(
         commands.recv_timeout(Duration::from_secs(2)).unwrap(),
@@ -192,12 +184,12 @@ fn accepted_seek_keeps_position_when_older_progress_arrives_and_counts_heard_tim
         commands.recv_timeout(Duration::from_secs(2)).unwrap(),
         AudioCommand::Seek { seconds: 2.0, revision } if revision == backward_revision
     ));
-    core.audio_event(AudioEvent::Progress {
-        generation: core.transport.generation,
-        seek_revision: forward_revision,
-        position_seconds: 8.25,
-        listened_seconds: 3.25,
-    })
+    core.audio_event(progress_event(
+        core.transport.generation,
+        forward_revision,
+        8.25,
+        3.25,
+    ))
     .unwrap();
     assert_eq!(core.state.playback.position, 2.0);
     assert_eq!(core.transport.session.as_ref().unwrap().heard, 3.25);
@@ -209,8 +201,7 @@ fn accepted_seek_keeps_position_when_older_progress_arrives_and_counts_heard_tim
 
 #[test]
 fn new_source_resets_progress_seek_identity_and_fences_old_source_accounting() {
-    let (_directory, mut core) = fixture();
-    let _commands = recording_audio(&mut core);
+    let (_directory, mut core, _commands) = recording_fixture();
     playing(&mut core, 1);
     core.command(Command::Seek { seconds: 8.0 }).unwrap();
     let old_generation = core.transport.generation;
@@ -218,13 +209,8 @@ fn new_source_resets_progress_seek_identity_and_fences_old_source_accounting() {
     playing(&mut core, 2);
     assert_ne!(core.transport.generation, old_generation);
     assert_ne!(core.state.playback.seek_revision, 0);
-    core.audio_event(AudioEvent::Progress {
-        generation: old_generation,
-        seek_revision: 0,
-        position_seconds: 9.0,
-        listened_seconds: 9.0,
-    })
-    .unwrap();
+    core.audio_event(progress_event(old_generation, 0, 9.0, 9.0))
+        .unwrap();
     assert_eq!(core.state.playback.position, 0.0);
     assert_eq!(core.transport.session.as_ref().unwrap().heard, 0.0);
     assert_eq!(play_count(&core, 2), 0);
@@ -234,22 +220,14 @@ fn new_source_resets_progress_seek_identity_and_fences_old_source_accounting() {
 }
 
 fn add_test_album(core: &mut Core) {
-    core.command(Command::EditTrack {
-        track_id: 1,
-        title: None,
-        artist: None,
-        album: Some("Playback album".into()),
-        decoder_hint: None,
-        release_date: None,
-    })
-    .unwrap();
+    core.command(edit_album(1, "Playback album")).unwrap();
 }
 
 #[test]
 fn playback_statistics_keep_album_cards_stable_and_member_rows_fresh() {
     use rivu_protocol::model::{AlbumKey, AlbumSort, CollectionDestination, CollectionSource};
 
-    let (_directory, mut core) = fixture_with_database(Some(10.0));
+    let (_directory, mut core) = fixture();
     add_test_album(&mut core);
     let albums = Query::Albums {
         query: None,
@@ -338,14 +316,9 @@ fn audio_progress_preserves_album_token_when_statistics_change() {
     let generation = core.transport.generation;
     for (heard, count) in [(2.0, 0), (3.0, 1), (4.0, 1)] {
         let previous = core.shared.read().clone();
-        assert!(
-            core.business_event(BusinessEvent::Audio(AudioEvent::Progress {
-                generation,
-                seek_revision: 0,
-                position_seconds: heard,
-                listened_seconds: heard,
-            }))
-        );
+        assert!(core.business_event(BusinessEvent::Audio(progress_event(
+            generation, 0, heard, heard
+        ))));
         let state = core.shared.read();
         assert_eq!(state.playback.status, PlaybackStatus::Playing);
         assert_eq!(state.playback.position, heard);
@@ -363,37 +336,30 @@ fn audio_progress_preserves_album_token_when_statistics_change() {
         assert_eq!(state.library.album_revision, before.library.album_revision);
     }
     assert_eq!(before.library.history[0].play_count, 0);
-    assert!(
-        core.business_event(BusinessEvent::Audio(AudioEvent::Progress {
-            generation: generation.wrapping_sub(1),
-            seek_revision: 0,
-            position_seconds: 9.0,
-            listened_seconds: 9.0,
-        }))
-    );
+    assert!(core.business_event(BusinessEvent::Audio(progress_event(
+        generation.wrapping_sub(1),
+        0,
+        9.0,
+        9.0
+    ))));
     assert_eq!(core.shared.read().playback.position, 4.0);
     assert_eq!(play_count(&core, 1), 1);
 }
 
 #[test]
 fn audio_progress_publishes_committed_statistics_without_rereading_queue_projection() {
-    let (directory, mut core) = fixture_with_database(Some(10.0));
+    let (directory, mut core) = fixture();
     add_test_album(&mut core);
     playing(&mut core, 1);
     core.publish();
     let before = core.shared.read().clone();
-    let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+    let connection = open_library(directory.path());
     connection.execute_batch("DELETE FROM rivu_meta").unwrap();
     let generation = core.transport.generation;
     for heard in [3.0, 4.0] {
-        assert!(
-            core.business_event(BusinessEvent::Audio(AudioEvent::Progress {
-                generation,
-                seek_revision: 0,
-                position_seconds: heard,
-                listened_seconds: heard,
-            }))
-        );
+        assert!(core.business_event(BusinessEvent::Audio(progress_event(
+            generation, 0, heard, heard
+        ))));
         let state = core.shared.read();
         assert_eq!(state.playback.status, PlaybackStatus::Playing);
         assert_eq!(state.current_track().unwrap().play_count, 1);
@@ -411,20 +377,16 @@ fn audio_progress_publishes_committed_statistics_without_rereading_queue_project
 
 #[test]
 fn audio_start_publishes_bitrate_revision_without_extra_shape_invalidation() {
-    let (directory, mut core) = fixture_with_database(Some(10.0));
+    let (directory, mut core) = fixture();
     add_test_album(&mut core);
     precision_pending(&mut core);
     core.publish();
     let before = core.shared.read().clone();
-    let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+    let connection = open_library(directory.path());
     // Removing an unrelated query target proves that publishing known metadata
     // facts needs no structural queue read.
     connection.execute_batch("DELETE FROM rivu_meta").unwrap();
-    let mut event = started_event(&core, Some(10.0));
-    if let AudioEvent::Started { info, .. } = &mut event {
-        info.bitrate_bps = Some(192_000);
-        info.bitrate_exact = true;
-    }
+    let event = exact_bitrate_start(&core, 192_000);
     assert!(core.business_event(BusinessEvent::Audio(event)));
     let stored = core.store.track(1).unwrap().unwrap();
     let state = core.shared.read();
@@ -459,11 +421,7 @@ fn terminal_audio_events_publish_metadata_committed_by_retiring_started() {
         core.publish();
         let before = core.shared.read().library.album_revision;
         let generation = core.transport.generation;
-        let mut event = started_event(&core, Some(10.0));
-        if let AudioEvent::Started { info, .. } = &mut event {
-            info.bitrate_bps = Some(192_000);
-            info.bitrate_exact = true;
-        }
+        let event = exact_bitrate_start(&core, 192_000);
         let (sender, events) = async_channel::bounded(1);
         core.engine.events = Some(events);
         sender.try_send(event).unwrap();
@@ -653,11 +611,7 @@ fn audio_eof_resolved_duration_publishes_final_count_without_album_invalidation(
     core.publish();
     let before = core.shared.read().library.album_revision;
     assert_eq!(play_count(&core, 1), 0);
-    let event = AudioEvent::Ended {
-        generation: core.transport.generation,
-        completed_duration: Some(3.0),
-        bitrate_bps: None,
-    };
+    let event = ended_event(core.transport.generation, Some(3.0), None);
     assert!(core.business_event(BusinessEvent::Audio(event)));
     let state = core.shared.read();
     assert_eq!(state.playback.duration, None);
@@ -670,8 +624,7 @@ fn audio_eof_resolved_duration_publishes_final_count_without_album_invalidation(
 
 #[test]
 fn rejected_audio_progress_count_preserves_statistics_and_album_token() {
-    let (directory, mut core) = fixture_with_database(Some(10.0));
-    playing(&mut core, 1);
+    let (directory, mut core) = playing_fixture(1);
     core.publish();
     let before = core.shared.read().clone();
     let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
@@ -681,12 +634,7 @@ fn rejected_audio_progress_count_preserves_statistics_and_album_token() {
              BEGIN SELECT RAISE(ABORT,'count rejected'); END;",
         )
         .unwrap();
-    let event = AudioEvent::Progress {
-        generation: core.transport.generation,
-        seek_revision: 0,
-        position_seconds: 3.0,
-        listened_seconds: 3.0,
-    };
+    let event = progress_event(core.transport.generation, 0, 3.0, 3.0);
     assert!(core.business_event(BusinessEvent::Audio(event)));
     let state = core.shared.read();
     assert_eq!(state.playback.position, 3.0);
@@ -708,8 +656,7 @@ fn rejected_audio_progress_count_preserves_statistics_and_album_token() {
 
 #[test]
 fn manual_play_count_updates_projections_without_consuming_playback_count() {
-    let (_directory, mut core) = fixture_with_database(Some(10.0));
-    playing(&mut core, 1);
+    let (_directory, mut core) = playing_fixture(1);
     let last_played = core.track(1).unwrap().last_played;
     let before = core.state.query_revisions();
     core.command(Command::SetPlayCount {
@@ -776,8 +723,7 @@ fn manual_play_count_updates_projections_without_consuming_playback_count() {
 
 #[test]
 fn manual_play_count_recovers_deferred_count_before_overwriting() {
-    let (_directory, mut core) = fixture_with_database(Some(10.0));
-    playing(&mut core, 1);
+    let (_directory, mut core) = playing_fixture(1);
     core.transport.session.as_mut().unwrap().heard = 8.0;
     core.transport.write_deferred = true;
     core.command(Command::SetPlayCount {
@@ -794,11 +740,10 @@ fn manual_play_count_recovers_deferred_count_before_overwriting() {
 
 #[test]
 fn manual_play_count_does_not_overwrite_failed_deferred_statistics() {
-    let (directory, mut core) = fixture_with_database(Some(10.0));
-    playing(&mut core, 1);
+    let (directory, mut core) = playing_fixture(1);
     core.transport.session.as_mut().unwrap().heard = 8.0;
     core.transport.write_deferred = true;
-    let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+    let connection = open_library(directory.path());
     connection.execute_batch("CREATE TRIGGER reject_count BEFORE UPDATE OF play_count ON tracks BEGIN SELECT RAISE(ABORT,'count rejected'); END").unwrap();
     assert!(
         core.command(Command::SetPlayCount {
@@ -931,8 +876,7 @@ fn saturated_audio_admission_preserves_state_requests_events_and_command_order()
 
 #[test]
 fn activity_updates_playback_but_only_display_statistics_invalidate_queue_pages() {
-    let (_directory, mut core) = fixture();
-    pending(&mut core, 1);
+    let (_directory, mut core) = pending_fixture(1);
     let revision = core.state.queue.revision;
     started(&mut core, Some(10.0)).unwrap();
     assert!(core.state.current_track().unwrap().last_played.is_some());
@@ -1015,6 +959,16 @@ pub(super) fn scan_written_source(
     core.apply_catalog_changes(impacts).unwrap();
 }
 
+fn exact_bitrate_start(core: &Core, bitrate: u64) -> AudioEvent {
+    let mut event = started_event(core, Some(10.0));
+    let AudioEvent::Started { info, .. } = &mut event else {
+        unreachable!()
+    };
+    info.bitrate_bps = Some(bitrate);
+    info.bitrate_exact = true;
+    event
+}
+
 fn precision_pending(core: &mut Core) {
     let path = core.store.track(1).unwrap().unwrap().path;
     std::fs::write(&path, b"encoded source").unwrap();
@@ -1047,11 +1001,7 @@ fn playback_started_upgrades_estimate_and_duplicate_cannot_downgrade() {
         limit: 2,
     };
     let playlist_stamp = query.stamp(core.query_response(&query).revisions);
-    let mut event = started_event(&core, Some(10.0));
-    if let AudioEvent::Started { info, .. } = &mut event {
-        info.bitrate_bps = Some(128_000);
-        info.bitrate_exact = true;
-    }
+    let event = exact_bitrate_start(&core, 128_000);
     core.audio_event(event).unwrap();
     assert!(core.store.track(1).unwrap().unwrap().bitrate_exact);
     assert!(core.state.current_track().unwrap().bitrate_exact);
@@ -1109,41 +1059,25 @@ fn full_eof_upgrades_estimate_but_stale_and_stopped_events_do_not() {
         precision_pending(&mut core);
         started(&mut core, Some(10.0)).unwrap();
         let generation = core.transport.generation;
-        core.audio_event(AudioEvent::Ended {
-            generation: generation.wrapping_sub(1),
-            completed_duration: None,
-            bitrate_bps: Some(192_000),
-        })
-        .unwrap();
+        core.audio_event(ended_event(generation.wrapping_sub(1), None, Some(192_000)))
+            .unwrap();
         assert!(!core.store.track(1).unwrap().unwrap().bitrate_exact);
         if drain {
             let (send, receive) = async_channel::bounded(1);
             core.engine.events = Some(receive);
-            send.try_send(AudioEvent::Ended {
-                generation,
-                completed_duration: None,
-                bitrate_bps: Some(192_000),
-            })
-            .unwrap();
+            send.try_send(ended_event(generation, None, Some(192_000)))
+                .unwrap();
             core.finish_playback(Ok(None), Ok(())).unwrap();
         } else {
-            core.audio_event(AudioEvent::Ended {
-                generation,
-                completed_duration: None,
-                bitrate_bps: Some(192_000),
-            })
-            .unwrap();
+            core.audio_event(ended_event(generation, None, Some(192_000)))
+                .unwrap();
         }
         let exact = core.store.track(1).unwrap().unwrap();
         assert_eq!(exact.bitrate_bps, Some(192_000));
         assert!(exact.bitrate_exact);
         let revision = core.state.library.revision;
-        core.audio_event(AudioEvent::Ended {
-            generation,
-            completed_duration: None,
-            bitrate_bps: Some(256_000),
-        })
-        .unwrap();
+        core.audio_event(ended_event(generation, None, Some(256_000)))
+            .unwrap();
         assert_eq!(core.state.library.revision, revision);
         assert_eq!(core.store.track(1).unwrap().unwrap(), exact);
     }
@@ -1152,12 +1086,8 @@ fn full_eof_upgrades_estimate_but_stale_and_stopped_events_do_not() {
     started(&mut core, Some(10.0)).unwrap();
     let generation = core.transport.generation;
     core.finish_playback(Ok(None), Ok(())).unwrap();
-    core.audio_event(AudioEvent::Ended {
-        generation,
-        completed_duration: None,
-        bitrate_bps: Some(192_000),
-    })
-    .unwrap();
+    core.audio_event(ended_event(generation, None, Some(192_000)))
+        .unwrap();
     assert!(!core.store.track(1).unwrap().unwrap().bitrate_exact);
 }
 
@@ -1170,12 +1100,8 @@ fn retiring_eof_bitrate_remains_fresh_after_final_statistics() {
     let baseline = core.state.library.bitrate_revision;
     let (send, receive) = async_channel::bounded(1);
     core.engine.events = Some(receive);
-    send.try_send(AudioEvent::Ended {
-        generation,
-        completed_duration: None,
-        bitrate_bps: Some(192_000),
-    })
-    .unwrap();
+    send.try_send(ended_event(generation, None, Some(192_000)))
+        .unwrap();
     core.finish_playback(
         Ok(Some(audio::AudioSnapshot {
             generation,
@@ -1204,18 +1130,9 @@ fn same_track_restart_retains_queued_started_and_eof_bitrate_upgrades() {
         let generation = core.transport.generation;
         let event = if eof {
             started(&mut core, Some(10.0)).unwrap();
-            AudioEvent::Ended {
-                generation,
-                completed_duration: None,
-                bitrate_bps: Some(192_000),
-            }
+            ended_event(generation, None, Some(192_000))
         } else {
-            let mut event = started_event(&core, Some(10.0));
-            if let AudioEvent::Started { info, .. } = &mut event {
-                info.bitrate_bps = Some(192_000);
-                info.bitrate_exact = true;
-            }
-            event
+            exact_bitrate_start(&core, 192_000)
         };
         let _commands = recording_audio(&mut core);
         let (sender, events) = async_channel::bounded(1);
@@ -1281,18 +1198,14 @@ fn failed_bitrate_transaction_does_not_publish_an_update() {
     let (directory, mut core) = fixture();
     precision_pending(&mut core);
     let before = core.state.library.bitrate_revision;
-    let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+    let connection = open_library(directory.path());
     connection
         .execute_batch(
             "CREATE TRIGGER reject_bitrate BEFORE UPDATE OF bitrate_bps,bitrate_exact ON tracks
          BEGIN SELECT RAISE(ABORT,'reject bitrate enrichment'); END;",
         )
         .unwrap();
-    let mut event = started_event(&core, Some(10.0));
-    if let AudioEvent::Started { info, .. } = &mut event {
-        info.bitrate_bps = Some(192_000);
-        info.bitrate_exact = true;
-    }
+    let event = exact_bitrate_start(&core, 192_000);
     core.audio_event(event).unwrap();
     assert_eq!(core.state.library.bitrate_revision, before);
     assert!(core.transport.session.as_ref().unwrap().started);
@@ -1384,8 +1297,7 @@ fn configured_threshold_controls_counting_including_zero_percent() {
 
 #[test]
 fn repeated_progress_pause_seek_and_resume_count_only_once() {
-    let (_directory, mut core) = fixture();
-    playing(&mut core, 1);
+    let (_directory, mut core) = playing_fixture(1);
     progress(&mut core, 1.0, 1.0);
     core.command(Command::Pause).unwrap();
     progress(&mut core, 1.0, 1.0);
@@ -1415,8 +1327,7 @@ fn repeated_progress_pause_seek_and_resume_count_only_once() {
 
 #[test]
 fn paused_confirmations_do_not_advance_activity_at_stop() {
-    let (_directory, mut core) = fixture();
-    pending(&mut core, 1);
+    let (_directory, mut core) = pending_fixture(1);
     core.transport.session.as_mut().unwrap().paused_at = Some(16);
     started(&mut core, Some(10.0)).unwrap();
     core.transport.session.as_mut().unwrap().paused_at = None;
@@ -1444,8 +1355,7 @@ fn paused_confirmations_do_not_advance_activity_at_stop() {
 
 #[test]
 fn failed_load_and_stale_events_neither_count_nor_record_recent() {
-    let (_directory, mut core) = fixture();
-    pending(&mut core, 1);
+    let (_directory, mut core) = pending_fixture(1);
     let generation = core.transport.generation;
     let mut stale = started_event(&core, Some(10.0));
     if let AudioEvent::Started { generation, .. } = &mut stale {
@@ -1465,13 +1375,8 @@ fn failed_load_and_stale_events_neither_count_nor_record_recent() {
         Some("Decoder failed")
     );
     assert_ne!(core.transport.generation, generation);
-    core.audio_event(AudioEvent::Progress {
-        generation,
-        seek_revision: 0,
-        position_seconds: 10.0,
-        listened_seconds: 10.0,
-    })
-    .unwrap();
+    core.audio_event(progress_event(generation, 0, 10.0, 10.0))
+        .unwrap();
     assert_eq!(core.state.playback.position, 0.0);
     assert_eq!(play_count(&core, 1), 0);
     assert!(core.store.history(200).unwrap().is_empty());
@@ -1480,8 +1385,7 @@ fn failed_load_and_stale_events_neither_count_nor_record_recent() {
 #[test]
 fn final_stop_snapshot_counts_only_matching_generation_above_boundary() {
     for (heard, stale, expected) in [(2.0, false, 0), (2.01, false, 1), (10.0, true, 0)] {
-        let (_directory, mut core) = fixture();
-        playing(&mut core, 1);
+        let (_directory, mut core) = playing_fixture(1);
         progress(&mut core, 2.0, 2.0);
         let generation = core.transport.generation;
         let snapshot_generation = if stale { generation - 1 } else { generation };
@@ -1502,25 +1406,18 @@ fn final_stop_snapshot_counts_only_matching_generation_above_boundary() {
             core.state.playback.stopped_source_generation,
             (!stale).then_some(generation)
         );
-        core.audio_event(AudioEvent::Progress {
-            generation,
-            seek_revision: 0,
-            position_seconds: 10.0,
-            listened_seconds: 10.0,
-        })
-        .unwrap();
+        core.audio_event(progress_event(generation, 0, 10.0, 10.0))
+            .unwrap();
         assert_eq!(play_count(&core, 1), expected);
     }
 }
 
 #[test]
 fn switching_selection_counts_final_snapshot_without_invalidating_its_position() {
-    let (_directory, mut core) = fixture();
-    playing(&mut core, 1);
+    let (_directory, mut core) = playing_fixture(1);
     progress(&mut core, 2.0, 2.0);
     let generation = core.transport.generation;
-    let (commands, receive) = async_channel::bounded(4);
-    let idle_commands = core.engine.replace_commands(commands);
+    let (receive, idle_commands) = prefilled_audio(&mut core, 4, 0);
     let responder = thread::spawn(move || {
         let AudioCommand::StopAndSnapshot(reply) = receive.recv_blocking().unwrap().command else {
             panic!("selection must retire the previous playback");
@@ -1543,13 +1440,8 @@ fn switching_selection_counts_final_snapshot_without_invalidating_its_position()
     assert_eq!(core.state.queue.current_position, Some(1));
     assert_eq!(core.state.playback.status, PlaybackStatus::Stopped);
     assert_queue_saved(&core);
-    core.audio_event(AudioEvent::Progress {
-        generation,
-        seek_revision: 0,
-        position_seconds: 10.0,
-        listened_seconds: 10.0,
-    })
-    .unwrap();
+    core.audio_event(progress_event(generation, 0, 10.0, 10.0))
+        .unwrap();
     assert_eq!(play_count(&core, 1), 1);
 }
 
@@ -1565,8 +1457,7 @@ fn retiring_settings_failures_publish_only_current_targets_across_stop_and_repla
         ("stop-wait", "old-generation"),
         ("replacement", "old-config"),
     ] {
-        let (_directory, mut core) = fixture();
-        playing(&mut core, 1);
+        let (_directory, mut core) = playing_fixture(1);
         edit_preferences(&mut core, |config| {
             config.output_device = Some("desired-output".into());
         });
@@ -1619,11 +1510,7 @@ fn retiring_settings_failures_publish_only_current_targets_across_stop_and_repla
         // Retirement must never give these terminal events ordinary dispatch:
         // that would recursively stop or navigate to the next queue entry.
         sender
-            .try_send(AudioEvent::Ended {
-                generation,
-                completed_duration: None,
-                bitrate_bps: None,
-            })
+            .try_send(ended_event(generation, None, None))
             .unwrap();
         sender
             .try_send(AudioEvent::Failed {
@@ -1642,8 +1529,7 @@ fn retiring_settings_failures_publish_only_current_targets_across_stop_and_repla
             // to finish_playback's post-reply drain, before generation fencing.
             core.finish_playback(Ok(Some(snapshot)), Ok(())).unwrap();
         } else {
-            let (commands, receive) = async_channel::bounded(1);
-            let idle_commands = core.engine.replace_commands(commands);
+            let (receive, idle_commands) = prefilled_audio(&mut core, 1, 0);
             let worker = thread::spawn(move || {
                 let command = receive.recv_blocking().unwrap().command;
                 match command {
@@ -1696,35 +1582,20 @@ fn retiring_settings_failures_publish_only_current_targets_across_stop_and_repla
 #[test]
 fn stop_ack_records_queued_start_and_snapshot_without_terminal_navigation() {
     for (heard, expected) in [(2.0, 0), (2.01, 1)] {
-        let (_directory, mut core) = fixture();
-        pending(&mut core, 1);
+        let (_directory, mut core) = pending_fixture(1);
         let generation = core.transport.generation;
         let (sender, events) = async_channel::bounded(8);
         core.engine.events = Some(events);
         sender.try_send(started_event(&core, Some(10.0))).unwrap();
         sender.try_send(started_event(&core, Some(10.0))).unwrap();
         sender
-            .try_send(AudioEvent::Progress {
-                generation,
-                seek_revision: 0,
-                position_seconds: 9.0,
-                listened_seconds: 2.0,
-            })
+            .try_send(progress_event(generation, 0, 9.0, 2.0))
             .unwrap();
         sender
-            .try_send(AudioEvent::Progress {
-                generation: generation - 1,
-                seek_revision: 0,
-                position_seconds: 10.0,
-                listened_seconds: 10.0,
-            })
+            .try_send(progress_event(generation - 1, 0, 10.0, 10.0))
             .unwrap();
         sender
-            .try_send(AudioEvent::Ended {
-                generation,
-                completed_duration: None,
-                bitrate_bps: None,
-            })
+            .try_send(ended_event(generation, None, None))
             .unwrap();
         sender
             .try_send(AudioEvent::Failed {
@@ -1764,28 +1635,18 @@ fn stop_ack_records_queued_start_and_snapshot_without_terminal_navigation() {
 
 #[test]
 fn queued_start_with_failed_history_still_counts_confirmed_audio() {
-    let (directory, mut core) = fixture_with_database(Some(10.0));
-    pending(&mut core, 1);
+    let (directory, mut core) = pending_fixture(1);
     let generation = core.transport.generation;
     let (sender, events) = async_channel::bounded(4);
     core.engine.events = Some(events);
     sender.try_send(started_event(&core, Some(10.0))).unwrap();
     sender
-        .try_send(AudioEvent::Progress {
-            generation,
-            seek_revision: 0,
-            position_seconds: 10.0,
-            listened_seconds: 10.0,
-        })
+        .try_send(progress_event(generation, 0, 10.0, 10.0))
         .unwrap();
     sender
-        .try_send(AudioEvent::Ended {
-            generation,
-            completed_duration: None,
-            bitrate_bps: None,
-        })
+        .try_send(ended_event(generation, None, None))
         .unwrap();
-    let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+    let connection = open_library(directory.path());
     connection.execute_batch("CREATE TRIGGER reject_start_activity BEFORE UPDATE OF last_played ON tracks BEGIN SELECT RAISE(ABORT,'activity rejected'); END;").unwrap();
     assert!(
         core.finish_playback(
@@ -1814,24 +1675,14 @@ fn queued_start_with_failed_history_still_counts_confirmed_audio() {
 
 #[test]
 fn stale_events_cannot_count_or_stop_new_playback() {
-    let (_directory, mut core) = fixture();
-    playing(&mut core, 1);
+    let (_directory, mut core) = playing_fixture(1);
     let generation = core.transport.generation;
     core.stop().unwrap();
     playing(&mut core, 2);
-    core.audio_event(AudioEvent::Progress {
-        generation,
-        seek_revision: 0,
-        position_seconds: 10.0,
-        listened_seconds: 10.0,
-    })
-    .unwrap();
-    core.audio_event(AudioEvent::Ended {
-        generation,
-        completed_duration: None,
-        bitrate_bps: None,
-    })
-    .unwrap();
+    core.audio_event(progress_event(generation, 0, 10.0, 10.0))
+        .unwrap();
+    core.audio_event(ended_event(generation, None, None))
+        .unwrap();
     core.audio_event(AudioEvent::Failed {
         generation,
         kind: audio::AudioFailureKind::Source,
@@ -1856,8 +1707,7 @@ fn started_uses_valid_decoder_duration_or_keeps_known_metadata_duration() {
         Some(f64::INFINITY),
         Some(5.0),
     ] {
-        let (_directory, mut core) = fixture();
-        pending(&mut core, 1);
+        let (_directory, mut core) = pending_fixture(1);
         started(&mut core, duration).unwrap();
         let expected_duration = if duration == Some(5.0) { 5.0 } else { 10.0 };
         assert_eq!(core.state.playback.duration, Some(expected_duration));
@@ -1871,8 +1721,7 @@ fn started_uses_valid_decoder_duration_or_keeps_known_metadata_duration() {
 
 #[test]
 fn rejected_recent_update_preserves_playback_and_can_be_deleted() {
-    let (directory, mut core) = fixture_with_database(Some(10.0));
-    pending(&mut core, 1);
+    let (directory, mut core) = pending_fixture(1);
     let stale = core.state.current_track.clone();
     core.edit_track(1, Some("Before start".into()), None, None, None, None)
         .unwrap();
@@ -1881,7 +1730,7 @@ fn rejected_recent_update_preserves_playback_and_can_be_deleted() {
     core.state.current_track = stale;
     core.projections.current_track = true;
     let generation = core.transport.generation;
-    let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+    let connection = open_library(directory.path());
     connection.execute_batch("CREATE TRIGGER reject_start_activity BEFORE UPDATE OF last_played ON tracks BEGIN SELECT RAISE(ABORT,'activity rejected'); END;").unwrap();
     started(&mut core, Some(10.0)).unwrap();
     assert_eq!(core.state.playback.status, PlaybackStatus::Playing);
@@ -1924,19 +1773,20 @@ fn rejected_recent_update_preserves_playback_and_can_be_deleted() {
     assert!(core.store.history(200).unwrap().is_empty());
 }
 
-#[test]
-fn stale_completed_duration_cannot_resolve_new_generation() {
-    let (_directory, mut core) = fixture_with_database(None);
+fn playing_without_duration() -> (tempfile::TempDir, Core) {
+    let (directory, mut core) = fixture_with_database(None);
     pending(&mut core, 1);
     started(&mut core, None).unwrap();
+    (directory, core)
+}
+
+#[test]
+fn stale_completed_duration_cannot_resolve_new_generation() {
+    let (_directory, mut core) = playing_without_duration();
     progress(&mut core, 10.0, 8.0);
     let generation = core.transport.generation.wrapping_sub(1);
-    core.audio_event(AudioEvent::Ended {
-        generation,
-        completed_duration: Some(10.0),
-        bitrate_bps: None,
-    })
-    .unwrap();
+    core.audio_event(ended_event(generation, Some(10.0), None))
+        .unwrap();
     assert_eq!(core.state.playback.duration, None);
     assert_eq!(play_count(&core, 1), 0);
 }
@@ -1944,19 +1794,13 @@ fn stale_completed_duration_cannot_resolve_new_generation() {
 #[test]
 fn unknown_duration_waits_for_complete_traversal_eof() {
     for (heard, expected) in [(2.0, 0), (2.01, 1), (8.0, 1)] {
-        let (_directory, mut core) = fixture_with_database(None);
-        pending(&mut core, 1);
-        started(&mut core, None).unwrap();
+        let (_directory, mut core) = playing_without_duration();
         progress(&mut core, 10.0, heard);
         assert_eq!(play_count(&core, 1), 0);
         let generation = core.transport.generation;
         assert!(
-            core.audio_event(AudioEvent::Ended {
-                generation,
-                completed_duration: Some(10.0),
-                bitrate_bps: None
-            })
-            .is_err()
+            core.audio_event(ended_event(generation, Some(10.0), None))
+                .is_err()
         );
         assert_eq!(play_count(&core, 1), expected);
         assert_eq!(core.state.playback.duration, None);
@@ -1967,9 +1811,7 @@ fn unknown_duration_waits_for_complete_traversal_eof() {
 
 #[test]
 fn natural_eof_never_infers_duration_from_final_snapshot() {
-    let (_directory, mut core) = fixture_with_database(None);
-    pending(&mut core, 1);
-    started(&mut core, None).unwrap();
+    let (_directory, mut core) = playing_without_duration();
     progress(&mut core, 1.0, 1.0);
     let generation = core.transport.generation;
     core.finish_playback(
@@ -1988,69 +1830,37 @@ fn natural_eof_never_infers_duration_from_final_snapshot() {
 }
 
 #[test]
-fn invalid_completed_duration_cannot_resolve_unknown_duration() {
-    for duration in [
-        None,
-        Some(0.0),
-        Some(-1.0),
-        Some(f64::NAN),
-        Some(f64::INFINITY),
+fn retiring_eof_ignores_invalid_durations_and_preserves_known_duration() {
+    for (known, reported, heard) in [
+        (None, None, 3.0),
+        (None, Some(0.0), 3.0),
+        (None, Some(-1.0), 3.0),
+        (None, Some(f64::NAN), 3.0),
+        (None, Some(f64::INFINITY), 3.0),
+        (Some(10.0), Some(2.0), 1.0),
     ] {
-        let (_directory, mut core) = fixture_with_database(None);
+        let (_directory, mut core) = fixture_with_database(known);
         pending(&mut core, 1);
-        started(&mut core, None).unwrap();
-        progress(&mut core, 100.0, 3.0);
+        started(&mut core, known).unwrap();
+        progress(&mut core, 100.0, heard);
         let generation = core.transport.generation;
-        core.retiring_audio_event(
-            generation,
-            AudioEvent::Ended {
-                generation,
-                completed_duration: duration,
-                bitrate_bps: None,
-            },
-        )
-        .unwrap();
+        core.retiring_audio_event(generation, ended_event(generation, reported, None))
+            .unwrap();
         core.stop().unwrap();
-        assert_eq!(core.state.playback.duration, None);
-        assert_eq!(play_count(&core, 1), 0);
+        assert_eq!(core.state.playback.duration, known, "reported {reported:?}");
+        assert_eq!(play_count(&core, 1), 0, "reported {reported:?}");
     }
 }
 
 #[test]
-fn completed_duration_preserves_known_duration() {
-    let (_directory, mut core) = fixture();
-    playing(&mut core, 1);
-    progress(&mut core, 100.0, 1.0);
-    let generation = core.transport.generation;
-    core.retiring_audio_event(
-        generation,
-        AudioEvent::Ended {
-            generation,
-            completed_duration: Some(2.0),
-            bitrate_bps: None,
-        },
-    )
-    .unwrap();
-    core.stop().unwrap();
-    assert_eq!(core.state.playback.duration, Some(10.0));
-    assert_eq!(play_count(&core, 1), 0);
-}
-
-#[test]
 fn unknown_duration_never_uses_seek_targets_heard_time_or_manual_stop() {
-    let (_directory, mut core) = fixture_with_database(None);
-    pending(&mut core, 1);
-    started(&mut core, None).unwrap();
+    let (_directory, mut core) = playing_without_duration();
     core.command(Command::Seek { seconds: 10.0 }).unwrap();
     progress(&mut core, f64::NAN, 8.0);
     let generation = core.transport.generation;
     assert!(
-        core.audio_event(AudioEvent::Ended {
-            generation,
-            completed_duration: None,
-            bitrate_bps: None
-        })
-        .is_err()
+        core.audio_event(ended_event(generation, None, None))
+            .is_err()
     );
     assert_eq!(play_count(&core, 1), 0);
     assert_eq!(core.state.playback.duration, None);
@@ -2064,8 +1874,7 @@ fn unknown_duration_never_uses_seek_targets_heard_time_or_manual_stop() {
 
 #[test]
 fn stopped_decoder_snapshot_counts_once_and_fences_late_events() {
-    let (_directory, mut core) = fixture();
-    playing(&mut core, 1);
+    let (_directory, mut core) = playing_fixture(1);
     progress(&mut core, 2.0, 2.0);
     let generation = core.transport.generation;
     let snapshot = audio::AudioSnapshot {
@@ -2075,13 +1884,8 @@ fn stopped_decoder_snapshot_counts_once_and_fences_late_events() {
     };
     core.audio_event(AudioEvent::DecoderStopped { snapshot })
         .unwrap();
-    core.audio_event(AudioEvent::Progress {
-        generation,
-        seek_revision: 0,
-        position_seconds: 10.0,
-        listened_seconds: 10.0,
-    })
-    .unwrap();
+    core.audio_event(progress_event(generation, 0, 10.0, 10.0))
+        .unwrap();
     assert_eq!(core.state.playback.status, PlaybackStatus::Stopped);
     assert_eq!(core.state.playback.position, 0.0);
     assert!(core.transport.session.is_none());
@@ -2115,15 +1919,11 @@ fn completed_duration_count_failure_still_retires_and_retries_once() {
     started(&mut core, None).unwrap();
     progress(&mut core, 100.0, 3.0);
     let generation = core.transport.generation;
-    let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+    let connection = open_library(directory.path());
     connection.execute_batch("CREATE TRIGGER reject_eof_count BEFORE UPDATE OF play_count ON tracks WHEN NEW.play_count != OLD.play_count BEGIN SELECT RAISE(ABORT,'count rejected'); END;").unwrap();
     assert!(
-        core.audio_event(AudioEvent::Ended {
-            generation,
-            completed_duration: Some(10.0),
-            bitrate_bps: None,
-        })
-        .is_err()
+        core.audio_event(ended_event(generation, Some(10.0), None))
+            .is_err()
     );
     assert_eq!(core.state.playback.status, PlaybackStatus::Stopped);
     assert!(core.transport.session.is_none());
@@ -2142,8 +1942,7 @@ fn completed_duration_count_failure_still_retires_and_retries_once() {
 
 #[test]
 fn count_save_failure_still_stops_and_preserves_audio_error() {
-    let (_directory, mut core) = fixture();
-    playing(&mut core, 1);
+    let (_directory, mut core) = playing_fixture(1);
     let playback = core.transport.session.as_mut().unwrap();
     Arc::make_mut(&mut playback.loaded_track).id = i64::MAX;
     playback.heard = 3.0;
@@ -2164,8 +1963,7 @@ fn count_save_failure_still_stops_and_preserves_audio_error() {
 
 #[test]
 fn duplicate_queue_entries_count_as_separate_plays_but_share_recent_history() {
-    let (_directory, mut core) = fixture();
-    playing(&mut core, 2);
+    let (_directory, mut core) = playing_fixture(2);
     progress(&mut core, 3.0, 3.0);
     assert_eq!(play_count(&core, 2), 1);
     core.stop().unwrap();
@@ -2188,12 +1986,11 @@ fn duplicate_queue_entries_count_as_separate_plays_but_share_recent_history() {
 
 #[test]
 fn started_history_failure_keeps_admitted_playback_and_recovers_without_activity_replay() {
-    let (directory, mut core) = fixture_with_database(Some(10.0));
-    pending(&mut core, 1);
+    let (directory, mut core) = pending_fixture(1);
     core.transport.session.as_mut().unwrap().paused_at = Some(17);
     core.transport.history_pending = true;
     let generation = core.transport.generation;
-    let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+    let connection = open_library(directory.path());
     connection.execute_batch("CREATE TRIGGER reject_start_projection AFTER UPDATE OF last_played ON tracks WHEN NEW.id=1 BEGIN UPDATE tracks SET last_played='unreadable' WHERE id=4; END;").unwrap();
     started(&mut core, Some(10.0)).unwrap();
     assert_eq!(core.transport.generation, generation);
@@ -2230,8 +2027,7 @@ fn started_history_failure_keeps_admitted_playback_and_recovers_without_activity
 
 #[test]
 fn started_activity_keeps_the_already_published_history_page() {
-    let (_directory, mut core) = fixture_with_database(Some(10.0));
-    pending(&mut core, 1);
+    let (_directory, mut core) = pending_fixture(1);
     core.transport.session.as_mut().unwrap().paused_at = Some(17);
     started(&mut core, Some(10.0)).unwrap();
     assert_eq!(core.store.track(1).unwrap().unwrap().last_played, Some(17));
@@ -2250,8 +2046,8 @@ fn recent_track_moving_back_only_backfills_when_it_leaves_the_page() {
 }
 
 fn check_history_cutoff(played_at: i64, remains_visible: bool) {
-    let (directory, mut core) = fixture_with_database(Some(10.0));
-    let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+    let (directory, mut core) = fixture();
+    let connection = open_library(directory.path());
     connection
         .execute(
             "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?1)
@@ -2293,14 +2089,13 @@ fn check_history_cutoff(played_at: i64, remains_visible: bool) {
 
 #[test]
 fn unchanged_activity_skips_history_but_failed_real_refresh_retries() {
-    let (directory, mut core) = fixture_with_database(Some(10.0));
-    pending(&mut core, 1);
+    let (directory, mut core) = pending_fixture(1);
     core.transport.session.as_mut().unwrap().paused_at = Some(10);
     core.store.mark_played(1, 10).unwrap();
     core.replace_history(core.store.history(MAX_QUERY_ROWS).unwrap())
         .unwrap();
     let history = Arc::clone(&core.state.library.history);
-    let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+    let connection = open_library(directory.path());
     // An unrelated unreadable history row proves no history SELECT occurs on
     // either the immediate or deferred no-op activity path.
     connection
@@ -2344,12 +2139,11 @@ fn unchanged_activity_skips_history_but_failed_real_refresh_retries() {
 #[test]
 fn ordinary_stop_retains_failed_statistics_without_recounting_committed_plays() {
     for failure in ["activity", "count"] {
-        let (directory, mut core) = fixture_with_database(Some(10.0));
-        pending(&mut core, 1);
+        let (directory, mut core) = pending_fixture(1);
         core.transport.session.as_mut().unwrap().paused_at = Some(16);
         started(&mut core, Some(10.0)).unwrap();
         core.transport.session.as_mut().unwrap().paused_at = Some(17);
-        let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+        let connection = open_library(directory.path());
         connection.execute_batch(match failure {
             "activity" => "CREATE TRIGGER reject_stop_activity BEFORE UPDATE OF last_played ON tracks BEGIN SELECT RAISE(FAIL,'activity unavailable'); END;",
             "count" => "CREATE TRIGGER reject_stop_count BEFORE UPDATE OF play_count ON tracks BEGIN SELECT RAISE(FAIL,'count unavailable'); END;",
@@ -2417,8 +2211,7 @@ fn ordinary_stop_retains_failed_statistics_without_recounting_committed_plays() 
 #[test]
 fn history_projection_failure_releases_closed_source_and_allows_next_track() {
     for eof in [false, true] {
-        let (directory, mut core) = fixture_with_database(Some(10.0));
-        let _audio = recording_audio(&mut core);
+        let (directory, mut core, _audio) = recording_fixture();
         write_pcm(&directory.path().join("2.wav"));
         pending(&mut core, 1);
         core.transport.session.as_mut().unwrap().paused_at = Some(16);
@@ -2430,15 +2223,11 @@ fn history_projection_failure_releases_closed_source_and_allows_next_track() {
         session.heard = 3.0;
         core.queue_history_time(1, 17);
         let generation = core.transport.generation;
-        let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+        let connection = open_library(directory.path());
         connection.execute_batch("CREATE TRIGGER reject_stop_projection AFTER UPDATE OF last_played ON tracks WHEN NEW.id=1 BEGIN UPDATE tracks SET last_played='unreadable' WHERE id=4; END;").unwrap();
         if eof {
-            core.audio_event(AudioEvent::Ended {
-                generation,
-                completed_duration: None,
-                bitrate_bps: None,
-            })
-            .unwrap();
+            core.audio_event(ended_event(generation, None, None))
+                .unwrap();
         } else {
             core.finish_playback(
                 Ok(Some(audio::AudioSnapshot {
@@ -2487,8 +2276,7 @@ fn history_projection_failure_releases_closed_source_and_allows_next_track() {
 
 #[test]
 fn stop_bookkeeping_error_does_not_skip_final_confirmed_statistics() {
-    let (_directory, mut core) = fixture();
-    playing(&mut core, 1);
+    let (_directory, mut core) = playing_fixture(1);
     let generation = core.transport.generation;
     let error = core
         .finish_playback(
@@ -2509,8 +2297,7 @@ fn stop_bookkeeping_error_does_not_skip_final_confirmed_statistics() {
 
 #[test]
 fn stop_retains_later_progress_after_queued_start_projection_failure() {
-    let (directory, mut core) = fixture_with_database(Some(10.0));
-    pending(&mut core, 1);
+    let (directory, mut core) = pending_fixture(1);
     core.transport.history_pending = true;
     let generation = core.transport.generation;
     let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
@@ -2522,12 +2309,7 @@ fn stop_retains_later_progress_after_queued_start_projection_failure() {
     sender.try_send(started_event(&core, Some(30.0))).unwrap();
     for heard in [3.0, 8.0] {
         sender
-            .try_send(AudioEvent::Progress {
-                generation,
-                seek_revision: 0,
-                position_seconds: heard,
-                listened_seconds: heard,
-            })
+            .try_send(progress_event(generation, 0, heard, heard))
             .unwrap();
     }
     core.finish_playback(Ok(None), Ok(())).unwrap();
@@ -2548,8 +2330,7 @@ fn stop_retains_later_progress_after_queued_start_projection_failure() {
 
 #[test]
 fn stop_snapshot_failure_still_saves_previously_confirmed_activity() {
-    let (_directory, mut core) = fixture();
-    pending(&mut core, 1);
+    let (_directory, mut core) = pending_fixture(1);
     core.transport.session.as_mut().unwrap().paused_at = Some(16);
     started(&mut core, Some(10.0)).unwrap();
     core.transport.session.as_mut().unwrap().paused_at = Some(17);
@@ -2570,8 +2351,7 @@ fn stop_snapshot_failure_still_saves_previously_confirmed_activity() {
 #[test]
 fn late_stop_snapshot_finishes_accounting_once_without_refencing_or_navigation() {
     for deferred in [false, true] {
-        let (_directory, mut core) = fixture();
-        pending(&mut core, 1);
+        let (_directory, mut core) = pending_fixture(1);
         core.transport.session.as_mut().unwrap().paused_at = Some(16);
         started(&mut core, Some(10.0)).unwrap();
         progress(&mut core, 2.0, 2.0);
@@ -2641,8 +2421,7 @@ fn late_stop_snapshot_finishes_accounting_once_without_refencing_or_navigation()
 
 #[test]
 fn late_started_and_progress_belong_to_the_unsettled_retired_source_only() {
-    let (_directory, mut core) = fixture();
-    pending(&mut core, 1);
+    let (_directory, mut core) = pending_fixture(1);
     core.transport.session.as_mut().unwrap().paused_at = Some(16);
     let source = core.transport.generation;
     let started = started_event(&core, Some(10.0));
@@ -2653,13 +2432,8 @@ fn late_started_and_progress_belong_to_the_unsettled_retired_source_only() {
     );
     core.audio_event(started).unwrap();
     core.transport.retired.as_mut().unwrap().stats.paused_at = Some(17);
-    core.audio_event(AudioEvent::Progress {
-        generation: source,
-        seek_revision: 0,
-        position_seconds: 2.01,
-        listened_seconds: 2.01,
-    })
-    .unwrap();
+    core.audio_event(progress_event(source, 0, 2.01, 2.01))
+        .unwrap();
     core.audio_event(duplicate_started).unwrap();
     assert_eq!(core.state.playback.position, 0.0);
     assert_eq!(core.state.playback.status, PlaybackStatus::Stopped);
@@ -2682,8 +2456,7 @@ fn late_started_and_progress_belong_to_the_unsettled_retired_source_only() {
 
 #[test]
 fn play_count_uses_session_duration_not_the_presentation_snapshot() {
-    let (_directory, mut core) = fixture();
-    playing(&mut core, 1);
+    let (_directory, mut core) = playing_fixture(1);
     // The presentation is not the authority for this source's threshold.
     core.state.playback.duration = Some(1000.0);
     progress(&mut core, 3.0, 3.0);
@@ -2713,19 +2486,10 @@ fn retired_duration_and_pending_bitrate_settle_without_republishing_transport() 
     let queue_id = core.state.queue.current_id;
     core.database_unavailable = true;
     core.audio_event(start).unwrap();
-    core.audio_event(AudioEvent::Progress {
-        generation: source,
-        seek_revision: 0,
-        position_seconds: 19.0,
-        listened_seconds: 4.0,
-    })
-    .unwrap();
-    core.audio_event(AudioEvent::Ended {
-        generation: source,
-        completed_duration: Some(10.0),
-        bitrate_bps: Some(192_000),
-    })
-    .unwrap();
+    core.audio_event(progress_event(source, 0, 19.0, 4.0))
+        .unwrap();
+    core.audio_event(ended_event(source, Some(10.0), Some(192_000)))
+        .unwrap();
     let retired = core.transport.retired.as_ref().unwrap();
     assert_eq!(retired.stats.duration, Some(20.0));
     assert_eq!(retired.stats.pending_bitrate, Some((192_000, true)));

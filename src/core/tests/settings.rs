@@ -13,8 +13,7 @@ fn compose_config(state: &CoreState) -> Config {
 #[test]
 fn material_edits_persist_immediately_and_merge_with_owner_time_settings() {
     use rivu_format::config::{MaterialChange, MaterialPreset, material::MaterialParameter};
-    let (_directory, mut core) = fixture();
-    let _audio = recording_audio(&mut core);
+    let (_directory, mut core, _audio) = recording_fixture();
     let baseline = core.preferences.checkpoint();
     let mut draft = baseline.clone();
     draft.ui_font_size_pt = 14;
@@ -305,150 +304,92 @@ fn desktop_subscriptions_filter_clock_and_management_but_retain_owner_changes() 
     let mpris = handle.subscribe_revisions(RevisionInterest::Mpris);
     #[cfg(feature = "gui")]
     let tray = handle.subscribe_revisions(RevisionInterest::Tray);
-    type Mutation = (&'static str, fn(&mut Core), bool, bool, bool);
+    // Expected desktop notifications in service, MPRIS, tray order.
+    const NONE: [bool; 3] = [false, false, false];
+    const SERVICE: [bool; 3] = [true, false, false];
+    const MPRIS: [bool; 3] = [false, true, false];
+    const MPRIS_TRAY: [bool; 3] = [false, true, true];
+    const ALL: [bool; 3] = [true, true, true];
+    type Mutation = (&'static str, fn(&mut Core), [bool; 3]);
     let mutations: &[Mutation] = &[
-        (
-            "clock",
-            |s| s.state.playback.position += 1.0,
-            false,
-            false,
-            false,
-        ),
+        ("clock", |s| s.state.playback.position += 1.0, NONE),
         (
             "activity",
             |s| s.state.playback.last_heard_at = Some(42),
-            false,
-            false,
-            false,
+            NONE,
         ),
-        (
-            "catalog",
-            |s| s.state.library.revision += 1,
-            false,
-            false,
-            false,
-        ),
+        ("catalog", |s| s.state.library.revision += 1, NONE),
         (
             "scan",
             |s| s.state.system.scan_message = "Scanning".into(),
-            false,
-            false,
-            false,
+            NONE,
         ),
         (
             "service status",
             |s| s.state.system.mpris_status = "Connected".into(),
-            false,
-            false,
-            false,
+            NONE,
         ),
         (
             "configuration",
             |s| edit_preferences(s, |c| c.waveform_seek_enabled ^= true),
-            false,
-            false,
-            false,
+            NONE,
         ),
         (
             "service enable",
             |s| edit_preferences(s, |c| c.mpris_enabled ^= true),
-            true,
-            false,
-            false,
+            SERVICE,
         ),
         (
             "playback status",
             |s| s.state.playback.status = PlaybackStatus::Playing,
-            false,
-            true,
-            true,
+            MPRIS_TRAY,
         ),
-        (
-            "volume",
-            |s| s.preferences.set_volume(0.4),
-            false,
-            true,
-            false,
-        ),
+        ("volume", |s| s.preferences.set_volume(0.4), MPRIS),
         (
             "shuffle",
             |s| s.preferences.set_shuffle(!s.preferences.live().shuffle),
-            false,
-            true,
-            true,
+            MPRIS_TRAY,
         ),
         (
             "repeat",
             |s| s.preferences.set_repeat(RepeatMode::All),
-            false,
-            true,
-            true,
+            MPRIS_TRAY,
         ),
         (
             "empty shuffled queue",
             |s| s.state.queue.total = 0,
-            false,
-            true,
-            true,
+            MPRIS_TRAY,
         ),
-        (
-            "queue order",
-            |s| s.state.queue.revision += 1,
-            false,
-            true,
-            false,
-        ),
+        ("queue order", |s| s.state.queue.revision += 1, MPRIS),
         (
             "queue selection",
             |s| s.state.queue.current_position = Some(2),
-            false,
-            true,
-            false,
+            MPRIS,
         ),
         (
             "duration",
             |s| s.state.playback.duration = Some(42.0),
-            false,
-            true,
-            false,
+            MPRIS,
         ),
-        (
-            "seek",
-            |s| s.state.playback.seek_revision += 1,
-            false,
-            true,
-            false,
-        ),
+        ("seek", |s| s.state.playback.seek_revision += 1, MPRIS),
         (
             "audio source generation only",
             |s| s.transport.generation += 1,
-            false,
-            false,
-            false,
+            NONE,
         ),
         (
             "track metadata",
             |s| Arc::make_mut(s.state.current_track.as_mut().unwrap()).title = "Renamed".into(),
-            false,
-            true,
-            true,
+            MPRIS_TRAY,
         ),
         (
             "track removal",
             |s| s.state.current_track = None,
-            false,
-            true,
-            true,
+            MPRIS_TRAY,
         ),
-        (
-            "shutdown",
-            |s| s.state.system.shutting_down = true,
-            true,
-            true,
-            true,
-        ),
+        ("shutdown", |s| s.state.system.shutting_down = true, ALL),
     ];
-    for &(name, mutate, service_changed, mpris_changed, _tray_changed) in mutations {
+    for &(name, mutate, [service_changed, mpris_changed, _tray_changed]) in mutations {
         mutate(&mut core);
         core.publish();
         assert_eq!(all.try_recv(), Ok(()), "{name}: all sections");
@@ -649,8 +590,7 @@ fn startup_and_unchanged_exit_preserve_config_bytes_and_comments() {
 #[test]
 fn missing_config_is_created_only_at_apply_or_orderly_exit() {
     for apply in [false, true] {
-        let (_directory, mut core) = fixture();
-        let _audio = recording_audio(&mut core);
+        let (_directory, mut core, _audio) = recording_fixture();
         let path = core.state.configuration.config_path.clone();
         assert!(!path.exists());
         core.command(Command::Volume { value: 0.25 }).unwrap();
@@ -660,10 +600,8 @@ fn missing_config_is_created_only_at_apply_or_orderly_exit() {
         assert!(!path.exists());
         if apply {
             let baseline = core.preferences.settings().clone();
-            core.mutate_config(ConfigMutation::Settings(Box::new(ConfigPatch::between(
-                &baseline, &baseline,
-            ))))
-            .unwrap();
+            core.mutate_config(settings_patch(&baseline, &baseline))
+                .unwrap();
         } else {
             let (sender, receiver) = async_channel::bounded(1);
             drop(sender);
@@ -681,8 +619,7 @@ fn missing_config_is_created_only_at_apply_or_orderly_exit() {
 #[test]
 fn changed_apply_and_exit_preserve_comments_and_untouched_normalized_settings() {
     for apply in [false, true] {
-        let (directory, mut core) = fixture();
-        let _audio = recording_audio(&mut core);
+        let (directory, mut core, _audio) = recording_fixture();
         let path = core.state.configuration.config_path.clone();
         let original = format!(
             "# Hand-edited configuration\n[playback]\nvolume_percent = 75 # chosen volume\n[interface]\nlanguage = 'ZH_cn' # preserve spelling\nquery_batch_size=42\n[library]\nroots = ['{}/unused/..'] # preserve logical spelling\n",
@@ -698,10 +635,8 @@ fn changed_apply_and_exit_preserve_comments_and_untouched_normalized_settings() 
         core.command(Command::Volume { value: 0.25 }).unwrap();
         if apply {
             let baseline = core.preferences.settings().clone();
-            core.mutate_config(ConfigMutation::Settings(Box::new(ConfigPatch::between(
-                &baseline, &baseline,
-            ))))
-            .unwrap();
+            core.mutate_config(settings_patch(&baseline, &baseline))
+                .unwrap();
         } else {
             let (sender, receiver) = async_channel::bounded(1);
             drop(sender);
@@ -727,18 +662,11 @@ fn changed_apply_and_exit_preserve_comments_and_untouched_normalized_settings() 
 
 #[test]
 fn changed_save_recreates_missing_file_from_defaults_not_saved_snapshot() {
-    let (_directory, mut core) = fixture();
-    let _audio = recording_audio(&mut core);
+    let (_directory, mut core, _audio) = recording_fixture();
     let mut config = core.preferences.checkpoint();
     config.query_batch_size = 42;
     config.output_device = Some("retained-output".into());
-    core.command(Command::MutateConfig {
-        change: ConfigMutation::Settings(Box::new(ConfigPatch::between(
-            &core.preferences.checkpoint(),
-            &config,
-        ))),
-    })
-    .unwrap();
+    core.command(settings_command(&core, &config)).unwrap();
     let path = core.state.configuration.config_path.clone();
     std::fs::remove_file(&path).unwrap();
     core.command(Command::Volume { value: 0.25 }).unwrap();
@@ -755,27 +683,18 @@ fn changed_save_recreates_missing_file_from_defaults_not_saved_snapshot() {
 
 #[test]
 fn apply_clears_optional_device_without_rewriting_unrelated_settings() {
-    let (_directory, mut core) = fixture();
-    let _audio = recording_audio(&mut core);
+    let (_directory, mut core, _audio) = recording_fixture();
     let mut config = core.preferences.checkpoint();
     config.output_device = Some("USB DAC".into());
-    core.command(Command::MutateConfig {
-        change: ConfigMutation::Settings(Box::new(ConfigPatch::between(
-            &core.preferences.checkpoint(),
-            &config,
-        ))),
-    })
-    .unwrap();
+    core.command(settings_command(&core, &config)).unwrap();
     let path = core.state.configuration.config_path.clone();
     let original = "# Keep these comments\n[playback]\noutput_device = 'USB DAC'\n[interface]\nquery_batch_size = 64 # explicit default\n";
     std::fs::write(&path, original).unwrap();
     let baseline = core.preferences.settings().clone();
     let mut draft = baseline.as_ref().clone();
     draft.output_device = None;
-    core.mutate_config(ConfigMutation::Settings(Box::new(ConfigPatch::between(
-        &baseline, &draft,
-    ))))
-    .unwrap();
+    core.mutate_config(settings_patch(&baseline, &draft))
+        .unwrap();
     assert_eq!(
         std::fs::read_to_string(&path).unwrap(),
         original.replace("output_device = 'USB DAC'\n", ""),
@@ -787,8 +706,7 @@ fn apply_clears_optional_device_without_rewriting_unrelated_settings() {
 #[test]
 fn changed_apply_and_exit_reject_invalid_existing_input_without_overwriting_it() {
     for apply in [false, true] {
-        let (_directory, mut core) = fixture();
-        let _audio = recording_audio(&mut core);
+        let (_directory, mut core, _audio) = recording_fixture();
         core.flush_config().unwrap();
         let path = core.state.configuration.config_path.clone();
         let original = "# Preserve invalid user input\n[playback]\nvolume_percent = 101\n";
@@ -827,8 +745,7 @@ fn runtime_start_with_missing_config_waits_until_exit_to_create_it() {
 fn no_op_apply_and_change_back_exit_do_not_replace_saved_config() {
     use std::os::unix::fs::MetadataExt;
 
-    let (_directory, mut core) = fixture();
-    let _audio = recording_audio(&mut core);
+    let (_directory, mut core, _audio) = recording_fixture();
     core.flush_config().unwrap();
     let path = core.state.configuration.config_path.clone();
     let mut original = std::fs::read(&path).unwrap();
@@ -864,10 +781,8 @@ fn no_op_apply_and_change_back_exit_do_not_replace_saved_config() {
         .unwrap();
     core.mutate_config(ConfigMutation::ToggleLibraryColumn(LibraryColumn::Artist))
         .unwrap();
-    core.mutate_config(ConfigMutation::Settings(Box::new(ConfigPatch::between(
-        &baseline, &baseline,
-    ))))
-    .unwrap();
+    core.mutate_config(settings_patch(&baseline, &baseline))
+        .unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), original);
     assert_eq!(std::fs::metadata(&path).unwrap().ino(), inode);
     let (sender, receiver) = async_channel::bounded(1);
@@ -891,8 +806,7 @@ fn startup_sends_configured_replaygain_state() {
             config.replaygain_enabled = enabled;
             config.replaygain_peak_policy = policy;
         });
-        let (commands, audio) = async_channel::bounded(16);
-        let _idle_commands = core.engine.replace_commands(commands);
+        let (audio, _idle_commands) = prefilled_audio(&mut core, 16, 0);
 
         core.initialize_state();
 
@@ -909,36 +823,39 @@ fn startup_sends_configured_replaygain_state() {
     }
 }
 
+#[track_caller]
+fn assert_replaygain(
+    core: &Core,
+    audio: &async_channel::Receiver<audio::QueuedAudioCommand>,
+    enabled: bool,
+    policy: rivu_format::config::ReplayGainPeakPolicy,
+    changed: bool,
+) {
+    let saved = Config::load(&core.state.configuration.config_path).unwrap();
+    for config in [core.preferences.settings().as_ref(), &saved] {
+        assert_eq!(config.replaygain_enabled, enabled);
+        assert_eq!(config.replaygain_peak_policy, policy);
+    }
+    if changed {
+        assert!(matches!(audio.try_recv().unwrap().command,
+            AudioCommand::ReplayGain { enabled: actual, peak_policy } if actual == enabled && peak_policy == policy));
+    }
+    assert!(audio.is_empty());
+}
+
 #[test]
 fn replaygain_apply_updates_audio_only_when_changed_even_with_processing_bypassed() {
+    use rivu_format::config::ReplayGainPeakPolicy::Off;
     let (_directory, mut core) = fixture();
     edit_preferences(&mut core, |config| config.processing_bypassed = true);
-    let (commands, audio) = async_channel::bounded(2);
-    let _idle_commands = core.engine.replace_commands(commands);
-
+    let (audio, _idle_commands) = prefilled_audio(&mut core, 2, 0);
     for (enabled, changed) in [(true, true), (true, false), (false, true)] {
         let baseline = core.preferences.checkpoint();
         let mut draft = baseline.clone();
         draft.replaygain_enabled = enabled;
-        core.mutate_config(ConfigMutation::Settings(Box::new(ConfigPatch::between(
-            &baseline, &draft,
-        ))))
-        .unwrap();
-
-        assert_eq!(core.preferences.settings().replaygain_enabled, enabled);
-        assert_eq!(
-            Config::load(&core.state.configuration.config_path)
-                .unwrap()
-                .replaygain_enabled,
-            enabled
-        );
-        if changed {
-            assert!(matches!(
-                audio.try_recv().unwrap().command,
-                AudioCommand::ReplayGain { enabled: actual, peak_policy: rivu_format::config::ReplayGainPeakPolicy::Off } if actual == enabled
-            ));
-        }
-        assert!(audio.is_empty());
+        core.mutate_config(settings_patch(&baseline, &draft))
+            .unwrap();
+        assert_replaygain(&core, &audio, enabled, Off, changed);
     }
 }
 
@@ -946,25 +863,14 @@ fn replaygain_apply_updates_audio_only_when_changed_even_with_processing_bypasse
 fn peak_policy_only_changes_persist_and_hot_apply_while_replaygain_is_off() {
     use rivu_format::config::ReplayGainPeakPolicy::{Off, PreventClipping};
     let (_directory, mut core) = fixture();
-    let (commands, audio) = async_channel::bounded(2);
-    let _idle_commands = core.engine.replace_commands(commands);
+    let (audio, _idle_commands) = prefilled_audio(&mut core, 2, 0);
     for policy in [PreventClipping, Off] {
         let baseline = core.preferences.checkpoint();
         let mut draft = baseline.clone();
         draft.replaygain_peak_policy = policy;
-        core.mutate_config(ConfigMutation::Settings(Box::new(ConfigPatch::between(
-            &baseline, &draft,
-        ))))
-        .unwrap();
-        assert_eq!(
-            Config::load(&core.state.configuration.config_path)
-                .unwrap()
-                .replaygain_peak_policy,
-            policy
-        );
-        assert!(matches!(audio.try_recv().unwrap().command,
-            AudioCommand::ReplayGain { enabled: false, peak_policy } if peak_policy == policy));
-        assert!(audio.is_empty());
+        core.mutate_config(settings_patch(&baseline, &draft))
+            .unwrap();
+        assert_replaygain(&core, &audio, false, policy, true);
     }
 }
 
@@ -979,9 +885,7 @@ fn replaygain_only_apply_requires_one_audio_slot() {
         let mut draft = baseline.clone();
         draft.replaygain_enabled = true;
 
-        let result = core.mutate_config(ConfigMutation::Settings(Box::new(ConfigPatch::between(
-            &baseline, &draft,
-        ))));
+        let result = core.mutate_config(settings_patch(&baseline, &draft));
 
         if available == 0 {
             result.unwrap_err();
@@ -1015,20 +919,13 @@ fn replaygain_only_apply_requires_one_audio_slot() {
 #[test]
 fn display_only_apply_preserves_pcm_identity_without_audio_commands() {
     let (_directory, mut core) = fixture();
-    let (commands, receive) = async_channel::bounded(4);
-    let _idle_commands = core.engine.replace_commands(commands);
+    let (receive, _idle_commands) = prefilled_audio(&mut core, 4, 0);
     let before = core.engine.pcm.state();
     let mut config = core.preferences.checkpoint();
     config.ui_scale = 1.25;
     config.animation_fps = 30;
     config.analysis_rate_hz = 30;
-    core.command(Command::MutateConfig {
-        change: ConfigMutation::Settings(Box::new(ConfigPatch::between(
-            &core.preferences.checkpoint(),
-            &config,
-        ))),
-    })
-    .unwrap();
+    core.command(settings_command(&core, &config)).unwrap();
     assert_eq!(core.engine.pcm.state(), before);
     assert_eq!(
         Config::load(&core.state.configuration.config_path).unwrap(),
@@ -1055,7 +952,7 @@ fn no_op_apply_persists_live_preferences_with_a_full_audio_queue() {
     let before = core.engine.pcm.state();
 
     core.command(Command::MutateConfig {
-        change: ConfigMutation::Settings(Box::new(ConfigPatch::between(&baseline, &baseline))),
+        change: settings_patch(&baseline, &baseline),
     })
     .unwrap();
     assert_eq!(core.engine.pcm.state(), before);
@@ -1073,12 +970,11 @@ fn no_op_apply_persists_live_preferences_with_a_full_audio_queue() {
 
 #[test]
 fn queue_save_failure_does_not_prevent_final_config_save() {
-    let (directory, mut core) = fixture_with_database(Some(10.0));
-    let _audio = recording_audio(&mut core);
+    let (directory, mut core, _audio) = recording_fixture();
     core.command(Command::Volume { value: 0.25 }).unwrap();
     core.mutate_config(ConfigMutation::ToggleWaveformSeek)
         .unwrap();
-    let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+    let connection = open_library(directory.path());
     connection
         .execute_batch(
             "CREATE TRIGGER fail_final_queue_save BEFORE UPDATE ON rivu_meta
@@ -1138,12 +1034,7 @@ fn configuration_admission_preserves_saved_state_until_the_changed_batch_fits() 
             if change_mix {
                 config.pipewire_auto_mix = !config.pipewire_auto_mix;
             }
-            let result = core.command(Command::MutateConfig {
-                change: ConfigMutation::Settings(Box::new(ConfigPatch::between(
-                    &core.preferences.checkpoint(),
-                    &config,
-                ))),
-            });
+            let result = core.command(settings_command(&core, &config));
             if available < needed {
                 result.unwrap_err();
                 assert_eq!(**core.preferences.settings(), *baseline);
@@ -1255,19 +1146,22 @@ fn shutdown_flush_reports_failure_and_retains_live_settings() {
     assert!(path.is_dir());
 }
 
-#[test]
-fn visualization_enabled_toggle_preserves_unsaved_playback_and_device_settings() {
-    let (_directory, mut core) = fixture();
+fn stage_playback_preferences(core: &mut Core) {
     core.command(Command::Volume { value: 0.25 }).unwrap();
     core.command(Command::Shuffle { enabled: true }).unwrap();
     core.command(Command::Repeat {
         mode: RepeatMode::All,
     })
     .unwrap();
-    // A live output selection must survive unrelated quick changes.
-    edit_preferences(&mut core, |config| {
+    edit_preferences(core, |config| {
         config.output_device = Some("pending-output".into())
     });
+}
+
+#[test]
+fn visualization_enabled_toggle_preserves_unsaved_playback_and_device_settings() {
+    let (_directory, mut core) = fixture();
+    stage_playback_preferences(&mut core);
     for enabled in [false, true] {
         core.mutate_config(ConfigMutation::ToggleVisualization)
             .unwrap();
@@ -1286,15 +1180,7 @@ fn visualization_enabled_toggle_preserves_unsaved_playback_and_device_settings()
 #[test]
 fn library_column_toggles_merge_latest_config_without_audio_side_effects() {
     let (_directory, mut core) = fixture();
-    core.command(Command::Volume { value: 0.25 }).unwrap();
-    core.command(Command::Shuffle { enabled: true }).unwrap();
-    core.command(Command::Repeat {
-        mode: RepeatMode::All,
-    })
-    .unwrap();
-    edit_preferences(&mut core, |config| {
-        config.output_device = Some("pending-output".into())
-    });
+    stage_playback_preferences(&mut core);
     edit_preferences(&mut core, |config| {
         config.ui_scale = 1.25;
         config.waveform_seek_enabled = false;
@@ -1313,71 +1199,19 @@ fn library_column_toggles_merge_latest_config_without_audio_side_effects() {
     expected.shuffle = true;
     expected.repeat = RepeatMode::All;
     expected.output_device = Some("pending-output".into());
-    for (column, columns) in [
-        (
-            LibraryColumn::Duration,
-            crate::config::LibraryColumns {
-                artist: false,
-                album: false,
-                duration: false,
-                codec: false,
-                bitrate: false,
-            },
-        ),
-        (
-            LibraryColumn::Artist,
-            crate::config::LibraryColumns {
-                artist: true,
-                album: false,
-                duration: false,
-                codec: false,
-                bitrate: false,
-            },
-        ),
-        (
-            LibraryColumn::Album,
-            crate::config::LibraryColumns {
-                artist: true,
-                album: true,
-                duration: false,
-                codec: false,
-                bitrate: false,
-            },
-        ),
-        (
-            LibraryColumn::Codec,
-            crate::config::LibraryColumns {
-                artist: true,
-                album: true,
-                duration: false,
-                codec: true,
-                bitrate: false,
-            },
-        ),
-        (
-            LibraryColumn::Bitrate,
-            crate::config::LibraryColumns {
-                artist: true,
-                album: true,
-                duration: false,
-                codec: true,
-                bitrate: true,
-            },
-        ),
-        (
-            LibraryColumn::Artist,
-            crate::config::LibraryColumns {
-                artist: false,
-                album: true,
-                duration: false,
-                codec: true,
-                bitrate: true,
-            },
-        ),
-    ] {
+    type Edit = (LibraryColumn, fn(&mut crate::config::LibraryColumns));
+    let edits: [Edit; 6] = [
+        (LibraryColumn::Duration, |c| c.duration = false),
+        (LibraryColumn::Artist, |c| c.artist = true),
+        (LibraryColumn::Album, |c| c.album = true),
+        (LibraryColumn::Codec, |c| c.codec = true),
+        (LibraryColumn::Bitrate, |c| c.bitrate = true),
+        (LibraryColumn::Artist, |c| c.artist = false),
+    ];
+    for (column, change) in edits {
         core.mutate_config(ConfigMutation::ToggleLibraryColumn(column))
             .unwrap();
-        expected.library_columns = columns;
+        change(&mut expected.library_columns);
         assert_eq!(**core.preferences.settings(), expected);
         assert!(!core.state.configuration.config_path.exists());
         assert_eq!(core.preferences.live().volume, expected.volume);
@@ -1445,15 +1279,7 @@ fn overlapping_root_changes_leave_published_and_saved_configuration_unchanged() 
         );
         let mut config = before.as_ref().clone();
         config.library_roots.push(root);
-        assert!(
-            core.command(Command::MutateConfig {
-                change: ConfigMutation::Settings(Box::new(ConfigPatch::between(
-                    &core.preferences.checkpoint(),
-                    &config,
-                ))),
-            })
-            .is_err()
-        );
+        assert!(core.command(settings_command(&core, &config)).is_err());
         assert_eq!(**core.preferences.settings(), *before);
         assert_eq!(
             std::fs::read(&core.state.configuration.config_path).unwrap(),
@@ -1468,15 +1294,7 @@ fn desktop_config_edits_preserve_live_playback_and_merge_roots() {
     edit_preferences(&mut core, |config| {
         config.library_roots[0] = directory.path().join("existing")
     });
-    core.command(Command::Volume { value: 0.25 }).unwrap();
-    core.command(Command::Shuffle { enabled: true }).unwrap();
-    core.command(Command::Repeat {
-        mode: RepeatMode::All,
-    })
-    .unwrap();
-    edit_preferences(&mut core, |config| {
-        config.output_device = Some("pending-output".into())
-    });
+    stage_playback_preferences(&mut core);
     let root = directory.path().join("added");
     let seek = core.preferences.settings().waveform_seek_enabled;
     core.mutate_config(ConfigMutation::ToggleWaveformSeek)
@@ -1641,8 +1459,7 @@ fn settings_failed_save_retry_merges_against_latest_runtime() {
 #[test]
 fn configure_failed_save_keeps_desired_settings_and_does_not_deliver_audio() {
     let (_directory, mut core) = fixture();
-    let (commands, audio) = async_channel::bounded(64);
-    let _idle_commands = core.engine.replace_commands(commands);
+    let (audio, _idle_commands) = prefilled_audio(&mut core, 64, 0);
     let previous = core.preferences.settings().clone();
     std::fs::create_dir(&core.state.configuration.config_path).unwrap();
     let mut config = previous.as_ref().clone();
@@ -1661,13 +1478,7 @@ fn configure_failed_save_keeps_desired_settings_and_does_not_deliver_audio() {
     let device = core.preferences.live().output_device.clone();
     let ffmpeg_status = core.state.system.ffmpeg_status.clone();
 
-    core.command(Command::MutateConfig {
-        change: ConfigMutation::Settings(Box::new(ConfigPatch::between(
-            &core.preferences.checkpoint(),
-            &config,
-        ))),
-    })
-    .unwrap_err();
+    core.command(settings_command(&core, &config)).unwrap_err();
 
     assert_eq!(**core.preferences.settings(), *previous);
     assert_eq!(core.preferences.live().volume, playback.volume);
@@ -1686,8 +1497,7 @@ fn configure_failed_save_keeps_desired_settings_and_does_not_deliver_audio() {
 #[test]
 fn configure_rejected_preparation_keeps_saved_and_desired_settings() {
     let (_directory, mut core) = fixture();
-    let (commands, audio) = async_channel::bounded(64);
-    let _idle_commands = core.engine.replace_commands(commands);
+    let (audio, _idle_commands) = prefilled_audio(&mut core, 64, 0);
     let previous = core.preferences.settings().clone();
     previous
         .save(&core.state.configuration.config_path)
@@ -1697,13 +1507,7 @@ fn configure_rejected_preparation_keeps_saved_and_desired_settings() {
     config.visualization_enabled = false;
     config.query_batch_size = 0;
 
-    core.command(Command::MutateConfig {
-        change: ConfigMutation::Settings(Box::new(ConfigPatch::between(
-            &core.preferences.checkpoint(),
-            &config,
-        ))),
-    })
-    .unwrap_err();
+    core.command(settings_command(&core, &config)).unwrap_err();
 
     assert_eq!(**core.preferences.settings(), *previous);
     assert_eq!(core.preferences.live().volume, previous.volume);
@@ -1719,8 +1523,7 @@ fn configure_rejected_preparation_keeps_saved_and_desired_settings() {
 
 #[test]
 fn output_settings_errors_follow_current_request_after_stop() {
-    let (_directory, mut core) = fixture();
-    let _audio = recording_audio(&mut core);
+    let (_directory, mut core, _audio) = recording_fixture();
     core.command(Command::Stop).unwrap();
     core.command(Command::Device {
         name: Some("PipeWire: desired".into()),
@@ -1796,19 +1599,12 @@ fn output_settings_errors_follow_current_request_after_stop() {
 
 #[test]
 fn unavailable_output_targets_remain_desired_and_persist_across_entry_points() {
-    let (_directory, mut core) = fixture();
-    let _audio = recording_audio(&mut core);
+    let (_directory, mut core, _audio) = recording_fixture();
     Arc::make_mut(&mut core.state.system.devices).clear();
     let mut config = core.preferences.settings().as_ref().clone();
     config.ffmpeg_enabled = false;
     config.output_device = Some("PipeWire: unavailable-configured-sink".into());
-    core.command(Command::MutateConfig {
-        change: ConfigMutation::Settings(Box::new(ConfigPatch::between(
-            &core.preferences.checkpoint(),
-            &config,
-        ))),
-    })
-    .unwrap();
+    core.command(settings_command(&core, &config)).unwrap();
     assert_eq!(
         Config::load(&core.state.configuration.config_path)
             .unwrap()
@@ -1854,14 +1650,7 @@ fn configure_saved_but_disconnected_audio_retains_desired_settings() {
     core.transport.history_cursor = 2;
     let expected = config.clone();
 
-    let error = core
-        .command(Command::MutateConfig {
-            change: ConfigMutation::Settings(Box::new(ConfigPatch::between(
-                &core.preferences.checkpoint(),
-                &config,
-            ))),
-        })
-        .unwrap_err();
+    let error = core.command(settings_command(&core, &config)).unwrap_err();
 
     assert!(
         error
@@ -1890,8 +1679,7 @@ fn configure_saved_but_disconnected_audio_retains_desired_settings() {
 
 #[test]
 fn visualization_enabled_toggle_commits_without_accessing_unwritable_config_path() {
-    let (_directory, mut core) = fixture();
-    let _audio = recording_audio(&mut core);
+    let (_directory, mut core, _audio) = recording_fixture();
     let previous = core.preferences.settings().visualization_enabled;
     std::fs::create_dir(&core.state.configuration.config_path).unwrap();
     core.mutate_config(ConfigMutation::ToggleVisualization)
@@ -1945,8 +1733,7 @@ fn ffmpeg_external_load_result_survives_runtime_disable_and_reenable() {
     }
     #[cfg(feature = "ffmpeg")]
     assert_eq!(audio::ffmpeg_status(true), audio::FfmpegStatus::NotLoaded);
-    let (directory, mut core) = fixture();
-    let _audio = recording_audio(&mut core);
+    let (directory, mut core, _audio) = recording_fixture();
     edit_preferences(&mut core, |config| config.ffmpeg_enabled = false);
     core.refresh_ffmpeg_status();
     let (handle, control, worker, _publications) = navigation_runtime(core);
@@ -1963,7 +1750,7 @@ fn ffmpeg_external_load_result_survives_runtime_disable_and_reenable() {
         };
         let ack = futures::executor::block_on(handle.operation_ack_async(
             Operation::Command(Command::MutateConfig {
-                change: ConfigMutation::Settings(Box::new(ConfigPatch::between(&baseline, &draft))),
+                change: settings_patch(&baseline, &draft),
             }),
             Duration::from_secs(5),
         ));
@@ -2028,13 +1815,7 @@ fn configure_shuffle_keeps_current_occurrence_as_history_start() {
     core.command(Command::Pause).unwrap();
     let mut config = core.preferences.settings().as_ref().clone();
     config.shuffle = true;
-    core.command(Command::MutateConfig {
-        change: ConfigMutation::Settings(Box::new(ConfigPatch::between(
-            &core.preferences.checkpoint(),
-            &config,
-        ))),
-    })
-    .unwrap();
+    core.command(settings_command(&core, &config)).unwrap();
     // Choose a non-adjacent draw deterministically, then reapply the same mode.
     core.start(next, QueueHistory::Record).unwrap();
     core.command(Command::Pause).unwrap();

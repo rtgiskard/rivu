@@ -11,6 +11,15 @@ pub(super) fn dispatch_wait(core: &mut Core, requests: &mpsc::Receiver<Request>)
     )));
 }
 
+fn scanning_fixture() -> (tempfile::TempDir, Core, u64) {
+    let (directory, mut core) = fixture();
+    let path = directory.path().join("1.wav");
+    write_pcm(&path);
+    core.scan(vec![path], false).unwrap();
+    let id = core.active_scan.as_ref().unwrap().status.id;
+    (directory, core, id)
+}
+
 fn finish_scan(core: &mut Core) {
     while core.active_scan.is_some() {
         let event = core.scan_rx.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -35,11 +44,7 @@ pub(super) fn processing_completion(core: &mut Core) -> rivu_processing::Event {
 #[test]
 fn registration_and_completion_are_serialized_in_either_order() {
     for complete_before_dispatch in [false, true] {
-        let (directory, mut core) = fixture();
-        let path = directory.path().join("1.wav");
-        write_pcm(&path);
-        core.scan(vec![path], false).unwrap();
-        let id = core.active_scan.as_ref().unwrap().status.id;
+        let (_directory, mut core, id) = scanning_fixture();
         let (handle, requests) = wait_handle(&core);
         let mut wait = Box::pin(handle.wait_task(TaskTarget::Scan { id }));
         assert!(wait.as_mut().now_or_never().is_none());
@@ -75,11 +80,7 @@ fn registration_and_completion_are_serialized_in_either_order() {
 
 #[test]
 fn worker_completion_does_not_return_before_scan_owner_commits_state() {
-    let (directory, mut core) = fixture();
-    let path = directory.path().join("1.wav");
-    write_pcm(&path);
-    core.scan(vec![path], false).unwrap();
-    let id = core.active_scan.as_ref().unwrap().status.id;
+    let (_directory, mut core, id) = scanning_fixture();
     let saved = loop {
         let event = core.scan_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         if matches!(event, ScanEvent::Saved(_)) {
@@ -117,11 +118,7 @@ fn worker_completion_does_not_return_before_scan_owner_commits_state() {
 #[test]
 fn waiter_capacity_is_bounded_and_drop_recovers_it_without_owner_work() {
     for activated in [false, true] {
-        let (directory, mut core) = fixture();
-        let path = directory.path().join("1.wav");
-        write_pcm(&path);
-        core.scan(vec![path], false).unwrap();
-        let id = core.active_scan.as_ref().unwrap().status.id;
+        let (_directory, mut core, id) = scanning_fixture();
         let (handle, requests) = wait_handle(&core);
         let mut waits = Vec::new();
         for _ in 0..MAX_TASK_WAITERS {
@@ -162,11 +159,7 @@ fn waiter_capacity_is_bounded_and_drop_recovers_it_without_owner_work() {
 
 #[test]
 fn dropping_an_active_wait_does_not_cancel_processing() {
-    let (directory, mut core) = fixture();
-    processing::source(directory.path());
-    let id = core
-        .start_processing(1, ProcessingOperation::Denoise, None)
-        .unwrap();
+    let (_directory, mut core, id) = processing::denoising_fixture();
     let (handle, requests) = wait_handle(&core);
     let mut wait = Box::pin(handle.wait_task(TaskTarget::Processing { id }));
     assert!(wait.as_mut().now_or_never().is_none());
@@ -191,11 +184,7 @@ fn dropping_an_active_wait_does_not_cancel_processing() {
 
 #[test]
 fn processing_worker_phase_and_result_cannot_publish_a_terminal_reply_early() {
-    let (directory, mut core) = fixture();
-    processing::source(directory.path());
-    let id = core
-        .start_processing(1, ProcessingOperation::Denoise, None)
-        .unwrap();
+    let (directory, mut core, id) = processing::denoising_fixture();
     let completion = processing_completion(&mut core);
     assert!(matches!(
         completion,
@@ -230,11 +219,7 @@ fn processing_worker_phase_and_result_cannot_publish_a_terminal_reply_early() {
 
 #[test]
 fn shutdown_publishes_processing_cancellation_before_reply() {
-    let (directory, mut core) = fixture();
-    processing::source(directory.path());
-    let id = core
-        .start_processing(1, ProcessingOperation::Denoise, None)
-        .unwrap();
+    let (_directory, mut core, id) = processing::denoising_fixture();
     let (handle, requests) = wait_handle(&core);
     let target = TaskTarget::Processing { id };
     let mut waits = Vec::new();
@@ -272,10 +257,7 @@ fn shutdown_publishes_processing_cancellation_before_reply() {
 
 #[test]
 fn unknown_and_expired_waits_are_errors_and_core_drop_retires_pending_waits() {
-    let (directory, mut core) = fixture();
-    let path = directory.path().join("1.wav");
-    write_pcm(&path);
-    core.scan(vec![path], false).unwrap();
+    let (_directory, mut core, _) = scanning_fixture();
     finish_scan(&mut core);
     let status = core.scan_results.back().unwrap().clone();
     for id in 2..=MAX_RETAINED_SCAN_RESULTS as u64 + 1 {

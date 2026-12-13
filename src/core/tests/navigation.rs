@@ -6,12 +6,24 @@ fn navigation_fixture(status: PlaybackStatus) -> (tempfile::TempDir, Core) {
         std::fs::write(directory.path().join(format!("{id}.wav")), []).unwrap();
     }
     let id = core.store.queue_id_at(1).unwrap().unwrap();
-    pending(&mut core, id);
+    select_occurrence(&mut core, id, status);
+    (directory, core)
+}
+
+fn select_occurrence(core: &mut Core, queue_id: u64, status: PlaybackStatus) {
+    pending(core, queue_id);
     core.state.playback.status = status;
     if status == PlaybackStatus::Stopped {
         core.transport.session = None;
     }
-    (directory, core)
+}
+
+fn autoplay_fixture() -> (tempfile::TempDir, Core, Receiver<AudioCommand>) {
+    let (directory, mut core) = navigation_fixture(PlaybackStatus::Playing);
+    edit_preferences(&mut core, |config| config.repeat = RepeatMode::All);
+    let commands = recording_audio(&mut core);
+    natural_end(&mut core);
+    (directory, core, commands)
 }
 
 fn assert_navigation_audio(
@@ -63,8 +75,7 @@ fn navigation_commands_preserve_execution_status_and_occurrence_selection() {
                 .track(core.store.queue_track_id(expected).unwrap())
                 .unwrap()
                 .path;
-            let commands = recording_audio(&mut core);
-            let port = audio_port(&mut core);
+            let (commands, port) = recording_audio_with_port(&mut core);
             let (handle, control, worker, publications) = navigation_runtime(core);
             let ack = futures::executor::block_on(handle.request_ack(command));
             assert!(ack.is_success(), "{:?}", ack.error());
@@ -106,15 +117,10 @@ fn pause_accepted_before_queued_eof_keeps_next_and_repeat_one_paused() {
             .unwrap()
             .unwrap();
         let generation = core.transport.generation;
-        let commands = recording_audio(&mut core);
-        let port = audio_port(&mut core);
+        let (commands, port) = recording_audio_with_port(&mut core);
         core.command(Command::Pause).unwrap();
-        core.audio_event(AudioEvent::Ended {
-            generation,
-            completed_duration: None,
-            bitrate_bps: None,
-        })
-        .unwrap();
+        core.audio_event(ended_event(generation, None, None))
+            .unwrap();
         assert_eq!(core.state.playback.status, PlaybackStatus::Paused);
         assert_eq!(core.state.queue.current_id, Some(expected));
         assert!(matches!(
@@ -125,12 +131,8 @@ fn pause_accepted_before_queued_eof_keeps_next_and_repeat_one_paused() {
                 AudioCommand::Load { paused: true, .. }
             ]
         ));
-        core.audio_event(AudioEvent::Ended {
-            generation,
-            completed_duration: None,
-            bitrate_bps: None,
-        })
-        .unwrap();
+        core.audio_event(ended_event(generation, None, None))
+            .unwrap();
         assert_eq!(core.state.queue.current_id, Some(expected));
         assert_eq!(core.state.playback.status, PlaybackStatus::Paused);
     }
@@ -182,8 +184,7 @@ fn invalid_seek_ack_preserves_paused_playback_and_valid_seek_stays_paused() {
     let (_directory, mut core) = navigation_fixture(PlaybackStatus::Paused);
     core.state.playback.position = 0.25;
     let revision = core.state.playback.seek_revision;
-    let commands = recording_audio(&mut core);
-    let port = audio_port(&mut core);
+    let (commands, port) = recording_audio_with_port(&mut core);
     let (handle, control, worker, _) = navigation_runtime(core);
     for seconds in [f64::NAN, f64::INFINITY, -1.0, 1e300, i64::MAX as f64] {
         let ack = futures::executor::block_on(handle.request_ack(Command::Seek { seconds }));
@@ -212,8 +213,7 @@ fn invalid_seek_ack_preserves_paused_playback_and_valid_seek_stays_paused() {
 fn backend_seek_rejection_restores_paused_position_without_stopping() {
     for opened in [false, true] {
         let (_directory, mut core) = navigation_fixture(PlaybackStatus::Paused);
-        let commands = recording_audio(&mut core);
-        let port = audio_port(&mut core);
+        let (commands, port) = recording_audio_with_port(&mut core);
         if opened {
             started(&mut core, Some(20.0)).unwrap();
         }
@@ -269,21 +269,16 @@ fn rejected_seek_progress_uses_settled_intent_not_published_clock_revision() {
     .unwrap();
     let correction_revision = core.state.playback.seek_revision;
     assert_ne!(correction_revision, revision);
-    core.audio_event(AudioEvent::Progress {
-        generation: core.transport.generation,
-        seek_revision: 0,
-        position_seconds: 0.125,
-        listened_seconds: 0.75,
-    })
-    .unwrap();
+    core.audio_event(progress_event(core.transport.generation, 0, 0.125, 0.75))
+        .unwrap();
     assert_eq!(core.state.playback.position, 0.25);
     assert_eq!(core.transport.session.as_ref().unwrap().heard, 0.75);
-    core.audio_event(AudioEvent::Progress {
-        generation: core.transport.generation,
-        seek_revision: revision,
-        position_seconds: 0.5,
-        listened_seconds: 1.0,
-    })
+    core.audio_event(progress_event(
+        core.transport.generation,
+        revision,
+        0.5,
+        1.0,
+    ))
     .unwrap();
     assert_eq!(core.state.playback.position, 0.5);
     assert_eq!(core.transport.session.as_ref().unwrap().heard, 1.0);
@@ -316,11 +311,7 @@ fn drained_eof_after_seek_rejection_advances_once_or_stops_at_queue_end() {
             message: "Target exceeds the opened backend timebase".into(),
         })
         .unwrap();
-        let ended = AudioEvent::Ended {
-            generation,
-            completed_duration: None,
-            bitrate_bps: None,
-        };
+        let ended = ended_event(generation, None, None);
         core.audio_event(ended.clone()).unwrap();
         core.audio_event(ended).unwrap();
         if last {
@@ -340,8 +331,7 @@ fn drained_eof_after_seek_rejection_advances_once_or_stops_at_queue_end() {
 #[test]
 fn old_seek_rejections_cannot_roll_back_newer_seek_or_generation() {
     let (_directory, mut core) = navigation_fixture(PlaybackStatus::Paused);
-    let commands = recording_audio(&mut core);
-    let port = audio_port(&mut core);
+    let (commands, port) = recording_audio_with_port(&mut core);
     core.command(Command::Seek { seconds: 1e16 }).unwrap();
     let rejected_revision = core.state.playback.seek_revision;
     core.command(Command::Seek { seconds: 0.5 }).unwrap();
@@ -412,8 +402,7 @@ fn old_seek_rejections_cannot_roll_back_newer_seek_or_generation() {
 fn queued_pause_is_authoritative_for_navigation_not_the_callers_snapshot() {
     let (_directory, mut core) = navigation_fixture(PlaybackStatus::Playing);
     let expected = core.store.queue_id_at(2).unwrap().unwrap();
-    let commands = recording_audio(&mut core);
-    let port = audio_port(&mut core);
+    let (commands, port) = recording_audio_with_port(&mut core);
     let (handle, control, worker, publications) = navigation_runtime(core);
     assert_eq!(
         handle.mpris_snapshot().playback.status,
@@ -452,16 +441,11 @@ fn shuffle_previous_preserves_status_and_follows_occurrence_history() {
     for status in [PlaybackStatus::Paused, PlaybackStatus::Stopped] {
         let (_directory, mut core) = navigation_fixture(status);
         let ids = core.store.queue_ids().unwrap();
-        pending(&mut core, ids[3]);
-        core.state.playback.status = status;
-        if status == PlaybackStatus::Stopped {
-            core.transport.session = None;
-        }
+        select_occurrence(&mut core, ids[3], status);
         edit_preferences(&mut core, |config| config.shuffle = true);
         core.transport.history = vec![ids[0], ids[2], ids[3]];
         core.transport.history_cursor = 3;
-        let commands = recording_audio(&mut core);
-        let port = audio_port(&mut core);
+        let (commands, port) = recording_audio_with_port(&mut core);
         let (handle, control, worker, publications) = navigation_runtime(core);
         for expected in [ids[2], ids[0]] {
             assert!(
@@ -516,15 +500,10 @@ fn preserving_navigation_reuses_repeat_and_single_occurrence_shuffle_selection()
             } else {
                 core.store.queue_id_at(1).unwrap().unwrap()
             };
-            pending(&mut core, current);
-            core.state.playback.status = status;
-            if status == PlaybackStatus::Stopped {
-                core.transport.session = None;
-            }
+            select_occurrence(&mut core, current, status);
             edit_preferences(&mut core, |config| config.shuffle = shuffle);
             edit_preferences(&mut core, |config| config.repeat = repeat);
-            let commands = recording_audio(&mut core);
-            let port = audio_port(&mut core);
+            let (commands, port) = recording_audio_with_port(&mut core);
             let (handle, control, worker, publications) = navigation_runtime(core);
             assert!(futures::executor::block_on(handle.request_ack(Command::Next)).is_success());
             let snapshot = handle.mpris_snapshot();
@@ -549,7 +528,19 @@ fn preserving_navigation_reuses_repeat_and_single_occurrence_shuffle_selection()
 }
 
 #[test]
-fn previous_without_predecessor_preserves_position_and_status() {
+fn previous_without_a_predecessor_preserves_the_source_and_position() {
+    #[track_caller]
+    fn check(core: &mut Core, current: u64, status: PlaybackStatus) {
+        let generation = core.transport.generation;
+        let (commands, port) = recording_audio_with_port(core);
+        core.command(Command::Previous).unwrap();
+        assert_eq!(core.state.queue.current_id, Some(current));
+        assert_eq!(core.state.playback.status, status);
+        assert_eq!(core.state.playback.position, 4.0);
+        assert_eq!(core.transport.generation, generation);
+        assert!(recorded_audio(&port, &commands).is_empty());
+    }
+
     for status in [
         PlaybackStatus::Stopped,
         PlaybackStatus::Paused,
@@ -557,37 +548,34 @@ fn previous_without_predecessor_preserves_position_and_status() {
     ] {
         for shuffle in [false, true] {
             let (_directory, mut core) = navigation_fixture(status);
-            let current = core.store.queue_id_at(0).unwrap().unwrap();
-            pending(&mut core, current);
-            core.state.playback.status = status;
-            if status == PlaybackStatus::Stopped {
-                core.transport.session = None;
-            }
+            let first = core.store.queue_id_at(0).unwrap().unwrap();
+            select_occurrence(&mut core, first, status);
             core.state.playback.position = 4.0;
             edit_preferences(&mut core, |config| config.shuffle = shuffle);
-            let commands = recording_audio(&mut core);
-            let port = audio_port(&mut core);
-            core.command(Command::Previous).unwrap();
-            assert_eq!(core.state.queue.current_id, Some(current));
-            assert_eq!(core.state.playback.status, status);
-            assert_eq!(core.state.playback.position, 4.0);
-            assert!(recorded_audio(&port, &commands).is_empty());
+            check(&mut core, first, status);
+        }
+        // An exhausted shuffle history must not fall back to the physical predecessor.
+        for recorded in [false, true] {
+            let (_directory, mut core) = navigation_fixture(status);
+            let current = core.state.queue.current_id.unwrap();
+            assert!(core.state.queue.current_position.unwrap() > 0);
+            edit_preferences(&mut core, |config| config.shuffle = true);
+            if recorded {
+                core.transport.record_history(current);
+            }
+            core.state.playback.position = 4.0;
+            check(&mut core, current, status);
         }
     }
 }
 
 #[test]
 fn ended_missing_next_stops_and_resume_attempts_a_load() {
-    let (_directory, mut core) = fixture();
-    playing(&mut core, 1);
+    let (_directory, mut core) = playing_fixture(1);
     core.state.playback.position = 10.0;
     let generation = core.transport.generation;
     let error = core
-        .audio_event(AudioEvent::Ended {
-            generation,
-            completed_duration: None,
-            bitrate_bps: None,
-        })
+        .audio_event(ended_event(generation, None, None))
         .unwrap_err();
     assert!(error.to_string().contains("2.wav"));
     assert_eq!(core.state.playback.status, PlaybackStatus::Stopped);
@@ -598,13 +586,8 @@ fn ended_missing_next_stops_and_resume_attempts_a_load() {
     assert!(core.transport.session.is_none());
     assert_eq!(core.store.history(1).unwrap()[0].track_id, 1);
     assert_ne!(core.transport.generation, generation);
-    core.audio_event(AudioEvent::Progress {
-        generation,
-        seek_revision: 0,
-        position_seconds: 10.0,
-        listened_seconds: 10.0,
-    })
-    .unwrap();
+    core.audio_event(progress_event(generation, 0, 10.0, 10.0))
+        .unwrap();
     assert_eq!(core.state.playback.position, 0.0);
     // Resume must try to reopen the selected track, not send Pause(false)
     // to an empty worker and falsely report playing.
@@ -649,15 +632,7 @@ fn decoder_open_failures_stop_at_manual_and_automatic_targets() {
         for hint in [DecoderHint::Ffmpeg, DecoderHint::Native] {
             let (directory, mut core) = fixture();
             std::fs::write(directory.path().join("2.wav"), b"invalid audio").unwrap();
-            core.command(Command::EditTrack {
-                track_id: 2,
-                title: None,
-                artist: None,
-                album: None,
-                decoder_hint: Some(hint),
-                release_date: None,
-            })
-            .unwrap();
+            core.command(edit_decoder(2, hint)).unwrap();
             core.engine
                 .send(AudioCommand::FfmpegEnabled(false))
                 .unwrap();
@@ -665,12 +640,8 @@ fn decoder_open_failures_stop_at_manual_and_automatic_targets() {
             core.state.playback.position = 4.0;
             let generation = core.transport.generation;
             if natural {
-                core.audio_event(AudioEvent::Ended {
-                    generation,
-                    completed_duration: None,
-                    bitrate_bps: None,
-                })
-                .unwrap();
+                core.audio_event(ended_event(generation, None, None))
+                    .unwrap();
             } else {
                 core.command(Command::Next).unwrap();
             }
@@ -708,8 +679,7 @@ fn decoder_open_failures_stop_at_manual_and_automatic_targets() {
 
 #[test]
 fn repeat_one_only_repeats_natural_end_and_repeat_all_revisits_singleton() {
-    let (_directory, mut core) = fixture();
-    playing(&mut core, 1);
+    let (_directory, mut core) = playing_fixture(1);
     edit_preferences(&mut core, |config| config.repeat = RepeatMode::One);
     missing(&mut core, Command::Next, 2);
     // The failed manual navigation stopped playback; model a new active source
@@ -717,11 +687,7 @@ fn repeat_one_only_repeats_natural_end_and_repeat_all_revisits_singleton() {
     playing(&mut core, 1);
     let generation = core.transport.generation;
     let error = core
-        .audio_event(AudioEvent::Ended {
-            generation,
-            completed_duration: None,
-            bitrate_bps: None,
-        })
+        .audio_event(ended_event(generation, None, None))
         .unwrap_err();
     assert!(format!("{error:#}").contains("Missing audio file"));
     assert_eq!(core.state.playback.status, PlaybackStatus::Stopped);
@@ -1005,8 +971,7 @@ fn mpris_over_end_seek_recovers_an_appended_old_tail_without_replaying_enqueue()
         let saved = core.store.queue_ids().unwrap();
         assert_eq!(saved.len(), 6);
         let revision = core.state.queue.revision;
-        let commands = recording_audio(&mut core);
-        let port = audio_port(&mut core);
+        let (commands, port) = recording_audio_with_port(&mut core);
         let seek = |core: &mut Core, offset| {
             operation_ack(
                 core,
@@ -1051,8 +1016,7 @@ fn mpris_over_end_seek_recovers_a_surviving_tail_after_committed_removal() {
     let connection = committed_queue_scalar_refresh_failure(&mut core, directory.path());
     repair_queue_scalar(&connection);
     let generation = core.transport.generation;
-    let commands = recording_audio(&mut core);
-    let port = audio_port(&mut core);
+    let (commands, port) = recording_audio_with_port(&mut core);
     let ack = operation_ack(
         &mut core,
         Operation::MprisSeek {
@@ -1123,12 +1087,8 @@ fn stale_queue_natural_eof_recovers_order_and_keeps_paused_intent() {
         let connection = committed_queue_scalar_refresh_failure(&mut core, directory.path());
         repair_queue_scalar(&connection);
         let _commands = recording_audio(&mut core);
-        core.audio_event(AudioEvent::Ended {
-            generation: core.transport.generation,
-            completed_duration: None,
-            bitrate_bps: None,
-        })
-        .unwrap();
+        core.audio_event(ended_event(core.transport.generation, None, None))
+            .unwrap();
         assert!(!core.transport.projection_stale);
         assert_eq!(core.state.queue.current_id, Some(4));
         assert_eq!(core.state.queue.total, 3);
@@ -1175,8 +1135,7 @@ fn allow_queue_selection(connection: &rusqlite::Connection) {
 #[test]
 fn stopped_navigation_write_failure_preserves_new_occurrence_until_dedup_can_commit() {
     let (directory, mut core) = navigation_fixture(PlaybackStatus::Stopped);
-    let commands = recording_audio(&mut core);
-    let port = audio_port(&mut core);
+    let (commands, port) = recording_audio_with_port(&mut core);
     let connection = reject_queue_selection(directory.path());
     assert!(core.command(Command::Next).is_err());
     assert_eq!(core.state.queue.current_id, Some(3));
@@ -1263,8 +1222,7 @@ fn accepted_load_survives_selection_save_failure_and_late_projection() {
     let old_source = core.transport.generation;
     let old_selection = core.store.queue_projection().unwrap().current_id;
     let delayed = core.read_queue_projection();
-    let commands = recording_audio(&mut core);
-    let port = audio_port(&mut core);
+    let (commands, port) = recording_audio_with_port(&mut core);
     let connection = reject_queue_selection(directory.path());
     assert!(core.start(3, QueueHistory::Record).is_err());
     let source = core.transport.generation;
@@ -1295,12 +1253,8 @@ fn accepted_load_survives_selection_save_failure_and_late_projection() {
         recorded_audio(&port, &commands).is_empty(),
         "selection recovery must not replay Load"
     );
-    core.audio_event(AudioEvent::Ended {
-        generation: old_source,
-        completed_duration: None,
-        bitrate_bps: None,
-    })
-    .unwrap();
+    core.audio_event(ended_event(old_source, None, None))
+        .unwrap();
     assert_eq!(core.state.queue.current_id, Some(3));
     assert_eq!(core.state.playback.status, PlaybackStatus::Playing);
 }
@@ -1337,15 +1291,10 @@ fn manual_tail_next_preserves_source_while_natural_eof_stops() {
             .queue_id_at(core.state.queue.total - 1)
             .unwrap()
             .unwrap();
-        pending(&mut core, tail);
-        core.state.playback.status = status;
-        if status == PlaybackStatus::Stopped {
-            core.transport.session = None;
-        }
+        select_occurrence(&mut core, tail, status);
         core.state.playback.position = 4.0;
         let generation = core.transport.generation;
-        let commands = recording_audio(&mut core);
-        let port = audio_port(&mut core);
+        let (commands, port) = recording_audio_with_port(&mut core);
         core.command(Command::Next).unwrap();
         assert_eq!(core.state.queue.current_id, Some(tail));
         assert_eq!(core.state.playback.status, status);
@@ -1353,12 +1302,8 @@ fn manual_tail_next_preserves_source_while_natural_eof_stops() {
         assert_eq!(core.transport.generation, generation);
         assert!(recorded_audio(&port, &commands).is_empty());
         if status != PlaybackStatus::Stopped {
-            core.audio_event(AudioEvent::Ended {
-                generation,
-                completed_duration: Some(10.0),
-                bitrate_bps: None,
-            })
-            .unwrap();
+            core.audio_event(ended_event(generation, Some(10.0), None))
+                .unwrap();
             assert_eq!(core.state.playback.status, PlaybackStatus::Stopped);
             assert_eq!(core.state.playback.position, 0.0);
             assert_eq!(core.state.queue.current_id, Some(tail));
@@ -1375,8 +1320,7 @@ fn empty_navigation_and_resume_do_not_send_audio_commands() {
     let (_directory, mut core) = fixture();
     core.command(Command::ClearQueue).unwrap();
     let generation = core.transport.generation;
-    let commands = recording_audio(&mut core);
-    let port = audio_port(&mut core);
+    let (commands, port) = recording_audio_with_port(&mut core);
     for command in [Command::Next, Command::Previous, Command::Resume] {
         let ack = operation_ack(&mut core, Operation::Command(command));
         assert!(ack.is_success(), "{:?}", ack.error());
@@ -1385,35 +1329,6 @@ fn empty_navigation_and_resume_do_not_send_audio_commands() {
         assert_eq!(core.transport.generation, generation);
         assert!(core.state.system.last_error.is_none());
         assert!(recorded_audio(&port, &commands).is_empty());
-    }
-}
-
-#[test]
-fn shuffle_history_exhaustion_never_falls_back_to_physical_predecessor() {
-    for status in [
-        PlaybackStatus::Playing,
-        PlaybackStatus::Paused,
-        PlaybackStatus::Stopped,
-    ] {
-        for recorded in [false, true] {
-            let (_directory, mut core) = navigation_fixture(status);
-            let current = core.state.queue.current_id.unwrap();
-            assert!(core.state.queue.current_position.unwrap() > 0);
-            edit_preferences(&mut core, |config| config.shuffle = true);
-            if recorded {
-                core.transport.record_history(current);
-            }
-            core.state.playback.position = 4.0;
-            let generation = core.transport.generation;
-            let commands = recording_audio(&mut core);
-            let port = audio_port(&mut core);
-            core.command(Command::Previous).unwrap();
-            assert_eq!(core.state.queue.current_id, Some(current));
-            assert_eq!(core.state.playback.status, status);
-            assert_eq!(core.state.playback.position, 4.0);
-            assert_eq!(core.transport.generation, generation);
-            assert!(recorded_audio(&port, &commands).is_empty());
-        }
     }
 }
 
@@ -1444,8 +1359,7 @@ fn stopped_resume_preserves_history_cursor_and_forward_visits_but_explicit_play_
 #[test]
 fn queued_resume_uses_execution_status_and_playing_resume_is_a_noop() {
     let (_directory, mut core) = navigation_fixture(PlaybackStatus::Playing);
-    let commands = recording_audio(&mut core);
-    let port = audio_port(&mut core);
+    let (commands, port) = recording_audio_with_port(&mut core);
     let (handle, control, worker, _) = navigation_runtime(core);
     handle.send(Command::Pause).unwrap();
     assert!(futures::executor::block_on(handle.request_ack(Command::Resume)).is_success());
@@ -1467,8 +1381,7 @@ fn queued_resume_uses_execution_status_and_playing_resume_is_a_noop() {
 fn mpris_set_position_uses_execution_duration_and_ignores_stale_or_stopped_occurrences() {
     let (_directory, mut core) = navigation_fixture(PlaybackStatus::Paused);
     let queue_id = core.state.queue.current_id.unwrap();
-    let commands = recording_audio(&mut core);
-    let port = audio_port(&mut core);
+    let (commands, port) = recording_audio_with_port(&mut core);
     let intent = Operation::MprisSetPosition {
         queue_id,
         position: 5_000_001,
@@ -1548,8 +1461,7 @@ fn mpris_set_position_allows_unknown_duration_without_queue_recovery() {
     core.state.playback.status = PlaybackStatus::Paused;
     core.transport.selection_pending = true;
     core.transport.projection_stale = true;
-    let commands = recording_audio(&mut core);
-    let port = audio_port(&mut core);
+    let (commands, port) = recording_audio_with_port(&mut core);
     assert!(
         operation_ack(
             &mut core,
@@ -1571,12 +1483,8 @@ fn mpris_set_position_allows_unknown_duration_without_queue_recovery() {
 }
 
 fn natural_end(core: &mut Core) {
-    core.audio_event(AudioEvent::Ended {
-        generation: core.transport.generation,
-        completed_duration: None,
-        bitrate_bps: None,
-    })
-    .unwrap();
+    core.audio_event(ended_event(core.transport.generation, None, None))
+        .unwrap();
 }
 
 /// Report each missing source the way the decoder would, until one loads.
@@ -1649,8 +1557,7 @@ fn all_missing_autoplay_is_bounded_by_occurrence_and_preserves_last_failure() {
         });
         playing(&mut core, 1);
         core.transport.reset_history();
-        let commands = recording_audio(&mut core);
-        let port = audio_port(&mut core);
+        let (commands, port) = recording_audio_with_port(&mut core);
         natural_end(&mut core);
         fail_missing_sources(&mut core);
         let audio = recorded_audio(&port, &commands);
@@ -1732,8 +1639,7 @@ fn shuffle_autoplay_scan_interleaves_commands_and_rechecks_queue_structure() {
         config.shuffle = false;
     });
     playing(&mut core, 1);
-    let commands = recording_audio(&mut core);
-    let port = audio_port(&mut core);
+    let (commands, port) = recording_audio_with_port(&mut core);
     natural_end(&mut core);
     // Change queue structure after the first draw so exhaustion must be
     // confirmed against live occurrences rather than the original count.
@@ -1847,15 +1753,8 @@ fn real_decoder_autoplay_visits_each_bad_occurrence_once() {
                     b"invalid audio",
                 )
                 .unwrap();
-                core.command(Command::EditTrack {
-                    track_id,
-                    title: None,
-                    artist: None,
-                    album: None,
-                    decoder_hint: Some(DecoderHint::Native),
-                    release_date: None,
-                })
-                .unwrap();
+                core.command(edit_decoder(track_id, DecoderHint::Native))
+                    .unwrap();
             }
             core.engine
                 .send(AudioCommand::FfmpegEnabled(false))
@@ -1910,10 +1809,7 @@ fn paused_autoplay_source_failure_stays_paused_and_other_failure_stops() {
         audio::AudioFailureKind::Source,
         audio::AudioFailureKind::Other,
     ] {
-        let (_directory, mut core) = navigation_fixture(PlaybackStatus::Playing);
-        edit_preferences(&mut core, |config| config.repeat = RepeatMode::All);
-        let _commands = recording_audio(&mut core);
-        natural_end(&mut core);
+        let (_directory, mut core, _commands) = autoplay_fixture();
         let failed = core.state.queue.current_id;
         core.command(Command::Pause).unwrap();
         fail_current_source(&mut core, kind);
@@ -1947,10 +1843,7 @@ fn manual_controls_cancel_autoplay_and_late_source_failure_cannot_advance() {
         Command::Previous,
         Command::PlayQueue { queue_id: 1 },
     ] {
-        let (_directory, mut core) = navigation_fixture(PlaybackStatus::Playing);
-        edit_preferences(&mut core, |config| config.repeat = RepeatMode::All);
-        let _commands = recording_audio(&mut core);
-        natural_end(&mut core);
+        let (_directory, mut core, _commands) = autoplay_fixture();
         let stale_generation = core.transport.generation;
         core.command(command).unwrap();
         let selected = core.state.queue.current_id;
@@ -1973,10 +1866,7 @@ fn manual_controls_cancel_autoplay_and_late_source_failure_cannot_advance() {
 
 #[test]
 fn repeat_off_selected_during_autoplay_cancels_source_skipping() {
-    let (_directory, mut core) = navigation_fixture(PlaybackStatus::Playing);
-    edit_preferences(&mut core, |config| config.repeat = RepeatMode::All);
-    let _commands = recording_audio(&mut core);
-    natural_end(&mut core);
+    let (_directory, mut core, _commands) = autoplay_fixture();
     let failed = core.state.queue.current_id;
     core.command(Command::Repeat {
         mode: RepeatMode::Off,
@@ -2041,15 +1931,8 @@ fn repeat_modes_never_skip_real_decoder_failure_after_manual_navigation() {
                 b"invalid audio",
             )
             .unwrap();
-            core.command(Command::EditTrack {
-                track_id,
-                title: None,
-                artist: None,
-                album: None,
-                decoder_hint: Some(DecoderHint::Native),
-                release_date: None,
-            })
-            .unwrap();
+            core.command(edit_decoder(track_id, DecoderHint::Native))
+                .unwrap();
             core.engine
                 .send(AudioCommand::FfmpegEnabled(false))
                 .unwrap();
@@ -2089,11 +1972,7 @@ fn failed_repeat_one_stops_on_its_occurrence_without_skipping() {
     playing(&mut core, 5);
     let _commands = recording_audio(&mut core);
     let error = core
-        .audio_event(AudioEvent::Ended {
-            generation: core.transport.generation,
-            completed_duration: None,
-            bitrate_bps: None,
-        })
+        .audio_event(ended_event(core.transport.generation, None, None))
         .unwrap_err();
     assert!(format!("{error:#}").contains("Missing audio file"));
     assert_eq!(core.state.queue.current_id, Some(5));
@@ -2103,10 +1982,7 @@ fn failed_repeat_one_stops_on_its_occurrence_without_skipping() {
 
 #[test]
 fn a_started_source_begins_a_fresh_bounded_search_on_later_read_failure() {
-    let (_directory, mut core) = navigation_fixture(PlaybackStatus::Playing);
-    edit_preferences(&mut core, |config| config.repeat = RepeatMode::All);
-    let _commands = recording_audio(&mut core);
-    natural_end(&mut core);
+    let (_directory, mut core, _commands) = autoplay_fixture();
     fail_current_source(&mut core, audio::AudioFailureKind::Source);
     core.audio_event(started_event(&core, Some(10.0))).unwrap();
     fail_current_source(&mut core, audio::AudioFailureKind::Source);
@@ -2150,7 +2026,7 @@ fn unavailable_music_folder_stops_instead_of_skipping() {
         edit_preferences(&mut core, |config| {
             config.library_roots = vec![volume.clone()]
         });
-        let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+        let connection = open_library(directory.path());
         for id in 2..=4 {
             let path = volume.join(format!("{id}.wav"));
             connection
@@ -2201,8 +2077,7 @@ fn maintenance_deferred_autoplay_uses_pause_and_resume_intent() {
         if expected == PlaybackStatus::Playing {
             core.command(Command::Pause).unwrap();
         }
-        let commands = recording_audio(&mut core);
-        let port = audio_port(&mut core);
+        let (commands, port) = recording_audio_with_port(&mut core);
         natural_end(&mut core);
         fail_missing_sources(&mut core);
         assert_eq!(core.state.current_track().unwrap().id, 3);
@@ -2225,10 +2100,7 @@ fn maintenance_deferred_autoplay_uses_pause_and_resume_intent() {
 #[test]
 fn admitted_manual_seek_cancels_autoplay_but_invalid_seek_does_not() {
     for seconds in [f64::NAN, 0.5] {
-        let (_directory, mut core) = navigation_fixture(PlaybackStatus::Playing);
-        edit_preferences(&mut core, |config| config.repeat = RepeatMode::All);
-        let _commands = recording_audio(&mut core);
-        natural_end(&mut core);
+        let (_directory, mut core, _commands) = autoplay_fixture();
         let selected = core.state.queue.current_id;
         assert_eq!(core.seek(seconds).is_ok(), seconds.is_finite());
         fail_current_source(&mut core, audio::AudioFailureKind::Source);

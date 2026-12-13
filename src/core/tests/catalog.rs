@@ -4,7 +4,7 @@ use rivu_protocol::response::TaskLookup;
 
 #[test]
 fn committed_scan_invalidates_before_failed_refresh() {
-    let (directory, mut core) = fixture_with_database(Some(10.0));
+    let (directory, mut core) = fixture();
     let track = core.track(1).unwrap();
     let path = track.path.clone();
     core.state.queue.current_id = Some(1);
@@ -17,7 +17,7 @@ fn committed_scan_invalidates_before_failed_refresh() {
     })
     .unwrap();
     let scopes = Arc::clone(&core.state.library.playlist_entry_revisions);
-    let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+    let connection = open_library(directory.path());
     connection
         .execute_batch(
             "CREATE TRIGGER fail_scan_refresh AFTER UPDATE OF missing ON tracks WHEN NEW.id=1
@@ -76,7 +76,7 @@ fn committed_scan_invalidates_before_failed_refresh() {
 
 #[test]
 fn scan_count_failure_preserves_playlist_domains_and_still_refreshes_queue() {
-    let (directory, mut core) = fixture_with_database(Some(10.0));
+    let (directory, mut core) = fixture();
     core.command(Command::CreatePlaylist {
         name: "Retained".into(),
     })
@@ -114,7 +114,7 @@ fn scan_count_failure_preserves_playlist_domains_and_still_refreshes_queue() {
         .unwrap();
     impacts.queue_row_values |= edit.queue;
     impacts.albums |= edit.albums;
-    let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+    let connection = open_library(directory.path());
     // Remove the count's source after the insertion commits.
     connection
         .execute_batch("PRAGMA foreign_keys=OFF; DROP TABLE tracks;")
@@ -451,11 +451,7 @@ fn m3u_import_marks_only_explicit_missing_paths() {
     for path in [&referenced, &unreferenced, &playable] {
         write_pcm(path);
     }
-    core.command(Command::Scan {
-        paths: vec![root.to_path_buf()],
-        force: false,
-    })
-    .unwrap();
+    core.command(scan_path(root)).unwrap();
     assert!(settle_scan(&mut core));
     let [referenced_id, unreferenced_id, playable_id] = [&referenced, &unreferenced, &playable]
         .map(|path| {
@@ -484,7 +480,7 @@ fn m3u_import_marks_only_explicit_missing_paths() {
 #[test]
 fn import_task_errors_distinguish_scan_save_from_playlist_creation_failure() {
     for scan_saved in [false, true] {
-        let (directory, mut core) = fixture_with_database(Some(10.0));
+        let (directory, mut core) = fixture();
         let source = directory.path().join("new.wav");
         core.create_playlist_with_tracks("Existing".into(), vec![1])
             .unwrap();
@@ -492,7 +488,7 @@ fn import_task_errors_distinguish_scan_save_from_playlist_creation_failure() {
         write_pcm(&source);
         let path = directory.path().join("mix.m3u8");
         std::fs::write(&path, "new.wav\n").unwrap();
-        let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+        let connection = open_library(directory.path());
         connection
             .execute_batch(if scan_saved {
                 "CREATE TRIGGER reject_import BEFORE INSERT ON playlists
@@ -555,7 +551,7 @@ fn playlist_refresh_failure_preserves_both_committed_results() {
     write_pcm(&source);
     let path = directory.path().join("mix.m3u8");
     std::fs::write(&path, "1.wav\nimported.wav\n").unwrap();
-    let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+    let connection = open_library(directory.path());
     connection
         .execute_batch(
             "CREATE TRIGGER fail_import_refresh AFTER INSERT ON playlists
@@ -985,12 +981,7 @@ fn duration_only_exclusions_complete_successfully_without_errors() {
     let task = core.scan_results.back().unwrap();
     assert_eq!(task.progress.errors, 0);
     assert!(task.error.is_none());
-    assert!(
-        core.store
-            .track_id_for_identity(crate::store::TrackIdentity::File(&path))
-            .unwrap()
-            .is_none()
-    );
+    assert_unregistered(&core, &path);
 }
 
 #[test]
@@ -1110,10 +1101,7 @@ fn scan_start_ack_binds_the_accepted_task() {
     let (reply, ack) = oneshot::channel();
     requests
         .send_blocking(Request {
-            operation: Operation::Command(Command::Scan {
-                paths: vec![path],
-                force: false,
-            }),
+            operation: Operation::Command(scan_path(path)),
             reply: Some(reply),
         })
         .unwrap();
@@ -1425,7 +1413,7 @@ fn saving_scan_rejects_cancellation_and_invalidates_the_owner_cache() {
     write_pcm(&source);
     core.scan(vec![source], true).unwrap();
     let finished = take_finished_scan(&mut core);
-    let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+    let connection = open_library(directory.path());
     connection.execute_batch("BEGIN IMMEDIATE").unwrap();
     core.scan_event(ScanEvent::Finished(finished));
     let status = &core.active_scan.as_ref().unwrap().status;
@@ -1535,18 +1523,8 @@ fn lowering_scan_depth_preserves_excluded_tracks_until_they_are_scanned() {
     write_pcm(&hidden);
     let mut config = core.preferences.checkpoint();
     config.scan_max_depth = 2;
-    core.command(Command::MutateConfig {
-        change: ConfigMutation::Settings(Box::new(ConfigPatch::between(
-            &core.preferences.checkpoint(),
-            &config,
-        ))),
-    })
-    .unwrap();
-    core.command(Command::Scan {
-        paths: vec![directory.path().to_path_buf()],
-        force: false,
-    })
-    .unwrap();
+    core.command(settings_command(&core, &config)).unwrap();
+    core.command(scan_path(directory.path())).unwrap();
     assert!(settle_scan(&mut core));
     let hidden_id = core
         .store
@@ -1567,18 +1545,8 @@ fn lowering_scan_depth_preserves_excluded_tracks_until_they_are_scanned() {
     std::fs::remove_file(&hidden).unwrap();
     let mut config = core.preferences.checkpoint();
     config.scan_max_depth = 1;
-    core.command(Command::MutateConfig {
-        change: ConfigMutation::Settings(Box::new(ConfigPatch::between(
-            &core.preferences.checkpoint(),
-            &config,
-        ))),
-    })
-    .unwrap();
-    core.command(Command::Scan {
-        paths: vec![directory.path().to_path_buf()],
-        force: false,
-    })
-    .unwrap();
+    core.command(settings_command(&core, &config)).unwrap();
+    core.command(scan_path(directory.path())).unwrap();
     assert!(!settle_scan(&mut core));
     assert!(
         core.scan_results
@@ -1601,18 +1569,8 @@ fn lowering_scan_depth_preserves_excluded_tracks_until_they_are_scanned() {
     assert!(!core.track(visible_id).unwrap().missing);
     let mut config = core.preferences.checkpoint();
     config.scan_max_depth = 2;
-    core.command(Command::MutateConfig {
-        change: ConfigMutation::Settings(Box::new(ConfigPatch::between(
-            &core.preferences.checkpoint(),
-            &config,
-        ))),
-    })
-    .unwrap();
-    core.command(Command::Scan {
-        paths: vec![directory.path().to_path_buf()],
-        force: false,
-    })
-    .unwrap();
+    core.command(settings_command(&core, &config)).unwrap();
+    core.command(scan_path(directory.path())).unwrap();
     assert!(settle_scan(&mut core));
     let removed = core.track(hidden_id).unwrap();
     assert!(removed.missing);
@@ -1624,13 +1582,7 @@ fn lowering_scan_depth_preserves_excluded_tracks_until_they_are_scanned() {
 fn scan_rejects_when_no_library_roots_are_configured() {
     let (directory, mut core) = fixture();
     edit_preferences(&mut core, |config| config.library_roots.clear());
-    assert!(
-        core.command(Command::Scan {
-            paths: vec![directory.path().to_path_buf()],
-            force: false,
-        })
-        .is_err()
-    );
+    assert!(core.command(scan_path(directory.path())).is_err());
     assert!(!core.state.system.scanning);
     assert!(core.active_scan.is_none());
 }
@@ -1640,11 +1592,7 @@ fn scan_accepts_a_child_of_a_configured_root() {
     let (directory, mut core) = fixture();
     let child = directory.path().join("nested");
     std::fs::create_dir(&child).unwrap();
-    core.command(Command::Scan {
-        paths: vec![child],
-        force: false,
-    })
-    .unwrap();
+    core.command(scan_path(child)).unwrap();
     assert!(settle_scan(&mut core));
     assert_eq!(core.store.library_stats().unwrap().total, 4);
 }
@@ -1660,13 +1608,7 @@ fn scan_rejects_prefix_siblings_and_logical_parent_escapes() {
     let parent_escape = root.join("..");
     edit_preferences(&mut core, |config| config.library_roots = vec![root]);
     for path in [sibling, parent_escape] {
-        assert!(
-            core.command(Command::Scan {
-                paths: vec![path],
-                force: false,
-            })
-            .is_err()
-        );
+        assert!(core.command(scan_path(path)).is_err());
         assert!(core.active_scan.is_none());
     }
 }
@@ -1680,11 +1622,7 @@ fn scan_accepts_symlinks_to_outside_a_configured_root() {
     let link = directory.path().join("outside-link");
     std::os::unix::fs::symlink(outside.path(), &link).unwrap();
     let logical = link.join("source.wav");
-    core.command(Command::Scan {
-        paths: vec![link.clone()],
-        force: false,
-    })
-    .unwrap();
+    core.command(scan_path(link.clone())).unwrap();
     assert!(settle_scan(&mut core));
     let id = core
         .store
@@ -1718,13 +1656,7 @@ fn scan_keeps_distinct_configured_aliases_of_the_same_directory() {
     }
     let mut config = core.preferences.checkpoint();
     config.library_roots = vec![first.join("."), second.join("unused/..")];
-    core.command(Command::MutateConfig {
-        change: ConfigMutation::Settings(Box::new(ConfigPatch::between(
-            &core.preferences.checkpoint(),
-            &config,
-        ))),
-    })
-    .unwrap();
+    core.command(settings_command(&core, &config)).unwrap();
     core.command(Command::Scan {
         paths: vec![first.join("unused/.."), second.join(".")],
         force: false,
@@ -1763,11 +1695,7 @@ fn scan_of_one_root_ignores_an_unavailable_configured_root() {
             .library_roots
             .push(outside.path().join("offline/Music"))
     });
-    core.command(Command::Scan {
-        paths: vec![source.clone()],
-        force: false,
-    })
-    .unwrap();
+    core.command(scan_path(source.clone())).unwrap();
     assert!(settle_scan(&mut core));
     let track = core.track(1).unwrap();
     assert_eq!(track.path, source);
@@ -1798,11 +1726,7 @@ fn cue_scan_can_reference_another_configured_root() {
     edit_preferences(&mut core, |config| {
         config.library_roots = vec![sheets, sources]
     });
-    core.command(Command::Scan {
-        paths: vec![sheet.clone()],
-        force: false,
-    })
-    .unwrap();
+    core.command(scan_path(sheet.clone())).unwrap();
     assert!(settle_scan(&mut core));
     let id = core
         .store
@@ -1855,22 +1779,12 @@ fn playlist_import_and_directory_queries_preserve_configured_aliases() {
     std::os::unix::fs::symlink(outside.path(), &alias).unwrap();
     let mut config = core.preferences.checkpoint();
     config.library_roots = vec![alias.join("unused/.."), outside.path().to_path_buf()];
-    core.command(Command::MutateConfig {
-        change: ConfigMutation::Settings(Box::new(ConfigPatch::between(
-            &core.preferences.checkpoint(),
-            &config,
-        ))),
-    })
-    .unwrap();
+    core.command(settings_command(&core, &config)).unwrap();
     assert_eq!(
         core.preferences.settings().library_roots,
         [alias.clone(), outside.path().to_path_buf()]
     );
-    core.command(Command::Scan {
-        paths: vec![source.clone()],
-        force: false,
-    })
-    .unwrap();
+    core.command(scan_path(source.clone())).unwrap();
     assert!(settle_scan(&mut core));
     let physical_id = core
         .store
@@ -1990,8 +1904,7 @@ fn committed_impacts_refresh_current_track_activity_and_probe_metadata() {
 
 #[test]
 fn database_optimization_requires_stopped_playback_and_no_scan() {
-    let (_directory, mut core) = fixture_with_database(Some(10.0));
-    playing(&mut core, 1);
+    let (_directory, mut core) = playing_fixture(1);
     assert!(core.command(Command::OptimizeDatabase).is_err());
     core.command(Command::Pause).unwrap();
     assert!(core.command(Command::OptimizeDatabase).is_err());
@@ -2342,7 +2255,7 @@ fn settle_optimization(core: &mut Core) -> Result<()> {
 
 #[test]
 fn database_optimization_remains_single_flight_after_requester_disconnects() {
-    let (_directory, mut core) = fixture_with_database(Some(10.0));
+    let (_directory, mut core) = fixture();
     let requester = dispatch_command(&mut core, Command::OptimizeDatabase);
     drop(requester);
     assert!(core.command(Command::OptimizeDatabase).is_err());
@@ -2367,14 +2280,14 @@ fn database_optimization_remains_single_flight_after_requester_disconnects() {
 
 #[test]
 fn database_optimization_checkpoint_failure_retires_owner_and_allows_explicit_retry() {
-    let (directory, mut core) = fixture_with_database(Some(10.0));
+    let (directory, mut core) = fixture();
     core.command(Command::SetFavorite {
         track_ids: vec![1],
         favorite: true,
     })
     .unwrap();
     let queue = core.store.queue_ids().unwrap();
-    let reader = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+    let reader = open_library(directory.path());
     reader
         .execute_batch("BEGIN; SELECT * FROM tracks;")
         .unwrap();
@@ -2398,7 +2311,7 @@ fn database_optimization_checkpoint_failure_retires_owner_and_allows_explicit_re
 
 #[test]
 fn database_optimization_shutdown_waits_for_final_worker_result() {
-    let (_directory, mut core) = fixture_with_database(Some(10.0));
+    let (_directory, mut core) = fixture();
     let receiver = dispatch_command(&mut core, Command::OptimizeDatabase);
     let (reply, result) = core.shutdown_optimization().unwrap();
     assert!(core.active_optimization.is_none());
@@ -2421,7 +2334,7 @@ fn database_optimization_shutdown_waits_for_final_worker_result() {
 
 #[test]
 fn database_optimization_failed_ack_never_uses_a_previous_report() {
-    let (_directory, mut core) = fixture_with_database(Some(10.0));
+    let (_directory, mut core) = fixture();
     core.command(Command::OptimizeDatabase).unwrap();
     settle_optimization(&mut core).unwrap();
     assert!(core.state.system.database_optimization.is_some());
@@ -2548,7 +2461,7 @@ fn other_check_saving_rejects_cancel_and_shutdown_waits_for_commit() {
     let (directory, mut core) = fixture();
     edit_preferences(&mut core, |config| config.library_roots.clear());
     let finished = prepare_other_check(&mut core, true);
-    let lock = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+    let lock = open_library(directory.path());
     lock.execute_batch("BEGIN IMMEDIATE").unwrap();
     let id = finished.id;
     core.scan_event(ScanEvent::Finished(finished));
@@ -2579,7 +2492,7 @@ fn unrelated_scan_does_not_decode_current_track_or_reread_queue_structure() {
     let selected = core.state.queue.current_id;
     let position = core.state.queue.current_position;
     let path = core.track(2).unwrap().path;
-    let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+    let connection = open_library(directory.path());
     // Both reads would now fail. The committed scan changes another queued row,
     // not queue membership or the selected identity's effective metadata.
     connection.execute_batch("UPDATE tracks SET channels='unreadable' WHERE id=1; UPDATE playlist_entries SET position='unreadable' WHERE id=1;").unwrap();

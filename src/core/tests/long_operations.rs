@@ -7,7 +7,7 @@ fn saving_with_write_lock() -> (tempfile::TempDir, Core, rusqlite::Connection) {
 fn saving_with_write_lock_and_processing(
     processing: bool,
 ) -> (tempfile::TempDir, Core, rusqlite::Connection) {
-    let (directory, mut core) = fixture_with_database(Some(10.0));
+    let (directory, mut core) = fixture();
     write_pcm_frames(&directory.path().join("1.wav"), 100);
     if processing {
         core.command(Command::StartProcessing {
@@ -30,7 +30,7 @@ fn saving_with_write_lock_and_processing(
         }
         core.scan_event(event);
     };
-    let lock = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+    let lock = open_library(directory.path());
     lock.execute_batch("BEGIN IMMEDIATE").unwrap();
     core.scan_event(ScanEvent::Finished(finished));
     assert!(core.database_maintenance_active());
@@ -188,8 +188,7 @@ fn dispatched_mpris_seek_during_saving_only_gates_navigation() {
 
 #[test]
 fn dispatched_mpris_seek_respects_uncertain_database_and_optimization_boundaries() {
-    let (_directory, mut core) = fixture();
-    let _audio = recording_audio(&mut core);
+    let (_directory, mut core, _audio) = recording_fixture();
     playing(&mut core, 1);
     core.database_outcome_uncertain();
     core.transport.selection_pending = true;
@@ -248,12 +247,8 @@ fn eof_during_scan_saving_preserves_later_pause_intent() {
     edit_preferences(&mut core, |config| config.repeat = RepeatMode::One);
     started(&mut core, Some(10.0)).unwrap();
     progress(&mut core, 3.0, 3.0);
-    core.audio_event(AudioEvent::Ended {
-        generation: core.transport.generation,
-        completed_duration: None,
-        bitrate_bps: None,
-    })
-    .unwrap();
+    core.audio_event(ended_event(core.transport.generation, None, None))
+        .unwrap();
     core.command(Command::Pause).unwrap();
     assert_eq!(
         core.transport.pending_navigation,
@@ -290,12 +285,7 @@ fn stop_after_saving_eof_cancels_navigation_without_reopening_the_source() {
     started(&mut core, Some(10.0)).unwrap();
     progress(&mut core, 3.0, 3.0);
     let source = core.transport.generation;
-    core.audio_event(AudioEvent::Ended {
-        generation: source,
-        completed_duration: None,
-        bitrate_bps: None,
-    })
-    .unwrap();
+    core.audio_event(ended_event(source, None, None)).unwrap();
     assert_eq!(
         core.transport.pending_navigation,
         Some(PlaybackStatus::Playing)
@@ -330,7 +320,7 @@ fn failed_deferred_activity_allows_replacement_and_recovers() {
     core.command(Command::Stop).unwrap();
     lock.execute_batch("ROLLBACK").unwrap();
     drain_scan(&mut core, Core::scan_event);
-    let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+    let connection = open_library(directory.path());
     connection.execute_batch("CREATE TRIGGER reject_activity BEFORE UPDATE OF last_played ON tracks BEGIN SELECT RAISE(FAIL,'activity unavailable'); END").unwrap();
     core.flush_deferred_playback().unwrap();
     assert_eq!(play_count(&core, 1), 1);
@@ -369,7 +359,7 @@ fn failed_deferred_writes_recover_without_replaying_commits() {
         progress(&mut core, 3.0, 3.0);
         lock.execute_batch("ROLLBACK").unwrap();
         drain_scan(&mut core, Core::scan_event);
-        let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+        let connection = open_library(directory.path());
         connection.execute_batch(match failure {
             "activity" => "CREATE TRIGGER reject_deferred_write BEFORE UPDATE OF last_played ON tracks BEGIN SELECT RAISE(ABORT,'activity unavailable'); END;",
             "count" => "CREATE TRIGGER reject_deferred_write BEFORE UPDATE OF play_count ON tracks BEGIN SELECT RAISE(ABORT,'count unavailable'); END;",
@@ -428,12 +418,8 @@ fn deferred_eof_history_failure_releases_source_and_preserves_navigation() {
     assert_eq!(core.state.library.history[0].played_at, 17);
     assert!(core.store.track(1).unwrap().unwrap().last_played.is_none());
     progress(&mut core, 3.0, 3.0);
-    core.audio_event(AudioEvent::Ended {
-        generation: core.transport.generation,
-        completed_duration: None,
-        bitrate_bps: None,
-    })
-    .unwrap();
+    core.audio_event(ended_event(core.transport.generation, None, None))
+        .unwrap();
     assert!(core.transport.retired.is_some());
     assert_eq!(
         core.transport.pending_navigation,
@@ -441,7 +427,7 @@ fn deferred_eof_history_failure_releases_source_and_preserves_navigation() {
     );
     lock.execute_batch("ROLLBACK").unwrap();
     drain_scan(&mut core, Core::scan_event);
-    let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+    let connection = open_library(directory.path());
     connection.execute_batch("CREATE TRIGGER reject_deferred_projection AFTER UPDATE OF last_played ON tracks WHEN NEW.id=1 BEGIN UPDATE tracks SET last_played='unreadable' WHERE id=4; END;").unwrap();
     core.flush_deferred_playback().unwrap();
     assert!(core.transport.retired.is_none());
@@ -473,10 +459,9 @@ fn deferred_eof_history_failure_releases_source_and_preserves_navigation() {
 
 #[test]
 fn existing_playback_controls_remain_usable_while_database_is_write_locked() {
-    let (directory, mut core) = fixture_with_database(Some(10.0));
-    let _audio = recording_audio(&mut core);
+    let (directory, mut core, _audio) = recording_fixture();
     playing(&mut core, 1);
-    let lock = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+    let lock = open_library(directory.path());
     lock.execute_batch("BEGIN IMMEDIATE").unwrap();
     core.command(Command::Volume { value: 0.25 }).unwrap();
     core.command(Command::Repeat {

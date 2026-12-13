@@ -1,6 +1,21 @@
 use super::*;
 use rivu_protocol::response::TaskLookup;
 
+fn external_wav(directory: &Path) -> PathBuf {
+    let path = directory.join("external.wav");
+    write_pcm_frames(&path, 1);
+    path
+}
+
+#[track_caller]
+fn admission_status(core: &Core, id: u64) -> ScanTaskStatus {
+    let TaskLookup::Found(TaskOutcome::Scan(status)) = core.lookup_task(TaskTarget::Scan { id })
+    else {
+        panic!("expected admission task {id}")
+    };
+    status
+}
+
 fn drive_to_saving(core: &mut Core) {
     while !core.active_external_admission.as_ref().unwrap().is_saving() {
         let event = next_admission_event(core);
@@ -90,10 +105,7 @@ fn external_admission_appends_valid_subset_without_roots_autoplay_or_playlist_ch
     assert!(snapshot.scan_visible(MediaTaskOwner::Queue));
     assert!(!snapshot.scan_visible(MediaTaskOwner::Library));
     assert_eq!(core.store.queue_ids().unwrap(), before_queue);
-    let TaskLookup::Found(TaskOutcome::Scan(status)) = core.lookup_task(TaskTarget::Scan { id })
-    else {
-        panic!("expected media task")
-    };
+    let status = admission_status(&core, id);
     assert_eq!(status.id, id);
     assert_eq!(status.progress.phase, ScanPhase::Discovering);
     finish_admission(&mut core);
@@ -130,10 +142,7 @@ fn external_admission_appends_valid_subset_without_roots_autoplay_or_playlist_ch
     );
     assert_eq!(core.state.library.track_total, before_total + 4);
     assert!(Arc::ptr_eq(core.preferences.settings(), &config));
-    let TaskLookup::Found(TaskOutcome::Scan(status)) = core.lookup_task(TaskTarget::Scan { id })
-    else {
-        panic!("expected retained media task")
-    };
+    let status = admission_status(&core, id);
     assert!(status.library_committed);
     assert_eq!(status.progress.errors, 1);
     assert!(!core.state.system.scanning);
@@ -169,8 +178,7 @@ fn external_admission_appends_valid_subset_without_roots_autoplay_or_playlist_ch
 fn external_insertions_invalidate_queue_intents_even_for_unchanged_registered_sources() {
     for index in [None, Some(0)] {
         let (directory, mut core) = fixture();
-        let path = directory.path().join("external.wav");
-        write_pcm_frames(&path, 1);
+        let path = external_wav(directory.path());
         for _ in 0..2 {
             let before = core.state.query_revisions();
             core.start_external_admission(
@@ -207,8 +215,7 @@ fn external_insertions_invalidate_queue_intents_even_for_unchanged_registered_so
 #[test]
 fn revision_changed_during_probe_rejects_entire_batch_without_registration_or_append() {
     let (directory, mut core) = fixture();
-    let path = directory.path().join("external.wav");
-    write_pcm_frames(&path, 1);
+    let path = external_wav(directory.path());
     let before_total = core.state.library.track_total;
     let revision = core.state.queue.structure_revision;
     core.start_external_admission(vec![path.clone()], Some(1), Some(revision))
@@ -221,16 +228,8 @@ fn revision_changed_during_probe_rejects_entire_batch_without_registration_or_ap
     assert_eq!(core.store.queue_ids().unwrap(), queue);
     assert_eq!(core.state.library.track_total, before_total);
     assert_eq!(core.store.track_count().unwrap(), before_total);
-    assert!(
-        core.store
-            .track_id_for_identity(crate::store::TrackIdentity::File(&path))
-            .unwrap()
-            .is_none()
-    );
-    let TaskLookup::Found(TaskOutcome::Scan(status)) = core.lookup_task(TaskTarget::Scan { id })
-    else {
-        panic!("expected task")
-    };
+    assert_unregistered(&core, &path);
+    let status = admission_status(&core, id);
     assert!(!status.library_committed);
     assert_eq!(status.progress.phase, ScanPhase::Failed);
 }
@@ -238,8 +237,7 @@ fn revision_changed_during_probe_rejects_entire_batch_without_registration_or_ap
 #[test]
 fn play_count_during_probe_keeps_positional_admission_valid() {
     let (directory, mut core) = fixture();
-    let path = directory.path().join("external.wav");
-    write_pcm_frames(&path, 1);
+    let path = external_wav(directory.path());
     let revision = core.state.queue.structure_revision;
     core.start_external_admission(vec![path.clone()], Some(1), Some(revision))
         .unwrap();
@@ -266,8 +264,7 @@ fn play_count_during_probe_keeps_positional_admission_valid() {
 #[test]
 fn cancel_scan_is_intent_until_preparation_joins_and_leaves_no_residue() {
     let (directory, mut core) = fixture();
-    let path = directory.path().join("external.wav");
-    write_pcm_frames(&path, 1);
+    let path = external_wav(directory.path());
     let queue = core.store.queue_ids().unwrap();
     let total = core.state.library.track_total;
     core.start_external_admission(vec![path.clone()], None, None)
@@ -288,16 +285,8 @@ fn cancel_scan_is_intent_until_preparation_joins_and_leaves_no_residue() {
     drop(held_lookup);
     assert_eq!(core.store.queue_ids().unwrap(), queue);
     assert_eq!(core.store.track_count().unwrap(), total);
-    assert!(
-        core.store
-            .track_id_for_identity(crate::store::TrackIdentity::File(&path))
-            .unwrap()
-            .is_none()
-    );
-    let TaskLookup::Found(TaskOutcome::Scan(status)) = core.lookup_task(TaskTarget::Scan { id })
-    else {
-        panic!("expected task")
-    };
+    assert_unregistered(&core, &path);
+    let status = admission_status(&core, id);
     assert_eq!(status.progress.phase, ScanPhase::Cancelled);
     assert!(!status.library_committed);
     assert!(!core.state.system.scanning);
@@ -306,8 +295,7 @@ fn cancel_scan_is_intent_until_preparation_joins_and_leaves_no_residue() {
 #[test]
 fn admission_owns_media_slot_and_requires_versioned_positions() {
     let (directory, mut core) = fixture();
-    let path = directory.path().join("external.wav");
-    write_pcm_frames(&path, 1);
+    let path = external_wav(directory.path());
     assert!(
         core.start_external_admission(Vec::new(), None, None)
             .is_err()
@@ -335,12 +323,7 @@ fn admission_owns_media_slot_and_requires_versioned_positions() {
     );
     assert!(core.command(Command::OptimizeDatabase).is_err());
     core.shutdown_external_admission();
-    assert!(
-        core.store
-            .track_id_for_identity(crate::store::TrackIdentity::File(&path))
-            .unwrap()
-            .is_none()
-    );
+    assert_unregistered(&core, &path);
     assert_eq!(
         core.scan_results.back().unwrap().progress.phase,
         ScanPhase::Cancelled
@@ -350,9 +333,8 @@ fn admission_owns_media_slot_and_requires_versioned_positions() {
 #[test]
 fn immediate_ack_exposes_task_id_before_background_saving_finishes() {
     let (directory, core) = fixture();
-    let path = directory.path().join("external.wav");
-    write_pcm_frames(&path, 1);
-    let lock = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+    let path = external_wav(directory.path());
+    let lock = open_library(directory.path());
     lock.execute_batch("BEGIN IMMEDIATE").unwrap();
     let (handle, control, worker, _) = navigation_runtime(core);
     let ack = futures::executor::block_on(handle.request_ack(Command::QueueExternalPaths {
@@ -378,10 +360,7 @@ fn immediate_ack_exposes_task_id_before_background_saving_finishes() {
     let core = worker.join().unwrap();
     // Shutdown may cancel preparation or join Saving, but the same retained task
     // must truthfully distinguish those outcomes; the admission CommandReceipt is not a commit.
-    let TaskLookup::Found(TaskOutcome::Scan(status)) = core.lookup_task(TaskTarget::Scan { id })
-    else {
-        panic!("expected retained task")
-    };
+    let status = admission_status(&core, id);
     assert_eq!(
         core.store
             .track_id_for_identity(crate::store::TrackIdentity::File(&path))
@@ -394,11 +373,10 @@ fn immediate_ack_exposes_task_id_before_background_saving_finishes() {
 #[test]
 fn saving_rejects_cancel_and_shutdown_joins_then_applies_committed_queue_facts() {
     let (directory, mut core) = fixture();
-    let path = directory.path().join("external.wav");
-    write_pcm_frames(&path, 1);
+    let path = external_wav(directory.path());
     let total = core.state.library.track_total;
     let queue_total = core.state.queue.total;
-    let lock = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+    let lock = open_library(directory.path());
     lock.execute_batch("BEGIN IMMEDIATE").unwrap();
     core.start_external_admission(vec![path.clone(), path.clone()], None, None)
         .unwrap();
@@ -408,12 +386,7 @@ fn saving_rejects_cancel_and_shutdown_joins_then_applies_committed_queue_facts()
     assert!(core.command(Command::CancelScan { id }).is_err());
     core.command(Command::Volume { value: 0.42 }).unwrap();
     assert_eq!(core.preferences.live().volume, 0.42);
-    assert!(
-        core.store
-            .track_id_for_identity(crate::store::TrackIdentity::File(&path))
-            .unwrap()
-            .is_none()
-    );
+    assert_unregistered(&core, &path);
     lock.execute_batch("ROLLBACK").unwrap();
     core.shutdown_external_admission();
     assert!(core.active_external_admission.is_none());
@@ -424,10 +397,7 @@ fn saving_rejects_cancel_and_shutdown_joins_then_applies_committed_queue_facts()
         core.store.queue_ids().unwrap().len(),
         core.state.queue.total
     );
-    let TaskLookup::Found(TaskOutcome::Scan(status)) = core.lookup_task(TaskTarget::Scan { id })
-    else {
-        panic!("expected retained task")
-    };
+    let status = admission_status(&core, id);
     assert!(status.library_committed);
     assert_eq!(status.progress.phase, ScanPhase::Completed);
     assert_eq!(core.state.playback.status, PlaybackStatus::Stopped);
@@ -435,13 +405,11 @@ fn saving_rejects_cancel_and_shutdown_joins_then_applies_committed_queue_facts()
 
 #[test]
 fn dispatched_mpris_seek_stays_local_during_external_saving() {
-    let (directory, mut core) = fixture();
-    let _audio = recording_audio(&mut core);
+    let (directory, mut core, _audio) = recording_fixture();
     playing(&mut core, 1);
     core.command(Command::Pause).unwrap();
-    let path = directory.path().join("external.wav");
-    write_pcm_frames(&path, 1);
-    let lock = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+    let path = external_wav(directory.path());
+    let lock = open_library(directory.path());
     lock.execute_batch("BEGIN IMMEDIATE").unwrap();
     core.start_external_admission(vec![path], None, None)
         .unwrap();
@@ -487,7 +455,7 @@ fn committed_queue_and_task_facts_survive_current_track_projection_failure() {
         .unwrap();
     core.refresh_queue_tracks().unwrap();
     let before = core.state.queue.total;
-    let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+    let connection = open_library(directory.path());
     connection.execute_batch("CREATE TRIGGER corrupt_admission_projection AFTER UPDATE OF title ON tracks WHEN NEW.id=1 BEGIN UPDATE tracks SET channels='unreadable' WHERE id=1; END;").unwrap();
     core.start_external_admission(vec![path], None, None)
         .unwrap();
@@ -498,10 +466,7 @@ fn committed_queue_and_task_facts_survive_current_track_projection_failure() {
         core.store.queue_ids().unwrap().len(),
         core.state.queue.total
     );
-    let TaskLookup::Found(TaskOutcome::Scan(status)) = core.lookup_task(TaskTarget::Scan { id })
-    else {
-        panic!("expected task")
-    };
+    let status = admission_status(&core, id);
     assert!(status.library_committed);
     assert_eq!(status.progress.phase, ScanPhase::Failed);
     assert!(core.projections.current_track);
@@ -528,7 +493,7 @@ fn unrelated_external_admission_does_not_refresh_broken_current_projection() {
     let before = core.state.queue.total;
     let path = directory.path().join("unrelated.wav");
     write_pcm_frames(&path, 1);
-    let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+    let connection = open_library(directory.path());
     connection
         .execute("UPDATE tracks SET channels='unreadable' WHERE id=1", [])
         .unwrap();
@@ -554,7 +519,7 @@ fn queue_structure_recovery_stays_complete_when_current_recovery_fails() {
     let (directory, mut core) = fixture();
     core.store.set_queue_current(Some(1)).unwrap();
     core.refresh_queue_tracks().unwrap();
-    let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+    let connection = open_library(directory.path());
     connection
         .execute("UPDATE tracks SET channels='unreadable' WHERE id=1", [])
         .unwrap();
@@ -644,8 +609,7 @@ fn external_media_waits_share_scan_identity_and_report_all_terminal_paths() {
 #[test]
 fn stale_queue_external_paths_command_recovers_before_accepting_task() {
     let (directory, mut core) = fixture();
-    let path = directory.path().join("external.wav");
-    write_pcm_frames(&path, 1);
+    let path = external_wav(directory.path());
     let connection = committed_queue_scalar_refresh_failure(&mut core, directory.path());
     repair_queue_scalar(&connection);
     core.command(Command::QueueExternalPaths {
@@ -667,8 +631,7 @@ fn stale_queue_external_paths_command_recovers_before_accepting_task() {
 fn stale_queue_external_saving_rechecks_recovery_before_capturing_queue_snapshot() {
     for repaired in [false, true] {
         let (directory, mut core) = fixture();
-        let path = directory.path().join("external.wav");
-        write_pcm_frames(&path, 1);
+        let path = external_wav(directory.path());
         core.store.set_queue_current(Some(1)).unwrap();
         core.refresh_queue_tracks().unwrap();
         core.start_external_admission(vec![path.clone()], None, None)
@@ -711,12 +674,7 @@ fn stale_queue_external_saving_rechecks_recovery_before_capturing_queue_snapshot
             );
             assert_eq!(&core.store.queue_ids().unwrap()[..3], &[1, 4, 5]);
         } else {
-            assert!(
-                core.store
-                    .track_id_for_identity(crate::store::TrackIdentity::File(&path))
-                    .unwrap()
-                    .is_none()
-            );
+            assert_unregistered(&core, &path);
         }
     }
 }
@@ -731,14 +689,13 @@ fn saving_queue_bundle_remains_usable_when_later_scalar_reads_fail() {
         core.state.queue.revision = revision;
         core.state.queue.structure_revision = revision;
         let before = core.state.queue.total;
-        let path = directory.path().join("external.wav");
-        write_pcm_frames(&path, 1);
+        let path = external_wav(directory.path());
         core.start_external_admission(vec![path], index, index.map(|_| revision))
             .unwrap();
         let completion = take_admission_event(&mut core, |event| {
             matches!(event, crate::core::admission::Event::SavingRetired(_))
         });
-        let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+        let connection = open_library(directory.path());
         connection
             .execute_batch(
                 "CREATE TABLE saved_queue_meta AS SELECT * FROM rivu_meta; DELETE FROM rivu_meta;",
@@ -775,8 +732,7 @@ fn saving_queue_bundle_preserves_newer_structure_and_already_saved_selection() {
         core.refresh_queue_tracks().unwrap();
         let before = core.state.queue.total;
         let revision = core.state.queue.revision;
-        let path = directory.path().join("external.wav");
-        write_pcm_frames(&path, 1);
+        let path = external_wav(directory.path());
         core.start_external_admission(
             vec![path],
             Some(0),
@@ -820,8 +776,7 @@ fn committed_external_queue_projection_failure_recovers_before_navigation() {
         core.state.queue.current_id = Some(5);
         core.save_queue().unwrap();
         core.refresh_queue_tracks().unwrap();
-        let path = directory.path().join("external.wav");
-        write_pcm_frames(&path, 1);
+        let path = external_wav(directory.path());
         let connection = fail_queue_projection_after(directory.path(), "INSERT");
         let expected_revision = index.map(|_| core.state.queue.structure_revision);
         core.start_external_admission(vec![path], index, expected_revision)

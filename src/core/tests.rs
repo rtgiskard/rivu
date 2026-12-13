@@ -76,7 +76,7 @@ pub(super) fn fixture() -> (tempfile::TempDir, Core) {
     fixture_with_database(Some(10.0))
 }
 
-pub(super) fn fixture_with_database(duration: Option<f64>) -> (tempfile::TempDir, Core) {
+pub(super) fn catalog_database(duration: Option<f64>) -> (tempfile::TempDir, Store) {
     let directory = tempfile::tempdir().unwrap();
     let database_path = directory.path().join("library.db");
     let store = Store::open(&database_path).unwrap();
@@ -119,6 +119,11 @@ pub(super) fn fixture_with_database(duration: Option<f64>) -> (tempfile::TempDir
             ..Default::default()
         })
         .unwrap();
+    (directory, store)
+}
+
+pub(super) fn fixture_with_database(duration: Option<f64>) -> (tempfile::TempDir, Core) {
+    let (directory, store) = catalog_database(duration);
     let mut state = CoreState::default();
     state.library.track_total = store.track_count().unwrap();
     state.configuration.config_path = directory.path().join("config.toml");
@@ -186,6 +191,90 @@ pub(super) fn fixture_with_database(duration: Option<f64>) -> (tempfile::TempDir
     (directory, core)
 }
 
+fn pending_fixture(queue_id: u64) -> (tempfile::TempDir, Core) {
+    let (directory, mut core) = fixture();
+    pending(&mut core, queue_id);
+    (directory, core)
+}
+
+fn playing_fixture(queue_id: u64) -> (tempfile::TempDir, Core) {
+    let (directory, mut core) = fixture();
+    playing(&mut core, queue_id);
+    (directory, core)
+}
+
+fn recording_fixture() -> (tempfile::TempDir, Core, Receiver<AudioCommand>) {
+    let (directory, mut core) = fixture();
+    let commands = recording_audio(&mut core);
+    (directory, core, commands)
+}
+
+#[track_caller]
+fn assert_unregistered(core: &Core, path: &Path) {
+    assert!(
+        core.store
+            .track_id_for_identity(crate::store::TrackIdentity::File(path))
+            .unwrap()
+            .is_none(),
+        "unexpected catalog entry for {}",
+        path.display()
+    );
+}
+
+fn open_library(directory: &Path) -> rusqlite::Connection {
+    rusqlite::Connection::open(directory.join("library.db")).unwrap()
+}
+
+pub(super) fn edit_title(track_id: i64, title: &str) -> Command {
+    Command::EditTrack {
+        track_id,
+        title: Some(title.into()),
+        artist: None,
+        album: None,
+        decoder_hint: None,
+        release_date: None,
+    }
+}
+
+pub(super) fn edit_album(track_id: i64, album: &str) -> Command {
+    Command::EditTrack {
+        track_id,
+        title: None,
+        artist: None,
+        album: Some(album.into()),
+        decoder_hint: None,
+        release_date: None,
+    }
+}
+
+fn edit_decoder(track_id: i64, hint: DecoderHint) -> Command {
+    Command::EditTrack {
+        track_id,
+        title: None,
+        artist: None,
+        album: None,
+        decoder_hint: Some(hint),
+        release_date: None,
+    }
+}
+
+fn settings_patch(baseline: &Config, draft: &Config) -> ConfigMutation {
+    ConfigMutation::Settings(Box::new(ConfigPatch::between(baseline, draft)))
+}
+
+fn settings_command(core: &Core, draft: &Config) -> Command {
+    Command::MutateConfig {
+        change: settings_patch(&core.preferences.checkpoint(), draft),
+    }
+}
+
+fn scan_path(path: impl Into<PathBuf>) -> Command {
+    Command::Scan {
+        paths: vec![path.into()],
+        force: false,
+    }
+}
+
 fn edit_preferences(core: &mut Core, edit: impl FnOnce(&mut Config)) {
     let mut config = core.preferences.checkpoint();
     edit(&mut config);
@@ -250,6 +339,10 @@ fn recording_audio(core: &mut Core) -> Receiver<AudioCommand> {
         drop(idle_commands);
     });
     recorded
+}
+
+fn recording_audio_with_port(core: &mut Core) -> (Receiver<AudioCommand>, AudioPort) {
+    (recording_audio(core), audio_port(core))
 }
 
 type AudioPort = async_channel::Sender<audio::QueuedAudioCommand>;
@@ -548,6 +641,32 @@ fn pending(core: &mut Core, queue_id: u64) {
     core.transport.admit_source();
 }
 
+fn ended_event(
+    generation: u64,
+    completed_duration: Option<f64>,
+    bitrate_bps: Option<u64>,
+) -> AudioEvent {
+    AudioEvent::Ended {
+        generation,
+        completed_duration,
+        bitrate_bps,
+    }
+}
+
+fn progress_event(
+    generation: u64,
+    seek_revision: u64,
+    position_seconds: f64,
+    listened_seconds: f64,
+) -> AudioEvent {
+    AudioEvent::Progress {
+        generation,
+        seek_revision,
+        position_seconds,
+        listened_seconds,
+    }
+}
+
 fn started_event(core: &Core, duration: Option<f64>) -> AudioEvent {
     let track = core.state.current_track().unwrap();
     AudioEvent::Started {
@@ -581,12 +700,12 @@ fn playing(core: &mut Core, queue_id: u64) {
 }
 
 fn progress(core: &mut Core, position_seconds: f64, listened_seconds: f64) {
-    core.audio_event(AudioEvent::Progress {
-        generation: core.transport.generation,
-        seek_revision: core.transport.progress_seek_revision,
+    core.audio_event(progress_event(
+        core.transport.generation,
+        core.transport.progress_seek_revision,
         position_seconds,
         listened_seconds,
-    })
+    ))
     .unwrap();
 }
 

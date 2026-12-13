@@ -1,5 +1,33 @@
+use super::super::tests::{catalog_database, edit_title, fixture, record_for_known_file};
 use super::*;
 use rivu_protocol::query_tracking::QueryEpoch;
+
+fn database(directory: &tempfile::TempDir) -> PathBuf {
+    directory.path().join("library.db")
+}
+
+fn start_worker(directory: &tempfile::TempDir, shared: &Arc<RwLock<CoreState>>) -> ReadQueries {
+    ReadQueries::start(database(directory), Arc::clone(shared)).unwrap()
+}
+
+fn submit(reads: &ReadQueries, state: &CoreState, query: Query) -> oneshot::Receiver<CoreResponse> {
+    let (reply, receiver) = oneshot::channel();
+    reads.submit(query, None, state, reply);
+    receiver
+}
+
+fn wait_for_reader(fence: &ReadFence) -> parking_lot::MutexGuard<'_, GateState> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let gate = fence.state.lock();
+        if fence.owner_ready.notify_one() {
+            return gate;
+        }
+        drop(gate);
+        assert!(Instant::now() < deadline, "read did not wait for owner");
+        thread::yield_now();
+    }
+}
 
 fn response(receiver: oneshot::Receiver<CoreResponse>) -> QueryResponse {
     let response = futures::executor::block_on(rivu_protocol::transport::timeout(
@@ -16,49 +44,38 @@ fn response(receiver: oneshot::Receiver<CoreResponse>) -> QueryResponse {
 
 #[test]
 fn stale_history_demand_preserves_valid_totals() {
-    let (directory, core) = super::super::tests::fixture();
-    let path = directory.path().join("library.db");
+    let (directory, _store) = catalog_database(Some(10.0));
+    let shared = Arc::new(RwLock::new(CoreState::default()));
+    let path = database(&directory);
     let fence = Arc::new(ReadFence::default());
     let mut reader = None;
     let mut demand = projections::ProjectionDemand {
         track_total: true,
         history: true,
         playlist_total: false,
-        revisions: core.shared.read().query_revisions(),
+        revisions: shared.read().query_revisions(),
     };
     demand.revisions.library = demand.revisions.library.wrapping_sub(1);
-    let prepared = ReadQueries::recover_pinned(&path, &mut reader, &core.shared, &fence, demand);
-    assert_eq!(
-        prepared.library_total.unwrap().unwrap(),
-        core.state.library.track_total
-    );
+    let prepared = ReadQueries::recover_pinned(&path, &mut reader, &shared, &fence, demand);
+    assert_eq!(prepared.library_total.unwrap().unwrap(), 4);
     assert!(prepared.history.is_none());
 }
 
 #[test]
 fn shutdown_cancels_queries_and_projection_recovery_with_open_receivers() {
-    let (directory, core) = super::super::tests::fixture();
-    let reads = ReadQueries::start(
-        directory.path().join("library.db"),
-        Arc::clone(&core.shared),
-    )
-    .unwrap();
+    let (directory, _store) = catalog_database(Some(10.0));
+    let shared = Arc::new(RwLock::new(CoreState::default()));
+    let reads = start_worker(&directory, &shared);
     let transition = reads.fence.transition();
     let requests = reads.requests.clone();
-    let (reply, receiver) = oneshot::channel();
-    reads.submit(
-        Query::Track { track_id: 1 },
-        None,
-        &core.shared.read(),
-        reply,
-    );
+    let receiver = submit(&reads, &shared.read(), Query::Track { track_id: 1 });
     let (recovered, mut recovery) = oneshot::channel();
     assert!(reads.recover(
         projections::ProjectionDemand {
             track_total: true,
             playlist_total: false,
             history: false,
-            revisions: core.shared.read().query_revisions(),
+            revisions: shared.read().query_revisions(),
         },
         recovered,
     ));
@@ -84,47 +101,89 @@ fn shutdown_cancels_queries_and_projection_recovery_with_open_receivers() {
     );
 }
 
-fn execute_read(
-    core: &Core,
-    path: &Path,
-    reader: &mut Option<ReadConnection>,
-    fence: &Arc<ReadFence>,
+fn read_request(
+    state: &CoreState,
     query: Query,
-) -> QueryResponse {
-    let state = ReadState::capture(&core.shared.read(), &query);
-    execute_read_at(core, path, reader, fence, state, query)
-}
-
-fn execute_read_at(
-    core: &Core,
-    path: &Path,
-    reader: &mut Option<ReadConnection>,
-    fence: &Arc<ReadFence>,
-    state: ReadState,
-    query: Query,
-) -> QueryResponse {
-    let (reply, _receiver) = oneshot::channel();
+    ticket: Option<QueryTicket>,
+) -> (ReadRequest, oneshot::Receiver<CoreResponse>) {
+    let (reply, receiver) = oneshot::channel();
     let request = ReadRequest {
-        state,
+        state: ReadState::capture(state, &query),
         query,
-        ticket: None,
+        ticket,
         reply,
     };
-    ReadQueries::execute(path, reader, &core.shared, fence, &request)
+    (request, receiver)
+}
+
+fn read_connection(store: Store, state: &CoreState) -> ReadConnection {
+    ReadConnection {
+        store,
+        library_revision: state.library.revision,
+        duplicate_groups_revision: state.library.duplicate_groups_revision,
+        scalar_revisions: scalar_revisions(state.query_revisions()),
+        scalar_playlist_revisions: Arc::clone(&state.library.playlist_entry_revisions),
+    }
+}
+
+// Drive the worker's synchronous path with one reusable connection and fence.
+struct TestReader {
+    connection: Option<ReadConnection>,
+    fence: Arc<ReadFence>,
+    shared: Arc<RwLock<CoreState>>,
+    path: PathBuf,
+}
+
+impl TestReader {
+    fn new(directory: &tempfile::TempDir, shared: &Arc<RwLock<CoreState>>) -> Self {
+        Self {
+            connection: None,
+            fence: Arc::default(),
+            shared: Arc::clone(shared),
+            path: database(directory),
+        }
+    }
+
+    fn open(&mut self, state: &CoreState) {
+        let store = Store::open_reader(&self.path).unwrap();
+        self.connection = Some(read_connection(store, state));
+    }
+
+    fn store(&self) -> &Store {
+        &self.connection.as_ref().unwrap().store
+    }
+
+    fn read(&mut self, query: Query) -> QueryResponse {
+        let (request, _receiver) = read_request(&self.shared.read(), query, None);
+        self.execute(&request)
+    }
+
+    fn read_at(&mut self, state: &CoreState, query: Query) -> QueryResponse {
+        let (request, _receiver) = read_request(state, query, None);
+        self.execute(&request)
+    }
+
+    fn execute(&mut self, request: &ReadRequest) -> QueryResponse {
+        ReadQueries::execute(
+            &self.path,
+            &mut self.connection,
+            &self.shared,
+            &self.fence,
+            request,
+        )
+    }
 }
 
 #[test]
 fn root_and_other_count_reads_accept_payload_changes_but_reject_changed_membership() {
     use rivu_protocol::model::ConfigMutation;
 
-    let (directory, mut core) = super::super::tests::fixture();
+    let (directory, mut core) = fixture();
     let root = directory.path().to_path_buf();
     core.mutate_config(ConfigMutation::RemoveLibraryRoot(root.clone()))
         .unwrap();
     core.publish();
-    let path = root.join("library.db");
-    let fence = Arc::new(ReadFence::default());
-    let mut reader = None;
+    let mut reader = TestReader::new(&directory, &core.shared);
     let query = Query::LibraryMatchCounts {
         roots: vec![root.clone()],
         query: Some("Track 1".into()),
@@ -146,18 +205,7 @@ fn root_and_other_count_reads_accept_payload_changes_but_reject_changed_membersh
         );
         assert_eq!(other, Some(outside));
     };
-    assert_totals(
-        execute_read_at(
-            &core,
-            &path,
-            &mut reader,
-            &fence,
-            ReadState::capture(&captured, &query),
-            query.clone(),
-        ),
-        0,
-        0,
-    );
+    assert_totals(reader.read_at(&captured, query.clone()), 0, 0);
 
     core.command(Command::SetFavorite {
         track_ids: vec![1],
@@ -166,41 +214,23 @@ fn root_and_other_count_reads_accept_payload_changes_but_reject_changed_membersh
     .unwrap();
     core.publish();
     let before_roots = core.shared.read().clone();
-    let obsolete = execute_read_at(
-        &core,
-        &path,
-        &mut reader,
-        &fence,
-        ReadState::capture(&captured, &query),
-        query.clone(),
-    );
+    let obsolete = reader.read_at(&captured, query.clone());
     assert!(matches!(obsolete.result, Err(QueryError::RevisionChanged)));
-    assert_totals(
-        execute_read(&core, &path, &mut reader, &fence, query.clone()),
-        1,
-        1,
-    );
+    assert_totals(reader.read(query.clone()), 1, 1);
 
     core.mutate_config(ConfigMutation::AddLibraryRoot(root))
         .unwrap();
     core.publish();
-    let obsolete = execute_read_at(
-        &core,
-        &path,
-        &mut reader,
-        &fence,
-        ReadState::capture(&before_roots, &query),
-        query.clone(),
-    );
+    let obsolete = reader.read_at(&before_roots, query.clone());
     assert!(matches!(obsolete.result, Err(QueryError::RevisionChanged)));
-    assert_totals(execute_read(&core, &path, &mut reader, &fence, query), 1, 0);
+    assert_totals(reader.read(query), 1, 0);
 }
 
 #[test]
 fn playback_rows_refresh_without_recounting_catalog_membership() {
     use rivu_protocol::model::{AlbumKey, AlbumSort, LibrarySort};
 
-    let (directory, mut core) = super::super::tests::fixture();
+    let (directory, mut core) = fixture();
     core.edit_track(
         1,
         None,
@@ -214,9 +244,16 @@ fn playback_rows_refresh_without_recounting_catalog_membership() {
     config.library_roots.clear();
     core.preferences.accept(config.into_validated().unwrap());
     core.publish();
-    let path = directory.path().join("library.db");
-    let fence = Arc::new(ReadFence::default());
-    let mut reader = None;
+    let mut reader = TestReader::new(&directory, &core.shared);
+    let album_tracks = |limit| Query::AlbumTracks {
+        key: AlbumKey {
+            directory: directory.path().to_path_buf(),
+            title: "Album".into(),
+        },
+        query: Some("Needle".into()),
+        offset: 0,
+        limit,
+    };
     let queries = [
         Query::LibraryPage {
             query: Some("Needle".into()),
@@ -247,15 +284,7 @@ fn playback_rows_refresh_without_recounting_catalog_membership() {
             offset: 0,
             limit: 0,
         },
-        Query::AlbumTracks {
-            key: AlbumKey {
-                directory: directory.path().to_path_buf(),
-                title: "Album".into(),
-            },
-            query: Some("Needle".into()),
-            offset: 0,
-            limit: 0,
-        },
+        album_tracks(0),
     ];
     let total = |response: QueryResponse| match response.result.unwrap() {
         ViewResponse::LibraryPage(page) | ViewResponse::AlbumTracks(page) => page.total,
@@ -267,19 +296,9 @@ fn playback_rows_refresh_without_recounting_catalog_membership() {
         other => panic!("unexpected count response: {other:?}"),
     };
     for query in &queries {
-        assert_eq!(
-            total(execute_read(
-                &core,
-                &path,
-                &mut reader,
-                &fence,
-                query.clone()
-            )),
-            1,
-            "{query:?}"
-        );
+        assert_eq!(total(reader.read(query.clone())), 1, "{query:?}");
     }
-    let reads = reader.as_ref().unwrap().store.scalar_count_reads();
+    let reads = reader.store().scalar_count_reads();
     assert!(reads > 0);
     let before = core.state.library.clone();
     for play_count in [false, true] {
@@ -295,42 +314,13 @@ fn playback_rows_refresh_without_recounting_catalog_membership() {
         assert_eq!(core.state.library.album_revision, before.album_revision);
         assert_eq!(core.state.library.count_revision, before.count_revision);
         for query in &queries {
-            assert_eq!(
-                total(execute_read(
-                    &core,
-                    &path,
-                    &mut reader,
-                    &fence,
-                    query.clone()
-                )),
-                1
-            );
+            assert_eq!(total(reader.read(query.clone())), 1);
         }
-        assert_eq!(reader.as_ref().unwrap().store.scalar_count_reads(), reads);
-        let detail = execute_read(
-            &core,
-            &path,
-            &mut reader,
-            &fence,
-            Query::Track { track_id: 1 },
-        );
+        assert_eq!(reader.store().scalar_count_reads(), reads);
+        let detail = reader.read(Query::Track { track_id: 1 });
         assert!(matches!(detail.result, Ok(ViewResponse::Track(Some(track)))
             if track.last_played == Some(42) && track.play_count == u64::from(play_count)));
-        let members = execute_read(
-            &core,
-            &path,
-            &mut reader,
-            &fence,
-            Query::AlbumTracks {
-                key: AlbumKey {
-                    directory: directory.path().to_path_buf(),
-                    title: "Album".into(),
-                },
-                query: Some("Needle".into()),
-                offset: 0,
-                limit: 1,
-            },
-        );
+        let members = reader.read(album_tracks(1));
         assert!(matches!(members.result, Ok(ViewResponse::AlbumTracks(page))
             if page.rows[0].play_count == u64::from(play_count)));
     }
@@ -338,40 +328,29 @@ fn playback_rows_refresh_without_recounting_catalog_membership() {
         .unwrap();
     core.publish();
     for query in &queries {
-        assert_eq!(
-            total(execute_read(
-                &core,
-                &path,
-                &mut reader,
-                &fence,
-                query.clone()
-            )),
-            0
-        );
+        assert_eq!(total(reader.read(query.clone())), 0);
     }
 }
 
 #[test]
 fn unchanged_tags_publish_written_source_fingerprint_and_size_to_readers() {
-    let (directory, mut core) = super::super::tests::fixture();
+    let (directory, mut core) = fixture();
     core.edit_track(1, None, None, Some("First album".into()), None, None)
         .unwrap();
     core.edit_track(2, None, None, Some("Second album".into()), None, None)
         .unwrap();
     core.publish();
-    let path = directory.path().join("library.db");
-    let fence = Arc::new(ReadFence::default());
-    let mut reader = None;
+    let mut reader = TestReader::new(&directory, &core.shared);
     let query = Query::Track { track_id: 2 };
     let before = core.shared.read().clone();
-    let old = execute_read(&core, &path, &mut reader, &fence, query.clone());
+    let old = reader.read(query.clone());
     let albums_query = Query::Albums {
         query: None,
         sort: rivu_protocol::model::AlbumSort::Title,
         offset: 0,
         limit: 10,
     };
-    let old_albums = execute_read(&core, &path, &mut reader, &fence, albums_query.clone());
+    let old_albums = reader.read(albums_query.clone());
     let Ok(ViewResponse::Albums(page)) = &old_albums.result else {
         panic!("expected album summaries");
     };
@@ -383,7 +362,7 @@ fn unchanged_tags_publish_written_source_fingerprint_and_size_to_readers() {
     let roots = Query::LibraryRootStats {
         roots: vec![directory.path().to_path_buf()],
     };
-    let original_stats = execute_read(&core, &path, &mut reader, &fence, roots.clone());
+    let original_stats = reader.read(roots.clone());
     assert!(
         matches!(original_stats.result, Ok(ViewResponse::LibraryRootStats(stats))
         if stats[0].file_size == 4)
@@ -408,16 +387,9 @@ fn unchanged_tags_publish_written_source_fingerprint_and_size_to_readers() {
     assert!(!core.store.sync_track_tags(2, &tags).unwrap().changed);
     core.accept_catalog_facts(changes, Some(&ids), None);
     core.publish();
-    let stale = execute_read_at(
-        &core,
-        &path,
-        &mut reader,
-        &fence,
-        ReadState::capture(&before, &query),
-        query.clone(),
-    );
+    let stale = reader.read_at(&before, query.clone());
     assert!(matches!(stale.result, Err(QueryError::RevisionChanged)));
-    let current = execute_read(&core, &path, &mut reader, &fence, query.clone());
+    let current = reader.read(query.clone());
     assert_ne!(query.stamp(old.revisions), query.stamp(current.revisions));
     assert!(
         matches!(current.result, Ok(ViewResponse::Track(Some(track)))
@@ -426,19 +398,12 @@ fn unchanged_tags_publish_written_source_fingerprint_and_size_to_readers() {
             && track.track_number == tags.track_number && track.disc_number == tags.disc_number
             && track.release_date == tags.release_date)
     );
-    let stale_albums = execute_read_at(
-        &core,
-        &path,
-        &mut reader,
-        &fence,
-        ReadState::capture(&before, &albums_query),
-        albums_query.clone(),
-    );
+    let stale_albums = reader.read_at(&before, albums_query.clone());
     assert!(matches!(
         stale_albums.result,
         Err(QueryError::RevisionChanged)
     ));
-    let current_albums = execute_read(&core, &path, &mut reader, &fence, albums_query);
+    let current_albums = reader.read(albums_query);
     assert!(
         matches!(current_albums.result, Ok(ViewResponse::Albums(page))
         if page.rows[0].representative.fingerprint.is_none()
@@ -446,7 +411,7 @@ fn unchanged_tags_publish_written_source_fingerprint_and_size_to_readers() {
             && page.rows[1].representative.fingerprint.as_deref()
                 == Some(blake3::Hash::from(source.fingerprint).to_hex().as_str()))
     );
-    let current_stats = execute_read(&core, &path, &mut reader, &fence, roots);
+    let current_stats = reader.read(roots);
     assert!(
         matches!(current_stats.result, Ok(ViewResponse::LibraryRootStats(stats))
         if stats[0].file_size == 20)
@@ -455,21 +420,13 @@ fn unchanged_tags_publish_written_source_fingerprint_and_size_to_readers() {
 
 #[test]
 fn bitrate_commits_refresh_payload_stamps_without_changing_query_shape() {
-    let (directory, mut core) = super::super::tests::fixture();
+    let (directory, mut core) = fixture();
     core.publish();
-    let path = directory.path().join("library.db");
+    let mut reader = TestReader::new(&directory, &core.shared);
     let query = Query::Track { track_id: 1 };
     let before = core.shared.read().clone();
-    let store = Store::open_reader(&path).unwrap();
-    let mut reader = Some(ReadConnection {
-        store,
-        library_revision: before.library.revision,
-        duplicate_groups_revision: before.library.duplicate_groups_revision,
-        scalar_revisions: scalar_revisions(before.query_revisions()),
-        scalar_playlist_revisions: Arc::clone(&before.library.playlist_entry_revisions),
-    });
-    let fence = Arc::new(ReadFence::default());
-    let old_response = execute_read(&core, &path, &mut reader, &fence, query.clone());
+    reader.open(&before);
+    let old_response = reader.read(query.clone());
     assert!(
         matches!(&old_response.result, Ok(ViewResponse::Track(Some(track))) if track.bitrate_bps.is_none())
     );
@@ -483,27 +440,12 @@ fn bitrate_commits_refresh_payload_stamps_without_changing_query_shape() {
         core.state.library.bitrate_revision = core.state.library.bitrate_revision.wrapping_add(1);
         core.publish();
     }
-    let stale = execute_read_at(
-        &core,
-        &path,
-        &mut reader,
-        &fence,
-        ReadState::capture(&before, &query),
-        query.clone(),
-    );
+    let stale = reader.read_at(&before, query.clone());
     assert!(matches!(stale.result, Err(QueryError::RevisionChanged)));
-    let statistics = Query::LibraryStats;
-    let scalar = execute_read_at(
-        &core,
-        &path,
-        &mut reader,
-        &fence,
-        ReadState::capture(&before, &statistics),
-        statistics,
-    );
+    let scalar = reader.read_at(&before, Query::LibraryStats);
     assert!(matches!(scalar.result, Ok(ViewResponse::LibraryStats(_))));
     // Background readers retain no Track payloads between accepted snapshots.
-    let current = execute_read(&core, &path, &mut reader, &fence, query.clone());
+    let current = reader.read(query.clone());
     assert_ne!(
         query.stamp(old_response.revisions),
         query.stamp(current.revisions)
@@ -529,37 +471,29 @@ fn bitrate_commits_refresh_payload_stamps_without_changing_query_shape() {
 fn filtered_queue_reads_and_continuations_follow_only_queue_inputs() {
     use rivu_protocol::model::QueueIdentity;
 
-    let (directory, mut core) = super::super::tests::fixture();
+    let (directory, mut core) = fixture();
     let queue_id = core.store.queued_track(4).unwrap().unwrap();
     core.command(Command::RemoveQueue { queue_id }).unwrap();
     core.publish();
-    let path = directory.path().join("library.db");
-    let fence = Arc::new(ReadFence::default());
-    let mut reader = None;
-    let page_query = Query::QueuePage {
+    let mut reader = TestReader::new(&directory, &core.shared);
+    let queue_page = |limit| Query::QueuePage {
         query: Some("track".into()),
         offset: 0,
-        limit: 10,
+        limit,
     };
-    let count_query = Query::QueuePage {
+    let queue_batch = |after, limit, expected| Query::QueueBatch {
+        query: Some("track".into()),
+        after,
+        limit,
+        expected,
+    };
+    let identity_page = |limit| Query::QueueIdentityPage {
         query: Some("track".into()),
         offset: 0,
-        limit: 0,
+        limit,
     };
     for (coordinates_changed, display_changed, total_delta, command) in [
-        (
-            false,
-            false,
-            0,
-            Command::EditTrack {
-                track_id: 4,
-                title: Some("Unqueued edit".into()),
-                artist: None,
-                album: None,
-                decoder_hint: None,
-                release_date: None,
-            },
-        ),
+        (false, false, 0, edit_title(4, "Unqueued edit")),
         (
             false,
             false,
@@ -573,19 +507,7 @@ fn filtered_queue_reads_and_continuations_follow_only_queue_inputs() {
                 release_date: None,
             },
         ),
-        (
-            true,
-            true,
-            -2,
-            Command::EditTrack {
-                track_id: 2,
-                title: Some("Outside filter".into()),
-                artist: None,
-                album: None,
-                decoder_hint: None,
-                release_date: None,
-            },
-        ),
+        (true, true, -2, edit_title(2, "Outside filter")),
         (
             false,
             true,
@@ -607,49 +529,19 @@ fn filtered_queue_reads_and_continuations_follow_only_queue_inputs() {
         (true, true, 1, Command::Enqueue { track_ids: vec![3] }),
     ] {
         let before = core.shared.read().clone();
-        let ViewResponse::QueuePage(page) =
-            execute_read(&core, &path, &mut reader, &fence, page_query.clone())
-                .result
-                .unwrap()
-        else {
+        let ViewResponse::QueuePage(page) = reader.read(queue_page(10)).result.unwrap() else {
             panic!("expected queue page")
         };
-        let ViewResponse::QueueBatch(first) = execute_read(
-            &core,
-            &path,
-            &mut reader,
-            &fence,
-            Query::QueueBatch {
-                query: Some("track".into()),
-                after: None,
-                limit: 1,
-                expected: None,
-            },
-        )
-        .result
-        .unwrap() else {
+        let ViewResponse::QueueBatch(first) =
+            reader.read(queue_batch(None, 1, None)).result.unwrap()
+        else {
             panic!("expected queue batch")
         };
         let after = Some(first.next.expect("multiple matching occurrences"));
-        let continuation = Query::QueueBatch {
-            query: Some("track".into()),
-            after,
-            limit: 10,
-            expected: None,
-        };
-        let ViewResponse::QueueIdentityPage(first_ids) = execute_read(
-            &core,
-            &path,
-            &mut reader,
-            &fence,
-            Query::QueueIdentityPage {
-                query: Some("track".into()),
-                offset: 0,
-                limit: 1,
-            },
-        )
-        .result
-        .unwrap() else {
+        let continuation = queue_batch(after, 10, None);
+        let ViewResponse::QueueIdentityPage(first_ids) =
+            reader.read(identity_page(1)).result.unwrap()
+        else {
             panic!("expected identity page")
         };
         let identities: Vec<_> = page.rows.iter().map(QueueIdentity::from).collect();
@@ -673,17 +565,13 @@ fn filtered_queue_reads_and_continuations_follow_only_queue_inputs() {
             }
             other => panic!("unexpected response: {other:?}"),
         };
-        let count_reads = reader.as_ref().unwrap().store.scalar_count_reads();
+        let count_reads = reader.store().scalar_count_reads();
         core.command(command).unwrap();
         core.publish();
         for query in [
-            page_query.clone(),
-            count_query.clone(),
-            Query::QueueIdentityPage {
-                query: Some("track".into()),
-                offset: 0,
-                limit: 10,
-            },
+            queue_page(10),
+            queue_page(0),
+            identity_page(10),
             Query::QueueIdentityBatch {
                 query: Some("track".into()),
                 after: first_ids.next.expect("multiple matching occurrences"),
@@ -693,22 +581,10 @@ fn filtered_queue_reads_and_continuations_follow_only_queue_inputs() {
                 query: Some("track".into()),
                 queue_ids: page.rows.iter().map(|row| row.id).collect(),
             },
-            Query::QueueBatch {
-                query: Some("track".into()),
-                after,
-                limit: 10,
-                expected: Some(before.query_revisions_for(&continuation)),
-            },
+            queue_batch(after, 10, Some(before.query_revisions_for(&continuation))),
         ] {
-            let response = execute_read_at(
-                &core,
-                &path,
-                &mut reader,
-                &fence,
-                ReadState::capture(&before, &query),
-                query.clone(),
-            );
-            let current = execute_read(&core, &path, &mut reader, &fence, query.clone());
+            let response = reader.read_at(&before, query.clone());
+            let current = reader.read(query.clone());
             let full_page = matches!(query, Query::QueuePage { limit: 1.., .. });
             let full_batch = matches!(query, Query::QueueBatch { .. });
             let stale = coordinates_changed || (display_changed && (full_page || full_batch));
@@ -738,14 +614,14 @@ fn filtered_queue_reads_and_continuations_follow_only_queue_inputs() {
             }
         }
         // Without an expected baseline, the cursor itself still fences real changes.
-        let continued = execute_read(&core, &path, &mut reader, &fence, continuation);
+        let continued = reader.read(continuation);
         if display_changed {
             assert!(matches!(continued.result, Err(QueryError::RevisionChanged)));
         } else {
             assert_unchanged(continued);
         }
         assert_eq!(
-            reader.as_ref().unwrap().store.scalar_count_reads(),
+            reader.store().scalar_count_reads(),
             count_reads + usize::from(coordinates_changed),
         );
     }
@@ -762,20 +638,13 @@ fn favorite_query() -> Query {
     }
 }
 
-fn assert_counts(
-    core: &Core,
-    path: &Path,
-    reader: &mut Option<ReadConnection>,
-    fence: &Arc<ReadFence>,
-    favorites: usize,
-    duplicates: usize,
-) {
+fn assert_counts(reader: &mut TestReader, favorites: usize, duplicates: usize) {
     assert!(matches!(
-        execute_read(core, path, reader, fence, favorite_query()).result,
+        reader.read(favorite_query()).result,
         Ok(ViewResponse::LibraryPage(page)) if page.total == favorites
     ));
     assert!(matches!(
-        execute_read(core, path, reader, fence, Query::DuplicateGroups { offset: 0, limit: 0 }).result,
+        reader.read(Query::DuplicateGroups { offset: 0, limit: 0 }).result,
         Ok(ViewResponse::DuplicateGroups(page)) if page.total == duplicates
     ));
 }
@@ -785,7 +654,7 @@ fn set_fingerprints(core: &mut Core, track_ids: &[i64], fingerprint: Option<&str
         .iter()
         .map(|&id| {
             let track = core.track(id).unwrap();
-            let mut record = super::super::tests::record_for_known_file(core, track.path);
+            let mut record = record_for_known_file(core, track.path);
             record.fingerprint = fingerprint.map(|hash| blake3::Hash::from_hex(hash).unwrap());
             Arc::new(record)
         })
@@ -803,74 +672,53 @@ fn set_fingerprints(core: &mut Core, track_ids: &[i64], fingerprint: Option<&str
 
 #[test]
 fn abandoned_queued_read_is_cancelled_before_database_admission() {
-    let (directory, core) = super::super::tests::fixture();
-    let query = Query::Track { track_id: 1 };
-    let (reply, receiver) = oneshot::channel();
-    let request = ReadRequest {
-        state: ReadState::capture(&core.shared.read(), &query),
-        query,
-        ticket: None,
-        reply,
-    };
+    let (directory, _store) = catalog_database(Some(10.0));
+    let shared = Arc::new(RwLock::new(CoreState::default()));
+    let (request, receiver) = read_request(&shared.read(), Query::Track { track_id: 1 }, None);
     drop(receiver);
-    let mut reader = None;
-    let fence = Arc::new(ReadFence::default());
+    let mut reader = TestReader::new(&directory, &shared);
     // Opening this path would fail, so Cancelled proves the read was pruned
     // before opening a connection, not merely before decoding the row.
     let rejected = ReadQueries::execute(
         &directory.path().join("does-not-exist.db"),
-        &mut reader,
-        &core.shared,
-        &fence,
+        &mut reader.connection,
+        &reader.shared,
+        &reader.fence,
         &request,
     );
     assert!(matches!(rejected.result, Err(QueryError::Cancelled)));
-    let accepted = execute_read(
-        &core,
-        &directory.path().join("library.db"),
-        &mut reader,
-        &fence,
-        Query::Track { track_id: 2 },
-    );
+    let accepted = reader.read(Query::Track { track_id: 2 });
     assert!(matches!(accepted.result, Ok(ViewResponse::Track(Some(track))) if track.id == 2));
 }
 
 #[test]
 fn queued_read_rechecks_receiver_and_ticket_after_owner_transition() {
     for cancel_ticket in [false, true] {
-        let (directory, core) = super::super::tests::fixture();
-        let fence = Arc::new(ReadFence::default());
+        let (directory, _store) = catalog_database(Some(10.0));
+        let shared = Arc::new(RwLock::new(CoreState::default()));
+        let mut reader = TestReader::new(&directory, &shared);
+        let fence = Arc::clone(&reader.fence);
         let transition = fence.transition();
         let mut epoch = QueryEpoch::default();
-        let (reply, receiver) = oneshot::channel();
-        let query = Query::Track { track_id: 1 };
-        let request = ReadRequest {
-            state: ReadState::capture(&core.shared.read(), &query),
-            query,
-            ticket: cancel_ticket.then(|| epoch.ticket()),
-            reply,
-        };
-        let shared = Arc::clone(&core.shared);
-        let worker_fence = Arc::clone(&fence);
+        let (request, receiver) = read_request(
+            &shared.read(),
+            Query::Track { track_id: 1 },
+            cancel_ticket.then(|| epoch.ticket()),
+        );
         let missing_path = directory.path().join("does-not-exist.db");
         let worker = thread::spawn(move || {
-            let mut reader = None;
-            let rejected =
-                ReadQueries::execute(&missing_path, &mut reader, &shared, &worker_fence, &request);
+            let rejected = ReadQueries::execute(
+                &missing_path,
+                &mut reader.connection,
+                &reader.shared,
+                &reader.fence,
+                &request,
+            );
             (rejected, reader)
         });
         // Observe the real condvar waiter while retaining the gate, so
         // cancellation necessarily occurs after the first admission check.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let gate = loop {
-            let gate = fence.state.lock();
-            if fence.owner_ready.notify_one() {
-                break gate;
-            }
-            drop(gate);
-            assert!(Instant::now() < deadline, "read did not wait for owner");
-            thread::yield_now();
-        };
+        let gate = wait_for_reader(&fence);
         if cancel_ticket {
             epoch.cancel();
         } else {
@@ -880,30 +728,18 @@ fn queued_read_rechecks_receiver_and_ticket_after_owner_transition() {
         transition.finish(false);
         let (rejected, mut reader) = worker.join().unwrap();
         assert!(matches!(rejected.result, Err(QueryError::Cancelled)));
-        let accepted = execute_read(
-            &core,
-            &directory.path().join("library.db"),
-            &mut reader,
-            &fence,
-            Query::Track { track_id: 2 },
-        );
+        let accepted = reader.read(Query::Track { track_id: 2 });
         assert!(matches!(accepted.result, Ok(ViewResponse::Track(Some(track))) if track.id == 2));
     }
 }
 
 #[test]
 fn old_snapshot_counts_are_not_reused_after_domain_changes_or_rejected_reads() {
-    let (directory, mut core) = super::super::tests::fixture();
-    let path = directory.path().join("library.db");
+    let (directory, mut core) = fixture();
+    let mut reader = TestReader::new(&directory, &core.shared);
     let before = core.shared.read().clone();
-    let connection = ReadConnection {
-        store: Store::open_reader(&path).unwrap(),
-        library_revision: before.library.revision,
-        duplicate_groups_revision: before.library.duplicate_groups_revision,
-        scalar_revisions: scalar_revisions(before.query_revisions()),
-        scalar_playlist_revisions: Arc::clone(&before.library.playlist_entry_revisions),
-    };
-    let snapshot = connection.store.read_snapshot().unwrap();
+    reader.open(&before);
+    let snapshot = reader.store().read_snapshot().unwrap();
     core.command(Command::SetFavorite {
         track_ids: vec![1],
         favorite: true,
@@ -929,48 +765,36 @@ fn old_snapshot_counts_are_not_reused_after_domain_changes_or_rejected_reads() {
     );
     assert_eq!(snapshot.duplicate_groups_page(0, 0).unwrap().total, 0);
     snapshot.finish().unwrap();
-    let fence = Arc::new(ReadFence::default());
-    let mut reader = Some(connection);
-    let query = favorite_query();
-    let rejected = execute_read_at(
-        &core,
-        &path,
-        &mut reader,
-        &fence,
-        ReadState::capture(&before, &query),
-        query,
-    );
+    let rejected = reader.read_at(&before, favorite_query());
     assert!(matches!(rejected.result, Err(QueryError::RevisionChanged)));
-    assert_counts(&core, &path, &mut reader, &fence, 1, 1);
+    assert_counts(&mut reader, 1, 1);
     core.command(Command::CreatePlaylist {
         name: "Unrelated count domain".into(),
     })
     .unwrap();
     core.publish();
-    assert_counts(&core, &path, &mut reader, &fence, 1, 1);
+    assert_counts(&mut reader, 1, 1);
     core.command(Command::SetFavorite {
         track_ids: vec![1],
         favorite: false,
     })
     .unwrap();
     core.publish();
-    assert_counts(&core, &path, &mut reader, &fence, 0, 1);
+    assert_counts(&mut reader, 0, 1);
     set_fingerprints(&mut core, &[2], None);
-    assert_counts(&core, &path, &mut reader, &fence, 0, 0);
+    assert_counts(&mut reader, 0, 0);
 }
 
 #[test]
 fn scalar_totals_follow_metadata_membership_and_playlist_lifetime_revisions() {
-    let (directory, mut core) = super::super::tests::fixture();
-    let path = directory.path().join("library.db");
+    let (directory, mut core) = fixture();
     core.command(Command::CreatePlaylistWithTracks {
         name: "Scalar totals".into(),
         track_ids: vec![1],
     })
     .unwrap();
     core.publish();
-    let fence = Arc::new(ReadFence::default());
-    let mut reader = None;
+    let mut reader = TestReader::new(&directory, &core.shared);
     let queries = [
         Query::QueuePage {
             query: Some("scalar needle".into()),
@@ -990,147 +814,59 @@ fn scalar_totals_follow_metadata_membership_and_playlist_lifetime_revisions() {
         other => panic!("unexpected response: {other:?}"),
     };
     for query in &queries {
-        assert_eq!(
-            total(execute_read(
-                &core,
-                &path,
-                &mut reader,
-                &fence,
-                query.clone()
-            )),
-            0
-        );
+        assert_eq!(total(reader.read(query.clone())), 0);
     }
     let old = core.shared.read().clone();
-    core.command(Command::EditTrack {
-        track_id: 1,
-        title: Some("scalar needle".into()),
-        artist: None,
-        album: None,
-        decoder_hint: None,
-        release_date: None,
-    })
-    .unwrap();
+    core.command(edit_title(1, "scalar needle")).unwrap();
     core.publish();
     // Rejection must not move count ownership to an unaccepted request.
-    let stale = execute_read_at(
-        &core,
-        &path,
-        &mut reader,
-        &fence,
-        ReadState::capture(&old, &queries[1]),
-        queries[1].clone(),
-    );
+    let stale = reader.read_at(&old, queries[1].clone());
     assert!(matches!(stale.result, Err(QueryError::RevisionChanged)));
     for query in &queries {
-        assert_eq!(
-            total(execute_read(
-                &core,
-                &path,
-                &mut reader,
-                &fence,
-                query.clone()
-            )),
-            1
-        );
+        assert_eq!(total(reader.read(query.clone())), 1);
     }
-    core.command(Command::EditTrack {
-        track_id: 2,
-        title: Some("scalar needle".into()),
-        artist: None,
-        album: None,
-        decoder_hint: None,
-        release_date: None,
-    })
-    .unwrap();
+    core.command(edit_title(2, "scalar needle")).unwrap();
     core.command(Command::AddPlaylist {
         playlist_id: 1,
         track_ids: vec![2],
     })
     .unwrap();
     core.publish();
-    assert_eq!(
-        total(execute_read(
-            &core,
-            &path,
-            &mut reader,
-            &fence,
-            queries[0].clone()
-        )),
-        3
-    );
-    assert_eq!(
-        total(execute_read(
-            &core,
-            &path,
-            &mut reader,
-            &fence,
-            queries[1].clone()
-        )),
-        2
-    );
+    assert_eq!(total(reader.read(queries[0].clone())), 3);
+    assert_eq!(total(reader.read(queries[1].clone())), 2);
     core.command(Command::DeletePlaylist { playlist_id: 1 })
         .unwrap();
     core.publish();
-    assert!(
-        execute_read(&core, &path, &mut reader, &fence, queries[1].clone())
-            .result
-            .is_err()
-    );
+    assert!(reader.read(queries[1].clone()).result.is_err());
 }
 
 #[test]
 fn queued_read_during_commit_publication_gap_rejects_old_revision() {
-    let (directory, mut core) = super::super::tests::fixture();
+    let (directory, mut core) = fixture();
     core.publish();
     let before = core.shared.read().clone();
-    let reads =
-        ReadQueries::start(directory.path().join("library.db"), core.shared.clone()).unwrap();
+    let reads = start_worker(&directory, &core.shared);
     let transition = reads.fence.transition();
-    core.command(Command::EditTrack {
-        track_id: 1,
-        title: Some("Committed after capture".into()),
-        artist: None,
-        album: None,
-        decoder_hint: None,
-        release_date: None,
-    })
-    .unwrap();
+    core.command(edit_title(1, "Committed after capture"))
+        .unwrap();
     assert_eq!(
         core.store.track(1).unwrap().unwrap().title,
         "Committed after capture"
     );
-    let (reply, pending) = oneshot::channel();
-    reads.submit(Query::Track { track_id: 1 }, None, &before, reply);
+    let query = Query::Track { track_id: 1 };
+    let pending = submit(&reads, &before, query.clone());
     // Observe the reader actually waiting on the owner gate during the
     // commit/publication gap, not merely not having run yet.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let gate = reads.fence.state.lock();
-        if reads.fence.owner_ready.notify_one() {
-            break;
-        }
-        drop(gate);
-        assert!(Instant::now() < deadline, "read did not wait for owner");
-        thread::yield_now();
-    }
+    drop(wait_for_reader(&reads.fence));
     core.publish();
     transition.finish(false);
     let rejected = response(pending);
-    assert_eq!(
-        rejected.revisions,
-        before.query_revisions_for(&Query::Track { track_id: 1 })
-    );
+    assert_eq!(rejected.revisions, before.query_revisions_for(&query));
     assert!(matches!(rejected.result, Err(QueryError::RevisionChanged)));
 
     let current = core.shared.read().clone();
-    let (reply, pending) = oneshot::channel();
-    reads.submit(Query::Track { track_id: 1 }, None, &current, reply);
-    let accepted = response(pending);
-    assert_eq!(
-        accepted.revisions,
-        current.query_revisions_for(&Query::Track { track_id: 1 })
-    );
+    let accepted = response(submit(&reads, &current, query.clone()));
+    assert_eq!(accepted.revisions, current.query_revisions_for(&query));
     assert!(
         matches!(accepted.result, Ok(ViewResponse::Track(Some(track))) if track.title == "Committed after capture")
     );
@@ -1138,51 +874,40 @@ fn queued_read_during_commit_publication_gap_rejects_old_revision() {
 
 #[test]
 fn pinned_sql_snapshot_remains_consistent_across_committed_write() {
-    let (directory, core) = super::super::tests::fixture();
-    let path = directory.path().join("library.db");
+    let (directory, store) = catalog_database(Some(10.0));
+    let path = database(&directory);
     let snapshot = Store::open_read_snapshot(&path).unwrap();
-    let state = core.shared.read().clone();
+    let state = CoreState::default();
     let query = Query::Track { track_id: 1 };
-    let before = read_snapshot(
-        &snapshot,
-        &state,
-        &query,
-        false,
-        &state.configuration.config,
-    );
+    let read =
+        |store: &Store| read_snapshot(store, &state, &query, false, &state.configuration.config);
+    let before = read(&snapshot);
     assert!(
         matches!(&before.result, Ok(ViewResponse::Track(Some(track))) if track.title == "Track 1")
     );
-    core.store
+    store
         .edit_track(1, Some("New committed title"), None, None, None, None)
         .unwrap();
     assert_eq!(
-        core.store.track(1).unwrap().unwrap().title,
+        store.track(1).unwrap().unwrap().title,
         "New committed title"
     );
-    let pinned = read_snapshot(
-        &snapshot,
-        &state,
-        &query,
-        false,
-        &state.configuration.config,
-    );
+    let pinned = read(&snapshot);
     assert_eq!(pinned.revisions, before.revisions);
     assert!(
         matches!(pinned.result, Ok(ViewResponse::Track(Some(track))) if track.title == "Track 1")
     );
     drop(snapshot);
     let fresh = Store::open_read_snapshot(&path).unwrap();
-    assert!(
-        matches!(read_snapshot(&fresh, &state, &query, false, &state.configuration.config).result,
-        Ok(ViewResponse::Track(Some(track))) if track.title == "New committed title")
-    );
+    assert!(matches!(read(&fresh).result,
+        Ok(ViewResponse::Track(Some(track))) if track.title == "New committed title"));
 }
 
 #[test]
 fn maintenance_waits_for_physical_snapshot_retirement() {
-    let (directory, core) = super::super::tests::fixture();
-    let path = directory.path().join("library.db");
+    let (directory, _store) = catalog_database(Some(10.0));
+    let shared = Arc::new(RwLock::new(CoreState::default()));
+    let path = database(&directory);
     let reader = Store::open_reader(&path).unwrap();
     let fence = Arc::new(ReadFence::default());
     fence.state.lock().active = true;
@@ -1201,27 +926,15 @@ fn maintenance_waits_for_physical_snapshot_retirement() {
     drop(lease);
     assert!(idle.as_mut().poll(&mut context).is_ready());
     transition.finish(true);
-    let (reply, _receiver) = oneshot::channel();
-    let request = ReadRequest {
-        query: Query::Track { track_id: 1 },
-        ticket: None,
-        state: ReadState::capture(&core.shared.read(), &Query::Track { track_id: 1 }),
-        reply,
-    };
-    let mut reader = Some(ReadConnection {
-        store: reader,
-        library_revision: core.state.library.revision,
-        duplicate_groups_revision: core.state.library.duplicate_groups_revision,
-        scalar_revisions: scalar_revisions(core.state.query_revisions()),
-        scalar_playlist_revisions: Arc::clone(&core.state.library.playlist_entry_revisions),
-    });
-    let rejected = ReadQueries::execute(&path, &mut reader, &core.shared, &fence, &request);
+    let (request, _receiver) = read_request(&shared.read(), Query::Track { track_id: 1 }, None);
+    let mut reader = Some(read_connection(reader, &shared.read()));
+    let rejected = ReadQueries::execute(&path, &mut reader, &shared, &fence, &request);
     assert!(matches!(rejected.result, Err(QueryError::Message(_))));
 }
 
 #[test]
 fn unscoped_entry_lookup_rejects_captured_revision_after_move_or_removal() {
-    let (directory, mut core) = super::super::tests::fixture();
+    let (directory, mut core) = fixture();
     core.command(Command::CreatePlaylistWithTracks {
         name: "Entries".into(),
         track_ids: vec![1, 2, 3],
@@ -1235,9 +948,7 @@ fn unscoped_entry_lookup_rejects_captured_revision_after_move_or_removal() {
         .rows[0]
         .id;
     let query = Query::PlaylistEntry { entry_id };
-    let reads =
-        ReadQueries::start(directory.path().join("library.db"), core.shared.clone()).unwrap();
-
+    let reads = start_worker(&directory, &core.shared);
     for command in [
         Command::MovePlaylistEntries {
             playlist_id: 1,
@@ -1256,8 +967,7 @@ fn unscoped_entry_lookup_rejects_captured_revision_after_move_or_removal() {
                 .is_none()
         );
         let transition = reads.fence.transition();
-        let (reply, pending) = oneshot::channel();
-        reads.submit(query.clone(), None, &captured, reply);
+        let pending = submit(&reads, &captured, query.clone());
         core.command(command).unwrap();
         core.publish();
         transition.finish(false);
@@ -1267,9 +977,7 @@ fn unscoped_entry_lookup_rejects_captured_revision_after_move_or_removal() {
     }
 
     let current = core.shared.read().clone();
-    let (reply, pending) = oneshot::channel();
-    reads.submit(query.clone(), None, &current, reply);
-    let missing = response(pending);
+    let missing = response(submit(&reads, &current, query.clone()));
     assert_eq!(missing.revisions, current.query_revisions_for(&query));
     assert!(matches!(
         missing.result,

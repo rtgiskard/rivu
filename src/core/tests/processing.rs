@@ -2,6 +2,24 @@ use super::*;
 use rivu_protocol::response::TaskLookup;
 
 impl Core {
+    fn edit_current_eq(&mut self, edit: EqualizerEdit) -> Result<()> {
+        self.equalizer_edit(self.state.revisions.configuration, edit)
+    }
+
+    fn run_graph_output(&mut self, track_id: i64, mode: GraphExecutionMode) -> Result<u64> {
+        self.processing_graph_run(track_id, graph_port(2, 0), mode)
+    }
+
+    fn start_denoise(&mut self, track_id: i64) -> Result<u64> {
+        self.start_processing(track_id, ProcessingOperation::Denoise, None)
+    }
+
+    #[track_caller]
+    fn assert_processing_phase(&self, id: u64, expected: ProcessingPhase) {
+        let status = self.processing_status(id).unwrap();
+        assert_eq!(status.phase, expected, "task {id}: {:?}", status.error);
+    }
+
     /// Default-encoded frozen-run export, as `rivu processing graph export` requests it.
     fn processing_graph_export(&mut self, id: u64, node: GraphPort, path: PathBuf) -> Result<u64> {
         self.audio_export(AudioExportRequest {
@@ -11,6 +29,32 @@ impl Core {
             monitor_eq: None,
         })
     }
+}
+
+fn processing_fixture() -> (tempfile::TempDir, Core, Vec<f32>) {
+    let (directory, core) = fixture();
+    let samples = source(directory.path());
+    (directory, core, samples)
+}
+
+pub(super) fn denoising_fixture() -> (tempfile::TempDir, Core, u64) {
+    let (directory, mut core, _) = processing_fixture();
+    let id = core.start_denoise(1).unwrap();
+    (directory, core, id)
+}
+
+fn denoised_fixture() -> (tempfile::TempDir, Core) {
+    let (directory, mut core, _) = denoising_fixture();
+    complete(&mut core);
+    (directory, core)
+}
+
+fn frozen_graph_fixture() -> (tempfile::TempDir, Core, Vec<f32>) {
+    let (directory, mut core, samples) = processing_fixture();
+    core.run_graph_output(1, GraphExecutionMode::Offline)
+        .unwrap();
+    complete(&mut core);
+    (directory, core, samples)
 }
 
 pub(super) fn source(directory: &Path) -> Vec<f32> {
@@ -95,8 +139,7 @@ fn prepare_mix_with(
     core: &mut Core,
     set_stems: impl FnOnce(&mut rivu_processing::ProcessingResult),
 ) {
-    core.start_processing(1, ProcessingOperation::Denoise, None)
-        .unwrap();
+    core.start_denoise(1).unwrap();
     let mut event = completion(core);
     let rivu_processing::Event::Finished {
         result: Ok(result), ..
@@ -121,8 +164,7 @@ fn begin_mix(core: &mut Core, id: u64) {
 
 #[test]
 fn original_audio_export_is_a_fixed_source_snapshot_and_not_an_audition() {
-    let (directory, mut core) = fixture();
-    let original = source(directory.path());
+    let (directory, mut core, original) = processing_fixture();
     let destination = directory.path().join("original export.wav");
     let request = AudioExportRequest {
         source: AudioExportSource::Original { track_id: 1 },
@@ -157,8 +199,7 @@ fn original_audio_export_is_a_fixed_source_snapshot_and_not_an_audition() {
 #[test]
 fn retained_audio_export_writes_selected_output() {
     use rivu_protocol::model::ProcessingExportOutput;
-    let (directory, mut core) = fixture();
-    source(directory.path());
+    let (directory, mut core, _) = processing_fixture();
     prepare_mix_with(&mut core, |result| {
         populate_stems(result);
         let vocal = result.outputs.vocals.as_ref().unwrap();
@@ -189,10 +230,7 @@ fn retained_audio_export_writes_selected_output() {
     let event = completion(&mut core);
     assert!(!destination.exists());
     core.processing_event(event);
-    assert_eq!(
-        core.processing_status(id).unwrap().phase,
-        ProcessingPhase::Complete
-    );
+    core.assert_processing_phase(id, ProcessingPhase::Complete);
     let status = core.processing_status(id).unwrap();
     assert!(status.graph_run_id.is_none());
     assert!(status.settings.graph.is_none());
@@ -215,8 +253,7 @@ fn retained_audio_export_writes_selected_output() {
 
 #[test]
 fn current_graph_audio_export_rejects_stale_revision_before_starting() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
+    let (directory, mut core, _) = processing_fixture();
     let destination = directory.path().join("stale.wav");
     let revision = core.preferences.settings().processing_graph.revision;
     let error = core
@@ -238,8 +275,7 @@ fn current_graph_audio_export_rejects_stale_revision_before_starting() {
 
 #[test]
 fn original_audio_export_cancelled_after_encoding_does_not_publish() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
+    let (directory, mut core, _) = processing_fixture();
     let destination = directory.path().join("cancelled original.wav");
     let id = core
         .audio_export(AudioExportRequest {
@@ -253,10 +289,7 @@ fn original_audio_export_cancelled_after_encoding_does_not_publish() {
     core.cancel_processing(id).unwrap();
     core.processing_event(event);
     assert!(!destination.exists());
-    assert_eq!(
-        core.processing_status(id).unwrap().phase,
-        ProcessingPhase::Cancelled
-    );
+    core.assert_processing_phase(id, ProcessingPhase::Cancelled);
     assert!(
         core.processing_status(id)
             .unwrap()
@@ -267,11 +300,8 @@ fn original_audio_export_cancelled_after_encoding_does_not_publish() {
 
 #[test]
 fn processing_progress_is_authoritative_without_waking_terminal_state_interest() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
-    let id = core
-        .start_processing(1, ProcessingOperation::Denoise, None)
-        .unwrap();
+    let (_directory, mut core, _) = processing_fixture();
+    let id = core.start_denoise(1).unwrap();
     core.publish();
     let (handle, _requests) = super::task_wait::wait_handle(&core);
     let terminal_sections = StateSections {
@@ -343,8 +373,7 @@ fn mix_completion(core: &mut Core) -> rivu_processing::Event {
 
 #[test]
 fn mix_terminal_replaces_history_and_survives_current_and_history_eviction() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
+    let (_directory, mut core, _) = processing_fixture();
     prepare_mix(&mut core);
     let frozen = core.processing_status(1).unwrap();
     begin_mix(&mut core, 1);
@@ -396,16 +425,14 @@ fn mix_terminal_replaces_history_and_survives_current_and_history_eviction() {
 #[test]
 fn native_and_mix_worker_panics_commit_failure_finish_waits_and_release_admission() {
     for mixing in [false, true] {
-        let (directory, mut core) = fixture();
-        source(directory.path());
+        let (_directory, mut core, _) = processing_fixture();
         if mixing {
             prepare_mix(&mut core);
             core.processing.panic_after_mix = true;
             begin_mix(&mut core, 1);
         } else {
             core.processing.panic_after_processing = true;
-            core.start_processing(1, ProcessingOperation::Denoise, None)
-                .unwrap();
+            core.start_denoise(1).unwrap();
         }
         let event = if mixing {
             mix_completion(&mut core)
@@ -435,25 +462,20 @@ fn native_and_mix_worker_panics_commit_failure_finish_waits_and_release_admissio
         } else {
             assert!(core.processing.results().is_empty());
         }
-        core.start_processing(1, ProcessingOperation::Denoise, None)
-            .unwrap();
+        core.start_denoise(1).unwrap();
         let mut status = *status;
         status.outputs = None;
         status.graph_outputs.clear();
         assert_eq!(core.processing_status(1).unwrap(), status);
         complete(&mut core);
-        assert_eq!(
-            core.processing_status(2).unwrap().phase,
-            ProcessingPhase::Complete
-        );
+        core.assert_processing_phase(2, ProcessingPhase::Complete);
         assert_eq!(terminal_wait(&mut core, 1), status);
     }
 }
 
 #[test]
 fn shutdown_mix_retires_queued_output_and_keeps_latest_retained_outcome() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
+    let (_directory, mut core, _) = processing_fixture();
     prepare_mix(&mut core);
     let frozen = core.processing_status(1).unwrap();
     let retained_bytes = core.processing.memory_bytes();
@@ -481,8 +503,7 @@ fn recording_final_snapshot(
     core: &mut Core,
     snapshot: audio::AudioSnapshot,
 ) -> Receiver<AudioCommand> {
-    let (commands, receive) = async_channel::bounded(64);
-    let previous = core.engine.replace_commands(commands);
+    let (receive, previous) = prefilled_audio(core, 64, 0);
     let (record, recorded) = crossbeam_channel::unbounded();
     thread::spawn(move || {
         let _previous = previous;
@@ -504,15 +525,10 @@ fn recording_final_snapshot(
 
 #[test]
 fn offline_job_preserves_native_float_frames_and_does_not_add_library_entries() {
-    let (directory, mut core) = fixture();
-    let expected = source(directory.path());
+    let (_directory, mut core, expected) = processing_fixture();
     let before = core.store.track_count().unwrap();
-    core.start_processing(1, ProcessingOperation::Denoise, None)
-        .unwrap();
-    assert!(
-        core.start_processing(1, ProcessingOperation::Denoise, None)
-            .is_err()
-    );
+    core.start_denoise(1).unwrap();
+    assert!(core.start_denoise(1).is_err());
     complete(&mut core);
     let status = core.processing_status(1).unwrap();
     assert_eq!(status.phase, ProcessingPhase::Complete);
@@ -538,26 +554,17 @@ fn offline_job_preserves_native_float_frames_and_does_not_add_library_entries() 
 }
 #[test]
 fn cancellation_after_physical_completion_still_prevents_publication() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
-    core.start_processing(1, ProcessingOperation::Denoise, None)
-        .unwrap();
+    let (_directory, mut core, _) = denoising_fixture();
     let event = completion(&mut core);
     core.processing.cancel(1).unwrap();
     core.processing_event(event);
-    assert_eq!(
-        core.processing_status(1).unwrap().phase,
-        ProcessingPhase::Cancelled
-    );
+    core.assert_processing_phase(1, ProcessingPhase::Cancelled);
     assert!(core.processing.results().is_empty());
 }
 
 #[test]
 fn uncertain_database_rejects_held_processing_completion_before_source_read_or_export() {
-    let (directory, mut core) = fixture_with_database(Some(10.0));
-    source(directory.path());
-    core.start_processing(1, ProcessingOperation::Denoise, None)
-        .unwrap();
+    let (directory, mut core, _) = denoising_fixture();
     let mut event = completion(&mut core);
     let destination = directory.path().join("must-not-publish.wav");
     if let rivu_processing::Event::Finished {
@@ -571,7 +578,7 @@ fn uncertain_database_rejects_held_processing_completion_before_source_read_or_e
         panic!("expected successful physical processing completion");
     }
     core.database_outcome_uncertain();
-    let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+    let connection = open_library(directory.path());
     connection
         .execute_batch("ALTER TABLE tracks RENAME TO quarantined_tracks")
         .unwrap();
@@ -592,11 +599,9 @@ fn uncertain_database_rejects_held_processing_completion_before_source_read_or_e
 
 #[test]
 fn retained_pcm_and_statuses_are_bounded() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
+    let (_directory, mut core, _) = processing_fixture();
     for _ in 0..34 {
-        core.start_processing(1, ProcessingOperation::Denoise, None)
-            .unwrap();
+        core.start_denoise(1).unwrap();
         complete(&mut core);
     }
     assert_eq!(core.processing.results().len(), 4);
@@ -637,14 +642,11 @@ fn equalizer_preset_import_bounds_bytes_and_rejects_non_regular_inputs() {
     let mut bytes = serde_json::to_vec(&preset).unwrap();
     bytes.resize(65536, b' ');
     std::fs::write(&path, &bytes).unwrap();
-    core.equalizer_edit(
-        core.state.revisions.configuration,
-        EqualizerEdit::ImportPreset {
-            path: path.clone(),
-            name: "bounded".into(),
-            overwrite: false,
-        },
-    )
+    core.edit_current_eq(EqualizerEdit::ImportPreset {
+        path: path.clone(),
+        name: "bounded".into(),
+        overwrite: false,
+    })
     .unwrap();
     let imported = core
         .preferences
@@ -657,14 +659,11 @@ fn equalizer_preset_import_bounds_bytes_and_rejects_non_regular_inputs() {
     let accepted = (*core.preferences.settings()).clone();
     bytes.push(b' ');
     std::fs::write(&path, bytes).unwrap();
-    core.equalizer_edit(
-        core.state.revisions.configuration,
-        EqualizerEdit::ImportPreset {
-            path: path.clone(),
-            name: "oversized".into(),
-            overwrite: false,
-        },
-    )
+    core.edit_current_eq(EqualizerEdit::ImportPreset {
+        path: path.clone(),
+        name: "oversized".into(),
+        overwrite: false,
+    })
     .unwrap_err();
     assert_eq!((*core.preferences.settings()), accepted);
 
@@ -674,14 +673,11 @@ fn equalizer_preset_import_bounds_bytes_and_rejects_non_regular_inputs() {
     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
     let (completed, receive) = std::sync::mpsc::channel();
     let worker = std::thread::spawn(move || {
-        let result = core.equalizer_edit(
-            core.state.revisions.configuration,
-            EqualizerEdit::ImportPreset {
-                path,
-                name: "pipe".into(),
-                overwrite: false,
-            },
-        );
+        let result = core.edit_current_eq(EqualizerEdit::ImportPreset {
+            path,
+            name: "pipe".into(),
+            overwrite: false,
+        });
         completed
             .send(((*core.preferences.settings()).clone(), result))
             .unwrap();
@@ -696,25 +692,14 @@ fn equalizer_preset_import_bounds_bytes_and_rejects_non_regular_inputs() {
 #[test]
 fn equalizer_preset_export_publishes_complete_json_without_clobbering() {
     let (directory, mut core) = fixture();
-    core.equalizer_edit(
-        core.state.revisions.configuration,
-        EqualizerEdit::PreampDb(-4.0),
-    )
-    .unwrap();
+    core.edit_current_eq(EqualizerEdit::PreampDb(-4.0)).unwrap();
     let expected = core.preferences.settings().equalizer.clone();
-    core.equalizer_edit(
-        core.state.revisions.configuration,
-        EqualizerEdit::SavePreset {
-            name: "Reference".into(),
-            overwrite: false,
-        },
-    )
+    core.edit_current_eq(EqualizerEdit::SavePreset {
+        name: "Reference".into(),
+        overwrite: false,
+    })
     .unwrap();
-    core.equalizer_edit(
-        core.state.revisions.configuration,
-        EqualizerEdit::PreampDb(-9.0),
-    )
-    .unwrap();
+    core.edit_current_eq(EqualizerEdit::PreampDb(-9.0)).unwrap();
     let configuration = (*core.preferences.settings()).clone();
     let saved = std::fs::read(&core.state.configuration.config_path).unwrap();
     let exports = directory.path().join("exports");
@@ -724,21 +709,18 @@ fn equalizer_preset_export_publishes_complete_json_without_clobbering() {
         path,
         name: "Reference".into(),
     };
-    core.equalizer_edit(core.state.revisions.configuration, export(path.clone()))
-        .unwrap();
+    core.edit_current_eq(export(path.clone())).unwrap();
     let exported: rivu_dsp::equalizer::config::EqualizerConfig =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(exported, expected);
     assert_eq!(std::fs::read_dir(&exports).unwrap().count(), 1);
 
     std::fs::write(&path, b"created by another owner").unwrap();
-    core.equalizer_edit(core.state.revisions.configuration, export(path.clone()))
-        .unwrap_err();
+    core.edit_current_eq(export(path.clone())).unwrap_err();
     assert_eq!(std::fs::read(&path).unwrap(), b"created by another owner");
     assert_eq!(std::fs::read_dir(&exports).unwrap().count(), 1);
     let missing = exports.join("missing/preset.json");
-    core.equalizer_edit(core.state.revisions.configuration, export(missing.clone()))
-        .unwrap_err();
+    core.edit_current_eq(export(missing.clone())).unwrap_err();
     assert!(!missing.parent().unwrap().exists());
     assert_eq!(std::fs::read_dir(&exports).unwrap().count(), 1);
     assert!(Arc::ptr_eq(core.preferences.settings(), &configuration));
@@ -757,13 +739,10 @@ fn equalizer_preset_export_write_failure_leaves_no_final_or_temporary_file() {
     }
 
     let (directory, mut core) = fixture();
-    core.equalizer_edit(
-        core.state.revisions.configuration,
-        EqualizerEdit::SavePreset {
-            name: "Reference".into(),
-            overwrite: false,
-        },
-    )
+    core.edit_current_eq(EqualizerEdit::SavePreset {
+        name: "Reference".into(),
+        overwrite: false,
+    })
     .unwrap();
     let exports = directory.path().join("exports");
     std::fs::create_dir(&exports).unwrap();
@@ -785,13 +764,10 @@ fn equalizer_preset_export_write_failure_leaves_no_final_or_temporary_file() {
         assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &limited), 0);
         (limits, signal)
     };
-    let result = core.equalizer_edit(
-        core.state.revisions.configuration,
-        EqualizerEdit::ExportPreset {
-            path: path.clone(),
-            name: "Reference".into(),
-        },
-    );
+    let result = core.edit_current_eq(EqualizerEdit::ExportPreset {
+        path: path.clone(),
+        name: "Reference".into(),
+    });
     // SAFETY: restore the limits and signal disposition captured above.
     unsafe {
         assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &limits), 0);
@@ -804,13 +780,9 @@ fn equalizer_preset_export_write_failure_leaves_no_final_or_temporary_file() {
 
 #[test]
 fn monitor_equalizer_edits_reject_stale_configuration_before_mutation() {
-    let (_directory, mut core) = fixture();
-    let _commands = recording_audio(&mut core);
-    core.equalizer_edit(
-        core.state.revisions.configuration,
-        EqualizerEdit::AddBands { count: 2 },
-    )
-    .unwrap();
+    let (_directory, mut core, _commands) = recording_fixture();
+    core.edit_current_eq(EqualizerEdit::AddBands { count: 2 })
+        .unwrap();
     core.publish();
     let stale_revision = core.state.revisions.configuration;
     core.equalizer_edit(stale_revision, EqualizerEdit::RemoveBand { index: 0 })
@@ -838,30 +810,20 @@ fn monitor_equalizer_edits_reject_stale_configuration_before_mutation() {
 
 #[test]
 fn equalizer_and_denoise_edits_merge_on_the_core_owner() {
-    let (_directory, mut core) = fixture();
-    let _commands = recording_audio(&mut core);
-    core.equalizer_edit(
-        core.state.revisions.configuration,
-        EqualizerEdit::AddBand {
-            band: rivu_dsp::equalizer::config::EqBand::default(),
-        },
-    )
+    let (_directory, mut core, _commands) = recording_fixture();
+    core.edit_current_eq(EqualizerEdit::AddBand {
+        band: rivu_dsp::equalizer::config::EqBand::default(),
+    })
     .unwrap();
-    core.equalizer_edit(
-        core.state.revisions.configuration,
-        EqualizerEdit::BandField {
-            index: 0,
-            field: EqBandEdit::GainDb(3.0),
-        },
-    )
+    core.edit_current_eq(EqualizerEdit::BandField {
+        index: 0,
+        field: EqBandEdit::GainDb(3.0),
+    })
     .unwrap();
-    core.equalizer_edit(
-        core.state.revisions.configuration,
-        EqualizerEdit::BandField {
-            index: 0,
-            field: EqBandEdit::FrequencyHz(2500.0),
-        },
-    )
+    core.edit_current_eq(EqualizerEdit::BandField {
+        index: 0,
+        field: EqBandEdit::FrequencyHz(2500.0),
+    })
     .unwrap();
     assert_eq!(core.preferences.settings().equalizer.bands[0].gain_db, 3.0);
     core.denoise_edit(DenoisePatch {
@@ -892,8 +854,7 @@ fn processing_toggle_intents_compose_with_stale_projection_and_absolute_edits() 
             ProcessingToggle::Impulse,
             ProcessingToggle::SpeechPostFilter,
         ] {
-            let (_directory, mut core) = fixture();
-            let _commands = recording_audio(&mut core);
+            let (_directory, mut core, _commands) = recording_fixture();
             let absolute = |value| match target {
                 ProcessingToggle::Bypass => Command::ProcessingBypass { bypassed: value },
                 ProcessingToggle::Hum => Command::DenoiseEdit {
@@ -965,13 +926,8 @@ fn processing_toggle_intents_compose_with_stale_projection_and_absolute_edits() 
 
 #[test]
 fn processing_toggle_audio_rejection_does_not_commit_or_consume_the_toggle() {
-    let (_directory, mut core) = fixture();
-    let _commands = recording_audio(&mut core);
-    core.equalizer_edit(
-        core.state.revisions.configuration,
-        EqualizerEdit::Enabled(true),
-    )
-    .unwrap();
+    let (_directory, mut core, _commands) = recording_fixture();
+    core.edit_current_eq(EqualizerEdit::Enabled(true)).unwrap();
     core.publish();
     let baseline = core.preferences.settings().clone();
     let saved = std::fs::read(&core.state.configuration.config_path).unwrap();
@@ -1007,19 +963,40 @@ fn processing_toggle_audio_rejection_does_not_commit_or_consume_the_toggle() {
     assert!(matches!(receive.try_recv().unwrap().command,
         AudioCommand::Equalizer(config) if !config.enabled));
 }
+struct SettingsSnapshot {
+    settings: Arc<Config>,
+    saved: Vec<u8>,
+}
+
+impl SettingsSnapshot {
+    fn capture(core: &Core) -> Self {
+        Self {
+            settings: Arc::clone(core.preferences.settings()),
+            saved: std::fs::read(&core.state.configuration.config_path).unwrap(),
+        }
+    }
+
+    #[track_caller]
+    fn assert_unchanged(&self, core: &Core) {
+        assert_eq!(*core.preferences.settings(), self.settings);
+        assert_eq!(
+            std::fs::read(&core.state.configuration.config_path).unwrap(),
+            self.saved
+        );
+    }
+}
+
 #[test]
 fn page_parameter_patches_reject_all_fields_without_writing_partial_values() {
     use rivu_protocol::model::NeuralPatch;
-    let (_directory, mut core) = fixture();
-    let _commands = recording_audio(&mut core);
+    let (_directory, mut core, _commands) = recording_fixture();
     core.denoise_edit(DenoisePatch {
         strength: Some(2.0),
         wet: Some(0.25),
         ..Default::default()
     })
     .unwrap();
-    let baseline = (*core.preferences.settings()).clone();
-    let saved = std::fs::read(&core.state.configuration.config_path).unwrap();
+    let baseline = SettingsSnapshot::capture(&core);
     assert!(
         core.denoise_edit(DenoisePatch {
             strength: Some(3.0),
@@ -1028,11 +1005,7 @@ fn page_parameter_patches_reject_all_fields_without_writing_partial_values() {
         })
         .is_err()
     );
-    assert_eq!((*core.preferences.settings()), baseline);
-    assert_eq!(
-        std::fs::read(&core.state.configuration.config_path).unwrap(),
-        saved
-    );
+    baseline.assert_unchanged(&core);
     assert!(
         core.neural_edit(NeuralPatch {
             threads: Some(2),
@@ -1041,11 +1014,7 @@ fn page_parameter_patches_reject_all_fields_without_writing_partial_values() {
         })
         .is_err()
     );
-    assert_eq!((*core.preferences.settings()), baseline);
-    assert_eq!(
-        std::fs::read(&core.state.configuration.config_path).unwrap(),
-        saved
-    );
+    baseline.assert_unchanged(&core);
     core.neural_edit(NeuralPatch {
         threads: Some(2),
         speech_wet_mix: Some(0.5),
@@ -1054,61 +1023,42 @@ fn page_parameter_patches_reject_all_fields_without_writing_partial_values() {
     .unwrap();
     assert_eq!(core.preferences.settings().neural.threads, 2);
     assert_eq!(core.preferences.settings().neural.speech_wet_mix, 0.5);
-    assert_eq!(core.preferences.settings().denoise, baseline.denoise);
+    assert_eq!(
+        core.preferences.settings().denoise,
+        baseline.settings.denoise
+    );
 }
 
 #[test]
 fn preset_creation_and_replacement_have_explicit_non_upsert_preconditions() {
-    let (directory, mut core) = fixture();
-    let _commands = recording_audio(&mut core);
+    let (directory, mut core, _commands) = recording_fixture();
     let name = "Reference".to_owned();
     assert!(
-        core.equalizer_edit(
-            core.state.revisions.configuration,
-            EqualizerEdit::SavePreset {
-                name: name.clone(),
-                overwrite: true
-            }
-        )
+        core.edit_current_eq(EqualizerEdit::SavePreset {
+            name: name.clone(),
+            overwrite: true
+        })
         .is_err()
     );
-    core.equalizer_edit(
-        core.state.revisions.configuration,
-        EqualizerEdit::SavePreset {
-            name: name.clone(),
-            overwrite: false,
-        },
-    )
+    core.edit_current_eq(EqualizerEdit::SavePreset {
+        name: name.clone(),
+        overwrite: false,
+    })
     .unwrap();
-    core.equalizer_edit(
-        core.state.revisions.configuration,
-        EqualizerEdit::PreampDb(-6.0),
-    )
-    .unwrap();
-    let baseline = (*core.preferences.settings()).clone();
-    let saved = std::fs::read(&core.state.configuration.config_path).unwrap();
+    core.edit_current_eq(EqualizerEdit::PreampDb(-6.0)).unwrap();
+    let baseline = SettingsSnapshot::capture(&core);
     assert!(
-        core.equalizer_edit(
-            core.state.revisions.configuration,
-            EqualizerEdit::SavePreset {
-                name: name.clone(),
-                overwrite: false
-            }
-        )
+        core.edit_current_eq(EqualizerEdit::SavePreset {
+            name: name.clone(),
+            overwrite: false
+        })
         .is_err()
     );
-    assert_eq!((*core.preferences.settings()), baseline);
-    assert_eq!(
-        std::fs::read(&core.state.configuration.config_path).unwrap(),
-        saved
-    );
-    core.equalizer_edit(
-        core.state.revisions.configuration,
-        EqualizerEdit::SavePreset {
-            name: name.clone(),
-            overwrite: true,
-        },
-    )
+    baseline.assert_unchanged(&core);
+    core.edit_current_eq(EqualizerEdit::SavePreset {
+        name: name.clone(),
+        overwrite: true,
+    })
     .unwrap();
     assert_eq!(
         core.preferences
@@ -1127,36 +1077,27 @@ fn preset_creation_and_replacement_have_explicit_non_upsert_preconditions() {
     std::fs::write(&path, serde_json::to_vec(&imported).unwrap()).unwrap();
     let baseline = (*core.preferences.settings()).clone();
     assert!(
-        core.equalizer_edit(
-            core.state.revisions.configuration,
-            EqualizerEdit::ImportPreset {
-                path: path.clone(),
-                name: name.clone(),
-                overwrite: false
-            }
-        )
+        core.edit_current_eq(EqualizerEdit::ImportPreset {
+            path: path.clone(),
+            name: name.clone(),
+            overwrite: false
+        })
         .is_err()
     );
     assert!(
-        core.equalizer_edit(
-            core.state.revisions.configuration,
-            EqualizerEdit::ImportPreset {
-                path: path.clone(),
-                name: "Missing".to_owned(),
-                overwrite: true
-            }
-        )
+        core.edit_current_eq(EqualizerEdit::ImportPreset {
+            path: path.clone(),
+            name: "Missing".to_owned(),
+            overwrite: true
+        })
         .is_err()
     );
     assert_eq!((*core.preferences.settings()), baseline);
-    core.equalizer_edit(
-        core.state.revisions.configuration,
-        EqualizerEdit::ImportPreset {
-            path,
-            name: name.clone(),
-            overwrite: true,
-        },
-    )
+    core.edit_current_eq(EqualizerEdit::ImportPreset {
+        path,
+        name: name.clone(),
+        overwrite: true,
+    })
     .unwrap();
     let mut expected = baseline.equalizer_presets.clone();
     expected
@@ -1168,22 +1109,41 @@ fn preset_creation_and_replacement_have_explicit_non_upsert_preconditions() {
 }
 
 #[test]
-fn empty_equalizer_batches_use_log_uniform_neutral_cell_centers() {
-    use rivu_dsp::equalizer::config::{EqBand, MAX_BANDS};
-    for count in [1, 6, MAX_BANDS] {
+fn empty_equalizer_batches_use_neutral_log_centers_bounded_by_the_current_rate() {
+    use rivu_dsp::equalizer::config::{EqBand, MAX_BANDS, MAX_FREQUENCY_RATE_RATIO};
+    for (rate, count) in [
+        (None, 1),
+        (None, 6),
+        (None, MAX_BANDS),
+        (Some(0), MAX_BANDS),
+        (Some(8000), MAX_BANDS),
+        (Some(22050), MAX_BANDS),
+        (Some(48000), MAX_BANDS),
+        (Some(192000), MAX_BANDS),
+    ] {
         let (_directory, mut core) = fixture();
-        let (commands, _receive) = async_channel::bounded(64);
-        let _idle_commands = core.engine.replace_commands(commands);
-        core.equalizer_edit(
-            core.state.revisions.configuration,
-            EqualizerEdit::AddBands { count },
-        )
-        .unwrap();
-        let equalizer = &core.preferences.settings().equalizer;
-        assert_eq!(equalizer.bands.len(), count);
-        for (index, band) in equalizer.bands.iter().enumerate() {
-            let expected_hz = 20.0 * 1000.0_f64.powf((index as f64 + 0.5) / count as f64);
-            assert!((band.frequency_hz - expected_hz).abs() < 1e-8);
+        let (_receive, _idle_commands) = prefilled_audio(&mut core, 64, 0);
+        if let Some(rate) = rate {
+            let mut track = core.track(1).unwrap();
+            track.sample_rate = rate;
+            core.state.current_track = Some(Arc::new(track));
+        }
+        core.edit_current_eq(EqualizerEdit::AddBands { count })
+            .unwrap();
+        let maximum_hz = match rate {
+            None | Some(0) => 20_000.0,
+            Some(hz) => 20_000.0_f64.min(f64::from(hz) * MAX_FREQUENCY_RATE_RATIO),
+        };
+        let settings = core.preferences.settings();
+        let bands = &settings.equalizer.bands;
+        assert_eq!(bands.len(), count);
+        for (index, band) in bands.iter().enumerate() {
+            let expected_hz = 20.0 * (maximum_hz / 20.0).powf((index as f64 + 0.5) / count as f64);
+            assert!(
+                (band.frequency_hz - expected_hz).abs() < 1e-8,
+                "rate={rate:?}, count={count}, index={index}"
+            );
+            assert!((20.0..=maximum_hz).contains(&band.frequency_hz));
             assert_eq!(
                 band,
                 &EqBand {
@@ -1192,18 +1152,19 @@ fn empty_equalizer_batches_use_log_uniform_neutral_cell_centers() {
                 }
             );
         }
-        assert_eq!(
-            Config::load(&core.state.configuration.config_path).unwrap(),
-            *(*core.preferences.settings())
-        );
+        if rate.is_none() {
+            assert_eq!(
+                Config::load(&core.state.configuration.config_path).unwrap(),
+                **settings
+            );
+        }
     }
 }
 
 #[test]
 fn equalizer_batches_fill_largest_log_gaps_without_rewriting_edited_bands() {
     use rivu_dsp::equalizer::config::{ChannelTarget, EqBand, EqualizerConfig, FilterKind};
-    let (_directory, mut core) = fixture();
-    let _commands = recording_audio(&mut core);
+    let (_directory, mut core, _commands) = recording_fixture();
     let original = EqualizerConfig {
         enabled: false,
         preamp_db: -4.0,
@@ -1230,18 +1191,12 @@ fn equalizer_batches_fill_largest_log_gaps_without_rewriting_edited_bands() {
             },
         ],
     };
-    core.equalizer_edit(
-        core.state.revisions.configuration,
-        EqualizerEdit::Replace {
-            config: original.clone(),
-        },
-    )
+    core.edit_current_eq(EqualizerEdit::Replace {
+        config: original.clone(),
+    })
     .unwrap();
-    core.equalizer_edit(
-        core.state.revisions.configuration,
-        EqualizerEdit::AddBands { count: 2 },
-    )
-    .unwrap();
+    core.edit_current_eq(EqualizerEdit::AddBands { count: 2 })
+        .unwrap();
     let equalizer = &core.preferences.settings().equalizer;
     assert_eq!(&equalizer.bands[..2], original.bands.as_slice());
     assert_eq!(equalizer.enabled, original.enabled);
@@ -1267,27 +1222,20 @@ fn equalizer_batches_fill_largest_log_gaps_without_rewriting_edited_bands() {
 fn resizing_equalizer_preserves_prefix_and_rejects_invalid_counts_atomically() {
     use rivu_dsp::equalizer::config::{EqBand, MAX_BANDS};
     let (_directory, mut core) = fixture();
-    let (commands, receive) = async_channel::bounded(64);
-    let _idle_commands = core.engine.replace_commands(commands);
+    let (receive, _idle_commands) = prefilled_audio(&mut core, 64, 0);
     let first = EqBand {
         frequency_hz: 731.25,
         gain_db: -3.5,
         ..Default::default()
     };
-    core.equalizer_edit(
-        core.state.revisions.configuration,
-        EqualizerEdit::AddBand {
-            band: first.clone(),
-        },
-    )
+    core.edit_current_eq(EqualizerEdit::AddBand {
+        band: first.clone(),
+    })
     .unwrap();
     receive.try_recv().unwrap();
     for count in [3, 1, MAX_BANDS, 0] {
-        core.equalizer_edit(
-            core.state.revisions.configuration,
-            EqualizerEdit::ResizeBands { count },
-        )
-        .unwrap();
+        core.edit_current_eq(EqualizerEdit::ResizeBands { count })
+            .unwrap();
         let eq = &core.preferences.settings().equalizer;
         assert_eq!(eq.bands.len(), count);
         if count > 0 {
@@ -1304,21 +1252,13 @@ fn resizing_equalizer_preserves_prefix_and_rejects_invalid_counts_atomically() {
         .unwrap();
         assert_eq!(saved["equalizer"]["bands"].as_array().unwrap().len(), count);
     }
-    let baseline = (*core.preferences.settings()).clone();
-    let saved = std::fs::read(&core.state.configuration.config_path).unwrap();
+    let baseline = SettingsSnapshot::capture(&core);
     for count in [MAX_BANDS + 1, usize::MAX] {
         assert!(
-            core.equalizer_edit(
-                core.state.revisions.configuration,
-                EqualizerEdit::ResizeBands { count }
-            )
-            .is_err()
+            core.edit_current_eq(EqualizerEdit::ResizeBands { count })
+                .is_err()
         );
-        assert_eq!((*core.preferences.settings()), baseline);
-        assert_eq!(
-            std::fs::read(&core.state.configuration.config_path).unwrap(),
-            saved
-        );
+        baseline.assert_unchanged(&core);
         assert!(receive.try_recv().is_err());
     }
 }
@@ -1327,105 +1267,46 @@ fn resizing_equalizer_preserves_prefix_and_rejects_invalid_counts_atomically() {
 fn invalid_equalizer_batch_counts_preserve_memory_disk_and_audio_atomically() {
     use rivu_dsp::equalizer::config::MAX_BANDS;
     let (_directory, mut core) = fixture();
-    let (commands, receive) = async_channel::bounded(64);
-    let _idle_commands = core.engine.replace_commands(commands);
-    core.equalizer_edit(
-        core.state.revisions.configuration,
-        EqualizerEdit::AddBand {
-            band: rivu_dsp::equalizer::config::EqBand::default(),
-        },
-    )
+    let (receive, _idle_commands) = prefilled_audio(&mut core, 64, 0);
+    core.edit_current_eq(EqualizerEdit::AddBand {
+        band: rivu_dsp::equalizer::config::EqBand::default(),
+    })
     .unwrap();
     assert!(matches!(
         receive.try_recv().unwrap().command,
         AudioCommand::Equalizer(_)
     ));
-    let baseline = (*core.preferences.settings()).clone();
-    let saved = std::fs::read(&core.state.configuration.config_path).unwrap();
+    let baseline = SettingsSnapshot::capture(&core);
     for count in [0, MAX_BANDS, MAX_BANDS + 1, usize::MAX] {
         assert!(
-            core.equalizer_edit(
-                core.state.revisions.configuration,
-                EqualizerEdit::AddBands { count }
-            )
-            .is_err()
+            core.edit_current_eq(EqualizerEdit::AddBands { count })
+                .is_err()
         );
-        assert_eq!((*core.preferences.settings()), baseline);
-        assert_eq!(
-            std::fs::read(&core.state.configuration.config_path).unwrap(),
-            saved
-        );
+        baseline.assert_unchanged(&core);
         assert!(receive.try_recv().is_err());
     }
-    core.equalizer_edit(
-        core.state.revisions.configuration,
-        EqualizerEdit::AddBands {
-            count: MAX_BANDS - 1,
-        },
-    )
+    core.edit_current_eq(EqualizerEdit::AddBands {
+        count: MAX_BANDS - 1,
+    })
     .unwrap();
     assert_eq!(core.preferences.settings().equalizer.bands.len(), MAX_BANDS);
     assert!(matches!(
         receive.try_recv().unwrap().command,
         AudioCommand::Equalizer(_)
     ));
-    let baseline = (*core.preferences.settings()).clone();
-    let saved = std::fs::read(&core.state.configuration.config_path).unwrap();
+    let baseline = SettingsSnapshot::capture(&core);
     assert!(
-        core.equalizer_edit(
-            core.state.revisions.configuration,
-            EqualizerEdit::AddBands { count: 1 }
-        )
-        .is_err()
+        core.edit_current_eq(EqualizerEdit::AddBands { count: 1 })
+            .is_err()
     );
-    assert_eq!((*core.preferences.settings()), baseline);
-    assert_eq!(
-        std::fs::read(&core.state.configuration.config_path).unwrap(),
-        saved
-    );
+    baseline.assert_unchanged(&core);
     assert!(receive.try_recv().is_err());
-}
-
-#[test]
-fn equalizer_batch_generation_uses_current_track_rate_or_unknown_rate_fallback() {
-    use rivu_dsp::equalizer::config::{MAX_BANDS, MAX_FREQUENCY_RATE_RATIO};
-    for sample_rate in [0, 8000, 22050, 48000, 192000] {
-        let (_directory, mut core) = fixture();
-        let _commands = recording_audio(&mut core);
-        let mut track = core.track(1).unwrap();
-        track.sample_rate = sample_rate;
-        core.state.current_track = Some(Arc::new(track));
-        let maximum_hz = if sample_rate == 0 {
-            20_000.0
-        } else {
-            20_000.0_f64.min(f64::from(sample_rate) * MAX_FREQUENCY_RATE_RATIO)
-        };
-        core.equalizer_edit(
-            core.state.revisions.configuration,
-            EqualizerEdit::AddBands { count: MAX_BANDS },
-        )
-        .unwrap();
-        for (index, band) in core
-            .preferences
-            .settings()
-            .equalizer
-            .bands
-            .iter()
-            .enumerate()
-        {
-            let expected_hz =
-                20.0 * (maximum_hz / 20.0).powf((index as f64 + 0.5) / MAX_BANDS as f64);
-            assert!((band.frequency_hz - expected_hz).abs() < 1e-8);
-            assert!((20.0..=maximum_hz).contains(&band.frequency_hz));
-        }
-    }
 }
 
 #[test]
 fn rate_bounded_gap_filling_preserves_existing_out_of_range_bands() {
     use rivu_dsp::equalizer::config::{EqBand, MAX_FREQUENCY_RATE_RATIO};
-    let (_directory, mut core) = fixture();
-    let _commands = recording_audio(&mut core);
+    let (_directory, mut core, _commands) = recording_fixture();
     let mut track = core.track(1).unwrap();
     track.sample_rate = 8000;
     core.state.current_track = Some(Arc::new(track));
@@ -1434,18 +1315,12 @@ fn rate_bounded_gap_filling_preserves_existing_out_of_range_bands() {
         gain_db: 5.0,
         ..Default::default()
     };
-    core.equalizer_edit(
-        core.state.revisions.configuration,
-        EqualizerEdit::AddBand {
-            band: original.clone(),
-        },
-    )
+    core.edit_current_eq(EqualizerEdit::AddBand {
+        band: original.clone(),
+    })
     .unwrap();
-    core.equalizer_edit(
-        core.state.revisions.configuration,
-        EqualizerEdit::AddBands { count: 3 },
-    )
-    .unwrap();
+    core.edit_current_eq(EqualizerEdit::AddBands { count: 3 })
+        .unwrap();
     let bands = &core.preferences.settings().equalizer.bands;
     assert_eq!(bands[0], original);
     let maximum_hz = 8000.0 * MAX_FREQUENCY_RATE_RATIO;
@@ -1460,17 +1335,13 @@ fn rate_bounded_gap_filling_preserves_existing_out_of_range_bands() {
 #[test]
 fn unusable_equalizer_batch_frequency_range_is_rejected_atomically() {
     let (_directory, mut core) = fixture();
-    let (commands, receive) = async_channel::bounded(64);
-    let _idle_commands = core.engine.replace_commands(commands);
+    let (receive, _idle_commands) = prefilled_audio(&mut core, 64, 0);
     let mut track = core.track(1).unwrap();
     track.sample_rate = 40;
     core.state.current_track = Some(Arc::new(track));
     let baseline = (*core.preferences.settings()).clone();
-    core.equalizer_edit(
-        core.state.revisions.configuration,
-        EqualizerEdit::AddBands { count: 3 },
-    )
-    .unwrap_err();
+    core.edit_current_eq(EqualizerEdit::AddBands { count: 3 })
+        .unwrap_err();
     assert_eq!((*core.preferences.settings()), baseline);
     assert!(!core.state.configuration.config_path.exists());
     assert!(receive.try_recv().is_err());
@@ -1478,11 +1349,7 @@ fn unusable_equalizer_batch_frequency_range_is_rejected_atomically() {
 
 #[test]
 fn audition_preserves_queue_source_identity_and_cumulative_heard_stats() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
-    core.start_processing(1, ProcessingOperation::Denoise, None)
-        .unwrap();
-    complete(&mut core);
+    let (_directory, mut core) = denoised_fixture();
     let commands = recording_audio(&mut core);
     let queue_id = core.store.queue_id_at(0).unwrap().unwrap();
     core.start(queue_id, QueueHistory::Preserve).unwrap();
@@ -1535,11 +1402,7 @@ fn audition_preserves_queue_source_identity_and_cumulative_heard_stats() {
 
 #[test]
 fn repeated_cached_audition_rejections_preserve_selection_under_reclamation_backpressure() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
-    core.start_processing(1, ProcessingOperation::Denoise, None)
-        .unwrap();
-    complete(&mut core);
+    let (_directory, mut core) = denoised_fixture();
     let _commands = recording_audio(&mut core);
     core.audition_processing(1, AuditionMode::Denoised, 0.0, 0.0)
         .unwrap();
@@ -1554,8 +1417,7 @@ fn repeated_cached_audition_rejections_preserve_selection_under_reclamation_back
     );
     let memory = core.processing.memory_bytes();
     let release = core.processing.hold_reclamation();
-    let (commands, receive) = async_channel::bounded(1);
-    let previous = core.engine.replace_commands(commands);
+    let (receive, previous) = prefilled_audio(&mut core, 1, 0);
     for _ in 0..64 {
         assert!(
             core.command(Command::AuditionProcessing {
@@ -1587,8 +1449,7 @@ fn repeated_cached_audition_rejections_preserve_selection_under_reclamation_back
 
 #[test]
 fn rejected_mix_audition_retires_new_pcm_without_releasing_retained_stems() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
+    let (_directory, mut core, _) = processing_fixture();
     prepare_mix(&mut core);
     let _commands = recording_audio(&mut core);
     let retained = core.processing.memory_bytes();
@@ -1605,13 +1466,9 @@ fn rejected_mix_audition_retires_new_pcm_without_releasing_retained_stems() {
     let rendered = core.processing.memory_bytes();
     assert!(rendered > retained);
     let release = core.processing.hold_reclamation();
-    let (commands, receive) = async_channel::bounded(1);
-    let previous = core.engine.replace_commands(commands);
+    let (receive, previous) = prefilled_audio(&mut core, 1, 0);
     core.processing_event(event);
-    assert_eq!(
-        core.processing_status(1).unwrap().phase,
-        ProcessingPhase::Failed
-    );
+    core.assert_processing_phase(1, ProcessingPhase::Failed);
     assert!(core.processing.audition_projection().is_none());
     assert!(receive.try_recv().is_err());
     assert_eq!(core.state.playback.status, original_status);
@@ -1910,11 +1767,7 @@ fn neural_activation_rejects_python_manifest_without_its_bound_runtime() {
 
 #[test]
 fn audition_starts_original_queue_identity_without_creating_processed_tracks() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
-    core.start_processing(1, ProcessingOperation::Denoise, None)
-        .unwrap();
-    complete(&mut core);
+    let (_directory, mut core) = denoised_fixture();
     let before = core.store.track_count().unwrap();
     let commands = recording_audio(&mut core);
     core.audition_processing(1, AuditionMode::Denoised, 0.0, 0.0)
@@ -1941,22 +1794,12 @@ fn audition_starts_original_queue_identity_without_creating_processed_tracks() {
 
 #[test]
 fn decoder_hint_change_rejects_retained_auditions_before_starting_playback() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
+    let (_directory, mut core, _) = processing_fixture();
     core.edit_track(1, None, None, None, Some(DecoderHint::Auto), None)
         .unwrap();
-    core.start_processing(1, ProcessingOperation::Denoise, None)
-        .unwrap();
+    core.start_denoise(1).unwrap();
     complete(&mut core);
-    core.command(Command::EditTrack {
-        track_id: 1,
-        title: None,
-        artist: None,
-        album: None,
-        decoder_hint: Some(DecoderHint::Native),
-        release_date: None,
-    })
-    .unwrap();
+    core.command(edit_decoder(1, DecoderHint::Native)).unwrap();
     let generation = core.transport.generation;
     let current = core.state.queue.current_id;
     for mode in [
@@ -1974,8 +1817,7 @@ fn decoder_hint_change_rejects_retained_auditions_before_starting_playback() {
 
 #[test]
 fn decoder_hint_change_before_mix_handoff_discards_the_rendered_mix() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
+    let (_directory, mut core, _) = processing_fixture();
     core.edit_track(1, None, None, None, Some(DecoderHint::Auto), None)
         .unwrap();
     prepare_mix(&mut core);
@@ -1988,21 +1830,10 @@ fn decoder_hint_change_before_mix_handoff_discards_the_rendered_mix() {
         &event,
         rivu_processing::Event::MixFinished { result: Ok(_), .. }
     ));
-    core.command(Command::EditTrack {
-        track_id: 1,
-        title: None,
-        artist: None,
-        album: None,
-        decoder_hint: Some(DecoderHint::Native),
-        release_date: None,
-    })
-    .unwrap();
+    core.command(edit_decoder(1, DecoderHint::Native)).unwrap();
     let generation = core.transport.generation;
     core.processing_event(event);
-    assert_eq!(
-        core.processing_status(1).unwrap().phase,
-        ProcessingPhase::Failed
-    );
+    core.assert_processing_phase(1, ProcessingPhase::Failed);
     assert!(core.processing.audition_id().is_none());
     assert_eq!(core.transport.generation, generation);
     core.processing.shutdown();
@@ -2011,8 +1842,7 @@ fn decoder_hint_change_before_mix_handoff_discards_the_rendered_mix() {
 
 #[test]
 fn background_mix_applies_actual_gains_without_clipping_or_new_track_identity() {
-    let (directory, mut core) = fixture();
-    let original = source(directory.path());
+    let (_directory, mut core, original) = processing_fixture();
     prepare_mix_with(&mut core, |result| {
         populate_stems(result);
         let vocal = result.outputs.vocals.as_ref().unwrap();
@@ -2055,10 +1885,8 @@ fn background_mix_applies_actual_gains_without_clipping_or_new_track_identity() 
 
 #[test]
 fn rejected_invalid_profile_preserves_retained_pcm_and_availability() {
-    let (directory, mut core) = fixture();
-    let expected = source(directory.path());
-    core.start_processing(1, ProcessingOperation::Denoise, None)
-        .unwrap();
+    let (_directory, mut core, expected) = processing_fixture();
+    core.start_denoise(1).unwrap();
     complete(&mut core);
     let retained = core.processing_status(1).unwrap();
     let bytes = core.processing.memory_bytes();
@@ -2097,18 +1925,13 @@ fn rejected_invalid_profile_preserves_retained_pcm_and_availability() {
 
 #[test]
 fn profile_mode_requires_an_explicit_noise_selection_and_preserves_frame_count() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
+    let (_directory, mut core, _) = processing_fixture();
     edit_preferences(&mut core, |config| {
         config.denoise.mode = rivu_dsp::denoise::DenoiseMode::Profile
     });
-    core.start_processing(1, ProcessingOperation::Denoise, None)
-        .unwrap();
+    core.start_denoise(1).unwrap();
     complete(&mut core);
-    assert_eq!(
-        core.processing_status(1).unwrap().phase,
-        ProcessingPhase::Failed
-    );
+    core.assert_processing_phase(1, ProcessingPhase::Failed);
     core.start_processing(
         1,
         ProcessingOperation::Denoise,
@@ -2161,11 +1984,7 @@ fn rendered_descriptor_rejects_symlink_target_round_trip() {
 
 #[test]
 fn retained_audition_remains_queryable_after_terminal_history_eviction() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
-    core.start_processing(1, ProcessingOperation::Denoise, None)
-        .unwrap();
-    complete(&mut core);
+    let (_directory, mut core) = denoised_fixture();
     let _commands = recording_audio(&mut core);
     core.audition_processing(1, AuditionMode::Denoised, 0.0, 0.0)
         .unwrap();
@@ -2177,8 +1996,7 @@ fn retained_audition_remains_queryable_after_terminal_history_eviction() {
             .unwrap(),
     );
     for _ in 0..33 {
-        core.start_processing(1, ProcessingOperation::Denoise, None)
-            .unwrap();
+        core.start_denoise(1).unwrap();
         complete(&mut core);
     }
     assert!(!core.processing.history().any(|status| status.id == 1));
@@ -2367,10 +2185,7 @@ fn neural_cancellation_fixture(close_outputs: &str, wait: &str, description: &st
     // zombie or releasing the lifeline that keeps a live interpreter blocked.
     assert_no_neural_interpreter_children();
     core.processing_event(event.unwrap());
-    assert_eq!(
-        core.processing_status(1).unwrap().phase,
-        ProcessingPhase::Cancelled
-    );
+    core.assert_processing_phase(1, ProcessingPhase::Cancelled);
 }
 
 #[test]
@@ -2444,22 +2259,14 @@ fn neural_unwind_reaps_live_interpreter_before_failure_event_and_owner_retiremen
     assert_eq!(status.phase, ProcessingPhase::Failed);
     assert!(core.processing.active_id().is_none());
     assert!(core.processing.results().is_empty());
-    core.start_processing(1, ProcessingOperation::Denoise, None)
-        .unwrap();
+    core.start_denoise(1).unwrap();
     complete(&mut core);
-    assert_eq!(
-        core.processing_status(2).unwrap().phase,
-        ProcessingPhase::Complete
-    );
+    core.assert_processing_phase(2, ProcessingPhase::Complete);
 }
 
 #[test]
 fn audition_rejects_stop_snapshot_from_another_generation() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
-    core.start_processing(1, ProcessingOperation::Denoise, None)
-        .unwrap();
-    complete(&mut core);
+    let (_directory, mut core) = denoised_fixture();
     let commands = recording_audio(&mut core);
     let queue_id = core.store.queue_id_at(0).unwrap().unwrap();
     core.start(queue_id, QueueHistory::Preserve).unwrap();
@@ -2487,61 +2294,55 @@ fn audition_rejects_stop_snapshot_from_another_generation() {
 
 #[test]
 fn relative_band_edits_merge_repeated_steps_without_restoring_the_other_axis() {
-    let (_directory, mut core) = fixture();
-    let _commands = recording_audio(&mut core);
-    core.equalizer_edit(
-        core.state.revisions.configuration,
-        EqualizerEdit::AddBand {
-            band: rivu_dsp::equalizer::config::EqBand::default(),
-        },
-    )
+    let (_directory, mut core, _commands) = recording_fixture();
+    core.edit_current_eq(EqualizerEdit::AddBand {
+        band: rivu_dsp::equalizer::config::EqBand::default(),
+    })
     .unwrap();
     for _ in 0..2 {
-        core.equalizer_edit(
-            core.state.revisions.configuration,
-            EqualizerEdit::BandField {
-                index: 0,
-                field: EqBandEdit::GainSteps(1),
-            },
-        )
+        core.edit_current_eq(EqualizerEdit::BandField {
+            index: 0,
+            field: EqBandEdit::GainSteps(1),
+        })
         .unwrap();
-        core.equalizer_edit(
-            core.state.revisions.configuration,
-            EqualizerEdit::BandField {
-                index: 0,
-                field: EqBandEdit::FrequencySteps {
-                    steps: 1,
-                    maximum_hz: 20000.0,
-                },
+        core.edit_current_eq(EqualizerEdit::BandField {
+            index: 0,
+            field: EqBandEdit::FrequencySteps {
+                steps: 1,
+                maximum_hz: 20000.0,
             },
-        )
+        })
         .unwrap();
     }
     let band = &core.preferences.settings().equalizer.bands[0];
     assert_eq!(band.gain_db, 1.0);
     assert!((band.frequency_hz - 1000.0 * 2.0_f64.powf(2.0 / 12.0)).abs() < 1e-9);
-    core.equalizer_edit(
-        core.state.revisions.configuration,
-        EqualizerEdit::BandField {
-            index: 0,
-            field: EqBandEdit::FrequencySteps {
-                steps: 100,
-                maximum_hz: 2000.0,
-            },
+    core.edit_current_eq(EqualizerEdit::BandField {
+        index: 0,
+        field: EqBandEdit::FrequencySteps {
+            steps: 100,
+            maximum_hz: 2000.0,
         },
-    )
+    })
     .unwrap();
-    core.equalizer_edit(
-        core.state.revisions.configuration,
-        EqualizerEdit::BandField {
-            index: 0,
-            field: EqBandEdit::GainSteps(100),
-        },
-    )
+    core.edit_current_eq(EqualizerEdit::BandField {
+        index: 0,
+        field: EqBandEdit::GainSteps(100),
+    })
     .unwrap();
     let band = &core.preferences.settings().equalizer.bands[0];
     assert_eq!(band.frequency_hz, 2000.0);
     assert_eq!(band.gain_db, 24.0);
+}
+
+fn chain_edges(nodes: &[u64]) -> Vec<GraphEdge> {
+    nodes
+        .windows(2)
+        .map(|pair| GraphEdge {
+            from: graph_port(pair[0], 0),
+            to: graph_port(pair[1], 0),
+        })
+        .collect()
 }
 
 fn graph_port(node: u64, port: u16) -> GraphPort {
@@ -2615,7 +2416,7 @@ fn graph_cascaded_nonflat_fir_preserves_source_edge_context() {
                 },
             });
         }
-        let edges = if intermediate_iir {
+        let nodes: &[u64] = if intermediate_iir {
             graph.nodes.push(GraphNode {
                 id: 5,
                 position: [0.0; 2],
@@ -2628,17 +2429,11 @@ fn graph_cascaded_nonflat_fir_preserves_source_edge_context() {
                     implementation: EqImplementation::Iir,
                 },
             });
-            vec![(1, 3), (3, 5), (5, 4), (4, 2)]
+            &[1, 3, 5, 4, 2]
         } else {
-            vec![(1, 3), (3, 4), (4, 2)]
+            &[1, 3, 4, 2]
         };
-        graph.edges = edges
-            .into_iter()
-            .map(|(from, to)| GraphEdge {
-                from: graph_port(from, 0),
-                to: graph_port(to, 0),
-            })
-            .collect();
+        graph.edges = chain_edges(nodes);
         // Reference: retain the complete causal intermediate, compensate once.
         let mut first = FirEqualizer::new(&config, 48000, 2, 65).unwrap();
         let mut second = FirEqualizer::new(&config, 48000, 2, 65).unwrap();
@@ -2662,7 +2457,7 @@ fn graph_cascaded_nonflat_fir_preserves_source_edge_context() {
             assert!((actual - expected).abs() < 2e-6);
         }
         edit_preferences(&mut core, |config| config.processing_graph = graph);
-        core.processing_graph_run(1, graph_port(2, 0), GraphExecutionMode::Offline)
+        core.run_graph_output(1, GraphExecutionMode::Offline)
             .unwrap();
         complete(&mut core);
         let status = core.processing_status(1).unwrap();
@@ -2687,8 +2482,7 @@ fn graph_cascaded_nonflat_fir_preserves_source_edge_context() {
 
 #[test]
 fn graph_cached_fir_boundary_matches_uncut_causal_graph() {
-    let (directory, mut core) = fixture();
-    let pcm = source(directory.path());
+    let (_directory, mut core, pcm) = processing_fixture();
     let mut graph = ProcessingGraph {
         next_id: 5,
         ..Default::default()
@@ -2711,13 +2505,7 @@ fn graph_cached_fir_boundary_matches_uncut_causal_graph() {
             },
         });
     }
-    graph.edges = [(1, 3), (3, 4), (4, 2)]
-        .into_iter()
-        .map(|(from, to)| GraphEdge {
-            from: graph_port(from, 0),
-            to: graph_port(to, 0),
-        })
-        .collect();
+    graph.edges = chain_edges(&[1, 3, 4, 2]);
     let expected = finished_graph_pcm(
         audio::GraphRunner::compile(&graph, graph_port(2, 0), 48000, 2).unwrap(),
         pcm.clone(),
@@ -2765,8 +2553,7 @@ fn graph_cached_fir_boundary_matches_uncut_causal_graph() {
 
 #[test]
 fn hybrid_prefix_failure_preserves_prepared_suffix() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
+    let (_directory, mut core, _) = processing_fixture();
     edit_preferences(&mut core, |config| {
         let graph = &mut config.processing_graph;
         graph.next_id = 4;
@@ -2785,15 +2572,9 @@ fn hybrid_prefix_failure_preserves_prepared_suffix() {
                 }),
             },
         });
-        graph.edges = [(1, 3), (3, 2)]
-            .into_iter()
-            .map(|(from, to)| GraphEdge {
-                from: graph_port(from, 0),
-                to: graph_port(to, 0),
-            })
-            .collect();
+        graph.edges = chain_edges(&[1, 3, 2]);
     });
-    core.processing_graph_run(1, graph_port(2, 0), GraphExecutionMode::Hybrid)
+    core.run_graph_output(1, GraphExecutionMode::Hybrid)
         .unwrap();
     complete(&mut core);
     let status = core.processing_status(1).unwrap();
@@ -2813,8 +2594,7 @@ fn hybrid_prefix_failure_preserves_prepared_suffix() {
 
 #[test]
 fn graph_hybrid_profile_boundary_preserves_fir_guards_and_source_identity() {
-    let (directory, mut core) = fixture();
-    let pcm = source(directory.path());
+    let (directory, mut core, pcm) = processing_fixture();
     let commands = recording_audio(&mut core);
     let mut graph = ProcessingGraph {
         next_id: 6,
@@ -2852,15 +2632,9 @@ fn graph_hybrid_profile_boundary_preserves_fir_guards_and_source_identity() {
             }),
         },
     });
-    graph.edges = [(1, 3), (3, 5), (5, 4), (4, 2)]
-        .into_iter()
-        .map(|(from, to)| GraphEdge {
-            from: graph_port(from, 0),
-            to: graph_port(to, 0),
-        })
-        .collect();
+    graph.edges = chain_edges(&[1, 3, 5, 4, 2]);
     edit_preferences(&mut core, |config| config.processing_graph = graph);
-    core.processing_graph_run(1, graph_port(2, 0), GraphExecutionMode::Offline)
+    core.run_graph_output(1, GraphExecutionMode::Offline)
         .unwrap();
     complete(&mut core);
     let offline = core.processing_status(1).unwrap();
@@ -2872,7 +2646,7 @@ fn graph_hybrid_profile_boundary_preserves_fir_guards_and_source_identity() {
     );
     let expected = pcm_samples(&core.processing.results()[0].graph_outputs[&graph_port(2, 0)].pcm);
     assert_eq!(expected.len(), pcm.len());
-    core.processing_graph_run(1, graph_port(2, 0), GraphExecutionMode::Hybrid)
+    core.run_graph_output(1, GraphExecutionMode::Hybrid)
         .unwrap();
     complete(&mut core);
     let hybrid = core.processing_status(2).unwrap();
@@ -2957,8 +2731,7 @@ fn insert_half_gain(graph: &mut ProcessingGraph) {
 
 #[test]
 fn graph_executes_shuffled_ancestors_once_with_independent_eq_and_unclipped_mix() {
-    let (directory, mut core) = fixture();
-    let expected = source(directory.path());
+    let (_directory, mut core, expected) = processing_fixture();
     let eq = gain_node;
     let mut graph = ProcessingGraph {
         next_id: 7,
@@ -3007,7 +2780,7 @@ fn graph_executes_shuffled_ancestors_once_with_independent_eq_and_unclipped_mix(
     })
     .collect();
     edit_preferences(&mut core, |config| config.processing_graph = graph.clone());
-    core.processing_graph_run(1, graph_port(2, 0), GraphExecutionMode::Offline)
+    core.run_graph_output(1, GraphExecutionMode::Offline)
         .unwrap();
     // The edit changes the draft while the admitted snapshot is immutable.
     core.processing_graph_edit(
@@ -3046,11 +2819,7 @@ fn graph_executes_shuffled_ancestors_once_with_independent_eq_and_unclipped_mix(
 
 #[test]
 fn graph_export_uses_frozen_graph_and_publishes_only_after_acceptance() {
-    let (directory, mut core) = fixture();
-    let expected = source(directory.path());
-    core.processing_graph_run(1, graph_port(2, 0), GraphExecutionMode::Offline)
-        .unwrap();
-    complete(&mut core);
+    let (directory, mut core, expected) = frozen_graph_fixture();
     core.processing_graph_edit(
         0,
         GraphEdit::Add {
@@ -3090,8 +2859,7 @@ fn graph_export_uses_frozen_graph_and_publishes_only_after_acceptance() {
 #[test]
 fn graph_exports_preserve_all_retained_runs_and_never_retain_export_scratch() {
     for cached in [true, false] {
-        let (directory, mut core) = fixture();
-        let expected = source(directory.path());
+        let (directory, mut core, expected) = processing_fixture();
         for _ in 0..4 {
             core.processing_graph_run(
                 1,
@@ -3166,10 +2934,7 @@ fn graph_exports_preserve_all_retained_runs_and_never_retain_export_scratch() {
         let event = completion(&mut core);
         std::fs::write(&destination, b"existing destination").unwrap();
         core.processing_event(event);
-        assert_eq!(
-            core.processing_status(11).unwrap().phase,
-            ProcessingPhase::Failed
-        );
+        core.assert_processing_phase(11, ProcessingPhase::Failed);
         assert_eq!(std::fs::read(destination).unwrap(), b"existing destination");
         assert_eq!(core.processing_status(1).unwrap().graph_outputs, outputs);
         assert_eq!(core.processing.results().len(), 4);
@@ -3178,8 +2943,7 @@ fn graph_exports_preserve_all_retained_runs_and_never_retain_export_scratch() {
 
 #[test]
 fn exporting_an_unrendered_port_executes_its_frozen_ancestor_closure() {
-    let (directory, mut core) = fixture();
-    let expected = source(directory.path());
+    let (directory, mut core, expected) = processing_fixture();
     edit_preferences(&mut core, |config| {
         insert_half_gain(&mut config.processing_graph)
     });
@@ -3216,21 +2980,14 @@ fn exporting_an_unrendered_port_executes_its_frozen_ancestor_closure() {
 
 #[test]
 fn graph_export_source_change_at_publication_discards_staged_file() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
-    core.processing_graph_run(1, graph_port(2, 0), GraphExecutionMode::Offline)
-        .unwrap();
-    complete(&mut core);
+    let (directory, mut core, _) = frozen_graph_fixture();
     let destination = directory.path().join("changed source export.wav");
     core.processing_graph_export(1, graph_port(2, 0), destination.clone())
         .unwrap();
     let event = completion(&mut core);
     std::fs::write(directory.path().join("1.wav"), b"changed source").unwrap();
     core.processing_event(event);
-    assert_eq!(
-        core.processing_status(2).unwrap().phase,
-        ProcessingPhase::Failed
-    );
+    core.assert_processing_phase(2, ProcessingPhase::Failed);
     assert!(!destination.exists());
     assert!(
         core.processing_status(2)
@@ -3242,16 +2999,11 @@ fn graph_export_source_change_at_publication_discards_staged_file() {
 
 #[test]
 fn auto_graph_prepares_off_thread_and_opens_stopped_source_paused() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
+    let (_directory, mut core, _) = processing_fixture();
     let commands = recording_audio(&mut core);
     assert_eq!(core.state.playback.status, PlaybackStatus::Stopped);
-    core.processing_graph_run(1, graph_port(2, 0), GraphExecutionMode::Auto)
-        .unwrap();
-    assert_eq!(
-        core.processing_status(1).unwrap().phase,
-        ProcessingPhase::Queued
-    );
+    core.run_graph_output(1, GraphExecutionMode::Auto).unwrap();
+    core.assert_processing_phase(1, ProcessingPhase::Queued);
     let queued = core.processing_status(1).unwrap();
     assert_eq!(
         queued.settings.graph_requested_mode,
@@ -3300,10 +3052,7 @@ fn auto_graph_prepares_off_thread_and_opens_stopped_source_paused() {
         }
     }
     core.cancel_processing(1).unwrap();
-    assert_eq!(
-        core.processing_status(1).unwrap().phase,
-        ProcessingPhase::Cancelled
-    );
+    core.assert_processing_phase(1, ProcessingPhase::Cancelled);
     assert!(core.processing.audition_id().is_none());
     assert!(core.processing.audition_projection().is_none());
     let cancelled = core.processing_status(1).unwrap();
@@ -3315,8 +3064,7 @@ fn auto_graph_prepares_off_thread_and_opens_stopped_source_paused() {
             .unwrap(),
         &cancelled
     );
-    core.start_processing(1, ProcessingOperation::Denoise, None)
-        .unwrap();
+    core.start_denoise(1).unwrap();
     assert_eq!(core.processing_status(1).unwrap(), cancelled);
     assert_eq!(terminal_wait(&mut core, 1), cancelled);
     complete(&mut core);
@@ -3327,11 +3075,9 @@ fn auto_graph_prepares_off_thread_and_opens_stopped_source_paused() {
 
 #[test]
 fn graph_audition_failure_keeps_retained_output_and_failed_operation_receipt() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
-    let (commands, receiver) = async_channel::bounded(64);
-    let _idle_commands = core.engine.replace_commands(commands);
-    core.processing_graph_run(1, graph_port(2, 0), GraphExecutionMode::Hybrid)
+    let (directory, mut core, _) = processing_fixture();
+    let (receiver, _idle_commands) = prefilled_audio(&mut core, 64, 0);
+    core.run_graph_output(1, GraphExecutionMode::Hybrid)
         .unwrap();
     let event = completion(&mut core);
     drop(receiver);
@@ -3364,11 +3110,9 @@ fn graph_audition_failure_keeps_retained_output_and_failed_operation_receipt() {
 
 #[test]
 fn selected_live_audition_can_be_cancelled_after_its_receipt_ages_out() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
+    let (_directory, mut core, _) = processing_fixture();
     let _commands = recording_audio(&mut core);
-    core.processing_graph_run(1, graph_port(2, 0), GraphExecutionMode::Auto)
-        .unwrap();
+    core.run_graph_output(1, GraphExecutionMode::Auto).unwrap();
     complete(&mut core);
     let frozen = core.processing_status(1).unwrap().settings;
     evict_processing_receipt(&mut core, 1);
@@ -3383,42 +3127,32 @@ fn selected_live_audition_can_be_cancelled_after_its_receipt_ages_out() {
 
 #[test]
 fn cancelling_older_live_audition_does_not_replace_a_newer_processing_receipt() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
+    let (_directory, mut core, _) = processing_fixture();
     let _commands = recording_audio(&mut core);
-    core.processing_graph_run(1, graph_port(2, 0), GraphExecutionMode::Auto)
-        .unwrap();
+    core.run_graph_output(1, GraphExecutionMode::Auto).unwrap();
     complete(&mut core);
-    core.processing_graph_run(1, graph_port(2, 0), GraphExecutionMode::Offline)
+    core.run_graph_output(1, GraphExecutionMode::Offline)
         .unwrap();
     let newer = core.processing_status(2).unwrap();
     core.cancel_processing(1).unwrap();
     assert_eq!(core.processing.current_projection().unwrap().id, 2);
     assert_eq!(core.processing_status(2).unwrap(), newer);
     assert_eq!(core.processing.active_id(), Some(2));
-    assert_eq!(
-        core.processing_status(1).unwrap().phase,
-        ProcessingPhase::Cancelled
-    );
+    core.assert_processing_phase(1, ProcessingPhase::Cancelled);
     complete(&mut core);
-    assert_eq!(
-        core.processing_status(2).unwrap().phase,
-        ProcessingPhase::Complete
-    );
+    core.assert_processing_phase(2, ProcessingPhase::Complete);
     assert!(core.processing.audition_projection().is_none());
 }
 
 #[test]
 fn new_runs_release_unselected_pcm_but_preserve_frozen_graph_actions() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
+    let (_directory, mut core, _) = processing_fixture();
     let _commands = recording_audio(&mut core);
-    core.processing_graph_run(1, graph_port(2, 0), GraphExecutionMode::Offline)
+    core.run_graph_output(1, GraphExecutionMode::Offline)
         .unwrap();
     complete(&mut core);
     let frozen = core.processing_status(1).unwrap().settings;
-    core.start_processing(1, ProcessingOperation::Denoise, None)
-        .unwrap();
+    core.start_denoise(1).unwrap();
     assert!(core.processing_status(1).unwrap().graph_outputs.is_empty());
     assert!(core.processing.results()[0].graph_outputs.is_empty());
     assert_eq!(core.processing_status(1).unwrap().settings, frozen);
@@ -3440,11 +3174,7 @@ fn new_runs_release_unselected_pcm_but_preserve_frozen_graph_actions() {
 
 #[test]
 fn cached_audition_tracks_the_selected_port_without_following_new_results() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
-    core.processing_graph_run(1, graph_port(2, 0), GraphExecutionMode::Offline)
-        .unwrap();
-    complete(&mut core);
+    let (_directory, mut core, _) = frozen_graph_fixture();
     assert!(core.processing.audition_projection().is_none());
     let _commands = recording_audio(&mut core);
     core.processing_graph_audition(1, graph_port(2, 0)).unwrap();
@@ -3487,7 +3217,7 @@ fn cached_audition_tracks_the_selected_port_without_following_new_results() {
         mode: Some(GraphExecutionMode::Realtime),
     };
     assert_eq!(core.processing.audition_projection(), Some(selected));
-    core.processing_graph_run(1, graph_port(2, 0), GraphExecutionMode::Offline)
+    core.run_graph_output(1, GraphExecutionMode::Offline)
         .unwrap();
     complete(&mut core);
     assert_eq!(core.state.processing.as_ref().unwrap().id, 3);
@@ -3500,9 +3230,9 @@ fn cached_audition_tracks_the_selected_port_without_following_new_results() {
     assert!(core.shared.read().processing_audition.is_none());
 }
 
+#[track_caller]
 fn stopped_graph_preparation_after_command(command: Command) {
-    let (directory, mut core) = fixture();
-    source(directory.path());
+    let (directory, mut core, _) = processing_fixture();
     std::fs::copy(
         directory.path().join("1.wav"),
         directory.path().join("2.wav"),
@@ -3537,10 +3267,7 @@ fn stopped_graph_preparation_after_command(command: Command) {
     assert_eq!(core.transport.generation, generation);
     assert!(core.processing.audition_projection().is_none());
     assert!(core.pending_processing_audition.is_none());
-    assert_eq!(
-        core.processing_status(1).unwrap().phase,
-        ProcessingPhase::Complete
-    );
+    core.assert_processing_phase(1, ProcessingPhase::Complete);
     assert_eq!(core.processing.results().len(), 1);
     assert!(
         !recorded_audio(&port, &commands)
@@ -3566,17 +3293,9 @@ fn stopped_graph_preparation_after_command(command: Command) {
 }
 
 #[test]
-fn stopped_graph_preparation_cannot_replace_newer_play_queue() {
+fn stopped_graph_preparation_respects_newer_playback_commands() {
     stopped_graph_preparation_after_command(Command::PlayQueue { queue_id: 2 });
-}
-
-#[test]
-fn stopped_graph_preparation_cannot_undo_explicit_stop() {
     stopped_graph_preparation_after_command(Command::Stop);
-}
-
-#[test]
-fn stopped_graph_preparation_cannot_undo_clear_queue() {
     stopped_graph_preparation_after_command(Command::ClearQueue);
 }
 
@@ -3593,15 +3312,7 @@ fn settings_patch_cannot_overwrite_graph_from_a_stale_snapshot() {
     )
     .unwrap();
     stale.volume = 0.25;
-    assert!(
-        core.command(Command::MutateConfig {
-            change: ConfigMutation::Settings(Box::new(ConfigPatch::between(
-                &core.preferences.checkpoint(),
-                &stale,
-            ))),
-        })
-        .is_err()
-    );
+    assert!(core.command(settings_command(&core, &stale)).is_err());
     assert_eq!(core.preferences.settings().processing_graph.revision, 1);
     assert_eq!(
         core.preferences
@@ -3616,16 +3327,11 @@ fn settings_patch_cannot_overwrite_graph_from_a_stale_snapshot() {
 
 #[test]
 fn selected_pcm_budget_rejects_new_result_without_revoking_retained_audio() {
-    let (directory, mut core) = fixture();
-    let expected = source(directory.path());
+    let (_directory, mut core, expected) = processing_fixture();
     core.processing = rivu_processing::Service::with_memory_limit(48 * 1024);
-    core.start_processing(1, ProcessingOperation::Denoise, None)
-        .unwrap();
+    core.start_denoise(1).unwrap();
     complete(&mut core);
-    assert_eq!(
-        core.processing_status(1).unwrap().phase,
-        ProcessingPhase::Complete
-    );
+    core.assert_processing_phase(1, ProcessingPhase::Complete);
     let pcm = core.processing.results()[0]
         .outputs
         .denoised
@@ -3634,8 +3340,7 @@ fn selected_pcm_budget_rejects_new_result_without_revoking_retained_audio() {
         .clone();
     core.processing
         .select_cached_audition(1, core.transport.generation, pcm, None);
-    core.start_processing(1, ProcessingOperation::Denoise, None)
-        .unwrap();
+    core.start_denoise(1).unwrap();
     complete(&mut core);
     let rejected = core.processing_status(2).unwrap();
     assert_eq!(rejected.phase, ProcessingPhase::Failed);
@@ -3675,10 +3380,9 @@ fn ready_resume_receipt(mut response: oneshot::Receiver<CoreResponse>) -> Comman
 
 #[test]
 fn master_bypass_async_resume_open_failure_stops_and_reenables_bypass() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
+    let (_directory, mut core, _) = processing_fixture();
     let _commands = recording_audio(&mut core);
-    core.processing_graph_run(1, graph_port(2, 0), GraphExecutionMode::Realtime)
+    core.run_graph_output(1, GraphExecutionMode::Realtime)
         .unwrap();
     complete(&mut core);
     core.processing_bypass(true, &mut None).unwrap();
@@ -3707,16 +3411,14 @@ fn master_bypass_async_resume_open_failure_stops_and_reenables_bypass() {
 #[test]
 fn original_clears_cached_and_live_selection_without_revoking_result_capabilities() {
     for live in [false, true] {
-        let (directory, mut core) = fixture();
-        source(directory.path());
+        let (_directory, mut core, _) = processing_fixture();
         let commands = recording_audio(&mut core);
         if live {
-            core.processing_graph_run(1, graph_port(2, 0), GraphExecutionMode::Realtime)
+            core.run_graph_output(1, GraphExecutionMode::Realtime)
                 .unwrap();
             complete(&mut core);
         } else {
-            core.start_processing(1, ProcessingOperation::Denoise, None)
-                .unwrap();
+            core.start_denoise(1).unwrap();
             complete(&mut core);
             core.audition_processing(1, AuditionMode::Denoised, 0.0, 0.0)
                 .unwrap();
@@ -3752,11 +3454,10 @@ fn original_clears_cached_and_live_selection_without_revoking_result_capabilitie
 #[test]
 fn master_bypass_stop_and_next_source_revoke_retained_selection() {
     for change_source in [false, true] {
-        let (directory, mut core) = fixture();
-        source(directory.path());
+        let (directory, mut core, _) = processing_fixture();
         write_pcm_frames(&directory.path().join("2.wav"), 100);
         let _commands = recording_audio(&mut core);
-        core.processing_graph_run(1, graph_port(2, 0), GraphExecutionMode::Realtime)
+        core.run_graph_output(1, GraphExecutionMode::Realtime)
             .unwrap();
         complete(&mut core);
         core.processing_bypass(true, &mut None).unwrap();
@@ -3777,23 +3478,16 @@ fn master_bypass_stop_and_next_source_revoke_retained_selection() {
 
 #[test]
 fn master_bypass_is_core_owned_across_settings_patches() {
-    let (_directory, mut core) = fixture();
-    let _commands = recording_audio(&mut core);
+    let (_directory, mut core, _commands) = recording_fixture();
     let stale = core.preferences.settings().clone();
     core.processing_bypass(true, &mut None).unwrap();
-    core.mutate_config(ConfigMutation::Settings(Box::new(ConfigPatch::between(
-        &core.preferences.checkpoint(),
-        &stale,
-    ))))
-    .unwrap_err();
+    core.mutate_config(settings_patch(&core.preferences.checkpoint(), &stale))
+        .unwrap_err();
     assert!(core.preferences.settings().processing_bypassed);
     let mut config = core.preferences.checkpoint();
     config.equalizer.enabled = true;
-    core.mutate_config(ConfigMutation::Settings(Box::new(ConfigPatch::between(
-        &core.preferences.checkpoint(),
-        &config,
-    ))))
-    .unwrap();
+    core.mutate_config(settings_patch(&core.preferences.checkpoint(), &config))
+        .unwrap();
     assert!(core.preferences.settings().equalizer.enabled);
     assert!(!core.playback_equalizer().enabled);
     core.processing_bypass(false, &mut None).unwrap();
@@ -3802,13 +3496,8 @@ fn master_bypass_is_core_owned_across_settings_patches() {
 
 #[test]
 fn master_bypass_keeps_eq_edits_silent_and_restores_current_settings() {
-    let (_directory, mut core) = fixture();
-    let commands = recording_audio(&mut core);
-    core.equalizer_edit(
-        core.state.revisions.configuration,
-        EqualizerEdit::Enabled(true),
-    )
-    .unwrap();
+    let (_directory, mut core, commands) = recording_fixture();
+    core.edit_current_eq(EqualizerEdit::Enabled(true)).unwrap();
     core.processing_bypass(true, &mut None).unwrap();
     for _ in 0..2 {
         assert!(matches!(
@@ -3816,18 +3505,11 @@ fn master_bypass_keeps_eq_edits_silent_and_restores_current_settings() {
             AudioCommand::Equalizer(_)
         ));
     }
-    core.equalizer_edit(
-        core.state.revisions.configuration,
-        EqualizerEdit::PreampDb(-7.0),
-    )
-    .unwrap();
+    core.edit_current_eq(EqualizerEdit::PreampDb(-7.0)).unwrap();
     let mut config = core.preferences.checkpoint();
     config.equalizer.output_gain_db = -2.0;
-    core.mutate_config(ConfigMutation::Settings(Box::new(ConfigPatch::between(
-        &core.preferences.checkpoint(),
-        &config,
-    ))))
-    .unwrap();
+    core.mutate_config(settings_patch(&core.preferences.checkpoint(), &config))
+        .unwrap();
     assert!(core.preferences.settings().equalizer.enabled);
     assert!(core.preferences.settings().processing_bypassed);
     assert!(recorded_audio(&audio_port(&mut core), &commands).is_empty());
@@ -3843,11 +3525,7 @@ fn master_bypass_keeps_eq_edits_silent_and_restores_current_settings() {
 
 #[test]
 fn master_bypass_cached_roundtrip_preserves_selection_position_and_new_eq() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
-    core.start_processing(1, ProcessingOperation::Denoise, None)
-        .unwrap();
-    complete(&mut core);
+    let (_directory, mut core) = denoised_fixture();
     let commands = recording_audio(&mut core);
     core.audition_processing(1, AuditionMode::Denoised, 0.0, 0.0)
         .unwrap();
@@ -3855,16 +3533,8 @@ fn master_bypass_cached_roundtrip_preserves_selection_position_and_new_eq() {
     started(&mut core, Some(4096.0 / 48000.0)).unwrap();
     core.seek(0.035).unwrap();
     core.processing_bypass(true, &mut None).unwrap();
-    core.equalizer_edit(
-        core.state.revisions.configuration,
-        EqualizerEdit::Enabled(true),
-    )
-    .unwrap();
-    core.equalizer_edit(
-        core.state.revisions.configuration,
-        EqualizerEdit::PreampDb(-3.0),
-    )
-    .unwrap();
+    core.edit_current_eq(EqualizerEdit::Enabled(true)).unwrap();
+    core.edit_current_eq(EqualizerEdit::PreampDb(-3.0)).unwrap();
     recorded_audio(&audio_port(&mut core), &commands);
     core.processing_bypass(false, &mut None).unwrap();
     assert_eq!(core.processing.audition_projection(), selected);
@@ -3890,8 +3560,7 @@ fn master_bypass_cached_roundtrip_preserves_selection_position_and_new_eq() {
 #[test]
 fn master_bypass_live_roundtrip_rebuilds_frozen_runner_and_checks_source() {
     for mode in [GraphExecutionMode::Realtime, GraphExecutionMode::Hybrid] {
-        let (directory, mut core) = fixture();
-        source(directory.path());
+        let (directory, mut core, _) = processing_fixture();
         edit_preferences(&mut core, |config| {
             let graph = &mut config.processing_graph;
             if mode == GraphExecutionMode::Hybrid {
@@ -3910,20 +3579,13 @@ fn master_bypass_live_roundtrip_rebuilds_frozen_runner_and_checks_source() {
                         }),
                     },
                 });
-                graph.edges = [(1, 3), (3, 2)]
-                    .into_iter()
-                    .map(|(from, to)| GraphEdge {
-                        from: graph_port(from, 0),
-                        to: graph_port(to, 0),
-                    })
-                    .collect();
+                graph.edges = chain_edges(&[1, 3, 2]);
             }
             insert_half_gain(graph);
         });
         let gain = core.preferences.settings().processing_graph.next_id - 1;
         let commands = recording_audio(&mut core);
-        core.processing_graph_run(1, graph_port(2, 0), mode)
-            .unwrap();
+        core.run_graph_output(1, mode).unwrap();
         complete(&mut core);
         let selected = core.processing.audition_projection().unwrap();
         assert_eq!(selected.mode, Some(mode));
@@ -4013,10 +3675,9 @@ fn master_bypass_live_roundtrip_rebuilds_frozen_runner_and_checks_source() {
 
 #[test]
 fn master_bypass_rejects_superseded_and_stale_live_resume_completions() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
+    let (directory, mut core, _) = processing_fixture();
     let commands = recording_audio(&mut core);
-    core.processing_graph_run(1, graph_port(2, 0), GraphExecutionMode::Realtime)
+    core.run_graph_output(1, GraphExecutionMode::Realtime)
         .unwrap();
     complete(&mut core);
     let selected = core.processing.audition_projection().unwrap();
@@ -4068,10 +3729,9 @@ fn master_bypass_rejects_superseded_and_stale_live_resume_completions() {
 #[test]
 fn master_bypass_cancels_blocked_resume_on_stop_and_shutdown() {
     for shutdown in [false, true] {
-        let (directory, mut core) = fixture();
-        source(directory.path());
+        let (_directory, mut core, _) = processing_fixture();
         let commands = recording_audio(&mut core);
-        core.processing_graph_run(1, graph_port(2, 0), GraphExecutionMode::Realtime)
+        core.run_graph_output(1, GraphExecutionMode::Realtime)
             .unwrap();
         complete(&mut core);
         core.processing_bypass(true, &mut None).unwrap();
@@ -4126,10 +3786,9 @@ fn master_bypass_cancels_blocked_resume_on_stop_and_shutdown() {
 
 #[test]
 fn master_bypass_live_resume_rechecks_capacity_and_persistence_at_cutover() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
+    let (directory, mut core, _) = processing_fixture();
     let commands = recording_audio(&mut core);
-    core.processing_graph_run(1, graph_port(2, 0), GraphExecutionMode::Realtime)
+    core.run_graph_output(1, GraphExecutionMode::Realtime)
         .unwrap();
     complete(&mut core);
     core.processing_bypass(true, &mut None).unwrap();
@@ -4169,10 +3828,9 @@ fn master_bypass_live_resume_rechecks_capacity_and_persistence_at_cutover() {
 
 #[test]
 fn master_bypass_live_resume_restores_bypass_when_route_is_rejected() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
+    let (_directory, mut core, _) = processing_fixture();
     let _audio = recording_audio(&mut core);
-    core.processing_graph_run(1, graph_port(2, 0), GraphExecutionMode::Realtime)
+    core.run_graph_output(1, GraphExecutionMode::Realtime)
         .unwrap();
     complete(&mut core);
     core.processing_bypass(true, &mut None).unwrap();
@@ -4180,8 +3838,7 @@ fn master_bypass_live_resume_restores_bypass_when_route_is_rejected() {
 
     let reply = request_processing_resume(&mut core, Command::ProcessingBypass { bypassed: false });
     let event = next_processing_event(&mut core, Duration::from_secs(10)).unwrap();
-    let (commands, receive) = async_channel::bounded(4);
-    let original = core.engine.replace_commands(commands);
+    let (receive, original) = prefilled_audio(&mut core, 4, 0);
     let worker = thread::spawn(move || {
         let AudioCommand::StopAndSnapshot(stopped) = receive.recv_blocking().unwrap().command
         else {
@@ -4214,19 +3871,14 @@ fn master_bypass_live_resume_restores_bypass_when_route_is_rejected() {
 
 #[test]
 fn master_bypass_resume_capacity_and_save_failure_keep_selection_and_original() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
-    core.start_processing(1, ProcessingOperation::Denoise, None)
-        .unwrap();
-    complete(&mut core);
+    let (directory, mut core) = denoised_fixture();
     let _commands = recording_audio(&mut core);
     core.audition_processing(1, AuditionMode::Denoised, 0.0, 0.0)
         .unwrap();
     core.processing_bypass(true, &mut None).unwrap();
     let selected = core.processing.audition_projection();
     let generation = core.transport.generation;
-    let (commands, receive) = async_channel::bounded(1);
-    let previous = core.engine.replace_commands(commands);
+    let (receive, previous) = prefilled_audio(&mut core, 1, 0);
     core.processing_bypass(false, &mut None).unwrap_err();
     assert!(receive.try_recv().is_err());
     assert_eq!(core.processing.audition_projection(), selected);
@@ -4243,12 +3895,10 @@ fn master_bypass_resume_capacity_and_save_failure_keep_selection_and_original() 
 
 #[test]
 fn master_bypass_rejects_audition_but_allows_background_graph_and_export() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
+    let (directory, mut core, _) = processing_fixture();
     let commands = recording_audio(&mut core);
     core.processing_bypass(true, &mut None).unwrap();
-    core.processing_graph_run(1, graph_port(2, 0), GraphExecutionMode::Auto)
-        .unwrap();
+    core.run_graph_output(1, GraphExecutionMode::Auto).unwrap();
     complete(&mut core);
     assert!(core.pending_processing_audition.is_none());
     assert!(core.processing.audition_id().is_none());
@@ -4277,13 +3927,9 @@ fn master_bypass_rejects_audition_but_allows_background_graph_and_export() {
 fn monitor_bypass_without_selected_audition_uses_actual_command_capacity() {
     for monitor_enabled in [false, true] {
         for available in 0..=2 {
-            let (_directory, mut core) = fixture();
-            let _commands = recording_audio(&mut core);
-            core.equalizer_edit(
-                core.state.revisions.configuration,
-                EqualizerEdit::Enabled(monitor_enabled),
-            )
-            .unwrap();
+            let (_directory, mut core, _commands) = recording_fixture();
+            core.edit_current_eq(EqualizerEdit::Enabled(monitor_enabled))
+                .unwrap();
             let baseline = core.preferences.settings().clone();
             let saved = std::fs::read(&core.state.configuration.config_path).unwrap();
             let (commands, receive) = async_channel::bounded(2);
@@ -4332,17 +3978,9 @@ fn monitor_bypass_without_selected_audition_uses_actual_command_capacity() {
 
 #[test]
 fn selected_bypass_recovers_metadata_before_admitting_or_saving_the_cutover() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
-    core.start_processing(1, ProcessingOperation::Denoise, None)
-        .unwrap();
-    complete(&mut core);
+    let (_directory, mut core) = denoised_fixture();
     let _commands = recording_audio(&mut core);
-    core.equalizer_edit(
-        core.state.revisions.configuration,
-        EqualizerEdit::Enabled(true),
-    )
-    .unwrap();
+    core.edit_current_eq(EqualizerEdit::Enabled(true)).unwrap();
     core.audition_processing(1, AuditionMode::Denoised, 0.0, 0.0)
         .unwrap();
     let selected = core.processing.audition_projection().unwrap();
@@ -4355,8 +3993,7 @@ fn selected_bypass_recovers_metadata_before_admitting_or_saving_the_cutover() {
         .edit_track(1, Some("Recovered source title"), None, None, None, None)
         .unwrap();
     core.transport.projection_stale = true;
-    let (commands, receive) = async_channel::bounded(3);
-    let _previous_commands = core.engine.replace_commands(commands);
+    let (receive, _previous_commands) = prefilled_audio(&mut core, 3, 0);
     core.command(Command::ProcessingBypass { bypassed: true })
         .unwrap_err();
     assert_eq!(core.preferences.settings(), &baseline);
@@ -4396,11 +4033,7 @@ fn selected_bypass_recovers_metadata_before_admitting_or_saving_the_cutover() {
 
 #[test]
 fn playback_bypass_preserves_parameters_queue_and_final_heard_snapshot() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
-    core.start_processing(1, ProcessingOperation::Denoise, None)
-        .unwrap();
-    complete(&mut core);
+    let (_directory, mut core) = denoised_fixture();
     let _initial_commands = recording_audio(&mut core);
     let equalizer = rivu_dsp::equalizer::config::EqualizerConfig {
         enabled: true,
@@ -4408,12 +4041,9 @@ fn playback_bypass_preserves_parameters_queue_and_final_heard_snapshot() {
         bands: vec![rivu_dsp::equalizer::config::EqBand::default()],
         ..Default::default()
     };
-    core.equalizer_edit(
-        core.state.revisions.configuration,
-        EqualizerEdit::Replace {
-            config: equalizer.clone(),
-        },
-    )
+    core.edit_current_eq(EqualizerEdit::Replace {
+        config: equalizer.clone(),
+    })
     .unwrap();
     core.audition_processing(1, AuditionMode::Denoised, 0.0, 0.0)
         .unwrap();
@@ -4448,10 +4078,7 @@ fn playback_bypass_preserves_parameters_queue_and_final_heard_snapshot() {
     core.publish();
     assert!(core.shared.read().processing_audition.is_none());
     assert_eq!(core.shared.read().processing_selection.unwrap().id, 1);
-    assert_eq!(
-        core.processing_status(1).unwrap().phase,
-        ProcessingPhase::Complete
-    );
+    core.assert_processing_phase(1, ProcessingPhase::Complete);
     assert!(core.processing.results()[0].outputs.denoised.is_some());
 }
 
@@ -4462,11 +4089,9 @@ fn playback_bypass_revokes_prepared_graph_selection_without_cancelling_job() {
         GraphExecutionMode::Hybrid,
         GraphExecutionMode::Offline,
     ] {
-        let (directory, mut core) = fixture();
-        let expected = source(directory.path());
+        let (_directory, mut core, expected) = processing_fixture();
         let _commands = recording_audio(&mut core);
-        core.processing_graph_run(1, graph_port(2, 0), mode)
-            .unwrap();
+        core.run_graph_output(1, mode).unwrap();
         let event = completion(&mut core);
         let generation = core.transport.generation;
         let (commands, receive) = async_channel::bounded(1);
@@ -4503,8 +4128,7 @@ fn playback_bypass_revokes_prepared_graph_selection_without_cancelling_job() {
 
 #[test]
 fn playback_bypass_revokes_late_mix_selection_and_retires_completed_audio() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
+    let (_directory, mut core, _) = processing_fixture();
     prepare_mix(&mut core);
     let retained_bytes = core.processing.memory_bytes();
     let _commands = recording_audio(&mut core);
@@ -4522,10 +4146,7 @@ fn playback_bypass_revokes_late_mix_selection_and_retires_completed_audio() {
     assert_eq!(core.transport.generation, generation);
     assert!(core.processing.audition_id().is_none());
     assert!(core.processing.audition_projection().is_none());
-    assert_eq!(
-        core.processing_status(1).unwrap().phase,
-        ProcessingPhase::Complete
-    );
+    core.assert_processing_phase(1, ProcessingPhase::Complete);
     core.processing.shutdown();
     assert_eq!(core.processing.memory_bytes(), retained_bytes);
     let outputs = core.processing_status(1).unwrap().outputs.unwrap();
@@ -4534,15 +4155,8 @@ fn playback_bypass_revokes_late_mix_selection_and_retires_completed_audio() {
 
 #[test]
 fn stale_queue_graph_audition_recovers_source_context_before_selecting_occurrence() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
-    core.processing_graph_run(1, graph_port(2, 0), GraphExecutionMode::Offline)
-        .unwrap();
-    complete(&mut core);
-    assert_eq!(
-        core.processing_status(1).unwrap().phase,
-        ProcessingPhase::Complete
-    );
+    let (directory, mut core, _) = frozen_graph_fixture();
+    core.assert_processing_phase(1, ProcessingPhase::Complete);
     let connection = committed_queue_scalar_refresh_failure(&mut core, directory.path());
     let generation = core.transport.generation;
     let _commands = recording_audio(&mut core);
@@ -4571,8 +4185,7 @@ fn stale_queue_graph_audition_recovers_source_context_before_selecting_occurrenc
 
 #[test]
 fn processing_and_audition_create_no_implicit_files() {
-    let (directory, mut core) = fixture();
-    let expected = source(directory.path());
+    let (directory, mut core, expected) = processing_fixture();
     let tree = || {
         let mut paths = std::collections::BTreeSet::new();
         let mut pending = vec![directory.path().to_path_buf()];
@@ -4592,8 +4205,7 @@ fn processing_and_audition_create_no_implicit_files() {
     let original = std::fs::read(directory.path().join("1.wav")).unwrap();
     let _commands = recording_audio(&mut core);
     for mode in [GraphExecutionMode::Offline, GraphExecutionMode::Auto] {
-        core.processing_graph_run(1, graph_port(2, 0), mode)
-            .unwrap();
+        core.run_graph_output(1, mode).unwrap();
         complete(&mut core);
         if mode == GraphExecutionMode::Offline {
             assert_eq!(
@@ -4628,8 +4240,7 @@ fn processing_and_audition_create_no_implicit_files() {
 
 #[test]
 fn graph_export_needs_no_processing_directory_and_survives_owner_drop() {
-    let (directory, mut core) = fixture();
-    let expected = source(directory.path());
+    let (directory, mut core, expected) = processing_fixture();
     let entries = || {
         std::fs::read_dir(directory.path())
             .unwrap()
@@ -4637,7 +4248,7 @@ fn graph_export_needs_no_processing_directory_and_survives_owner_drop() {
             .collect::<std::collections::BTreeSet<_>>()
     };
     let mut expected_entries = entries();
-    core.processing_graph_run(1, graph_port(2, 0), GraphExecutionMode::Offline)
+    core.run_graph_output(1, GraphExecutionMode::Offline)
         .unwrap();
     complete(&mut core);
     assert_eq!(entries(), expected_entries);
@@ -4662,11 +4273,7 @@ fn graph_export_needs_no_processing_directory_and_survives_owner_drop() {
 
 #[test]
 fn graph_export_freezes_external_alias_and_survives_processing_owner_drop() {
-    let (directory, mut core) = fixture();
-    let expected = source(directory.path());
-    core.processing_graph_run(1, graph_port(2, 0), GraphExecutionMode::Offline)
-        .unwrap();
-    complete(&mut core);
+    let (directory, mut core, expected) = frozen_graph_fixture();
     let output = directory.path().join("durable");
     std::fs::create_dir(&output).unwrap();
     let alias = directory.path().join("destination-alias");
@@ -4697,11 +4304,7 @@ fn graph_export_freezes_external_alias_and_survives_processing_owner_drop() {
 
 #[test]
 fn graph_export_rechecks_canonical_parent_before_publication() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
-    core.processing_graph_run(1, graph_port(2, 0), GraphExecutionMode::Offline)
-        .unwrap();
-    complete(&mut core);
+    let (directory, mut core, _) = frozen_graph_fixture();
     let parent = directory.path().join("export-parent");
     std::fs::create_dir(&parent).unwrap();
     core.processing_graph_export(1, graph_port(2, 0), parent.join("export.wav"))
@@ -4736,8 +4339,7 @@ fn processing_command_ack(core: &mut Core, command: Command) -> CommandReceipt {
 
 #[test]
 fn processing_acks_identify_only_the_task_admitted_by_that_command() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
+    let (directory, mut core, _) = processing_fixture();
     let _commands = recording_audio(&mut core);
     let run = || Command::ProcessingGraphRun {
         track_id: 1,
@@ -4836,8 +4438,7 @@ fn processing_acks_identify_only_the_task_admitted_by_that_command() {
 #[test]
 fn playback_bypass_does_not_relax_mix_source_admission() {
     for change in ["file", "decoder", "database"] {
-        let (directory, mut core) = fixture();
-        source(directory.path());
+        let (directory, mut core, _) = processing_fixture();
         core.edit_track(1, None, None, None, Some(DecoderHint::Auto), None)
             .unwrap();
         prepare_mix(&mut core);
@@ -4895,8 +4496,7 @@ fn play_with_rejected_selection(
 
 #[test]
 fn quarantined_mix_completion_does_not_persist_pending_queue_selection() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
+    let (directory, mut core, _) = processing_fixture();
     prepare_mix(&mut core);
     let retained_bytes = core.processing.memory_bytes();
     let saved_current = core.store.queue_projection().unwrap().current_id;
@@ -4931,8 +4531,7 @@ fn quarantined_mix_completion_does_not_persist_pending_queue_selection() {
 
 #[test]
 fn processing_mix_ack_reports_admission_but_synchronous_audition_does_not() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
+    let (_directory, mut core, _) = processing_fixture();
     prepare_mix(&mut core);
     let _commands = recording_audio(&mut core);
     for (mode, expected) in [(AuditionMode::Original, None), (AuditionMode::Mix, Some(1))] {
@@ -4956,16 +4555,12 @@ fn processing_mix_ack_reports_admission_but_synchronous_audition_does_not() {
     let event = mix_completion(&mut core);
     core.processing_bypass(true, &mut None).unwrap();
     core.processing_event(event);
-    assert_eq!(
-        core.processing_status(1).unwrap().phase,
-        ProcessingPhase::Complete
-    );
+    core.assert_processing_phase(1, ProcessingPhase::Complete);
 }
 
 #[test]
 fn scan_saving_settles_pending_selection_before_mix_handoff() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
+    let (directory, mut core, _) = processing_fixture();
     write_pcm_frames(&directory.path().join("2.wav"), 100);
     prepare_mix(&mut core);
     let (lock, _commands) = play_with_rejected_selection(&mut core, directory.path());
@@ -4997,10 +4592,7 @@ fn scan_saving_settles_pending_selection_before_mix_handoff() {
     // writer here makes any attempted queue write fail instead of hiding it.
     lock.execute_batch("BEGIN IMMEDIATE").unwrap();
     core.processing_event(mix);
-    assert_eq!(
-        core.processing_status(1).unwrap().phase,
-        ProcessingPhase::Complete
-    );
+    core.assert_processing_phase(1, ProcessingPhase::Complete);
     assert_eq!(core.processing.audition_id(), Some(1));
     lock.execute_batch("ROLLBACK").unwrap();
     while core.active_scan.is_some() {
@@ -5012,8 +4604,7 @@ fn scan_saving_settles_pending_selection_before_mix_handoff() {
 
 #[test]
 fn scan_queue_recovery_failure_preserves_playback_and_pending_mix() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
+    let (directory, mut core, _) = processing_fixture();
     let scanned = directory.path().join("new.wav");
     write_pcm_frames(&scanned, 100);
     prepare_mix(&mut core);
@@ -5060,17 +4651,13 @@ fn scan_queue_recovery_failure_preserves_playback_and_pending_mix() {
         .execute_batch("DROP TRIGGER reject_queue_selection")
         .unwrap();
     core.processing_event(mix);
-    assert_eq!(
-        core.processing_status(1).unwrap().phase,
-        ProcessingPhase::Complete
-    );
+    core.assert_processing_phase(1, ProcessingPhase::Complete);
     assert_eq!(core.processing.audition_id(), Some(1));
 }
 
 #[test]
 fn optimization_settles_pending_selection_before_stopped_graph_handoff() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
+    let (directory, mut core, _) = processing_fixture();
     let (lock, _commands) = play_with_rejected_selection(&mut core, directory.path());
     core.stop().unwrap();
     assert!(core.transport.selection_pending);
@@ -5088,10 +4675,7 @@ fn optimization_settles_pending_selection_before_stopped_graph_handoff() {
 
     // Core still owns maintenance until it consumes the worker completion.
     core.processing_event(graph);
-    assert_eq!(
-        core.processing_status(id).unwrap().phase,
-        ProcessingPhase::Failed
-    );
+    core.assert_processing_phase(id, ProcessingPhase::Failed);
     assert_eq!(core.state.playback.status, PlaybackStatus::Stopped);
     assert_eq!(core.transport.generation, generation);
     assert!(core.processing.audition_id().is_none());
@@ -5108,8 +4692,7 @@ fn optimization_settles_pending_selection_before_stopped_graph_handoff() {
 
 #[test]
 fn optimization_queue_recovery_failure_preserves_stopped_graph() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
+    let (directory, mut core, _) = processing_fixture();
     let saved_current = core.store.queue_projection().unwrap().current_id;
     let (connection, _commands) = play_with_rejected_selection(&mut core, directory.path());
     core.stop().unwrap();
@@ -5133,10 +4716,7 @@ fn optimization_queue_recovery_failure_preserves_stopped_graph() {
         .execute_batch("DROP TRIGGER reject_queue_selection")
         .unwrap();
     core.processing_event(graph);
-    assert_eq!(
-        core.processing_status(id).unwrap().phase,
-        ProcessingPhase::Complete
-    );
+    core.assert_processing_phase(id, ProcessingPhase::Complete);
     let selected = core.processing.audition_projection().unwrap();
     assert_eq!(selected.id, id);
     assert_eq!(selected.output, Some(target));
@@ -5146,10 +4726,9 @@ fn optimization_queue_recovery_failure_preserves_stopped_graph() {
 #[test]
 fn streamed_graph_exports_recheck_publication_and_reclaim_unpublished_files() {
     for failure in 0..3 {
-        let (directory, mut core) = fixture();
-        source(directory.path());
+        let (directory, mut core, _) = processing_fixture();
         core.processing = rivu_processing::Service::with_memory_limit(0);
-        core.processing_graph_run(1, graph_port(2, 0), GraphExecutionMode::Realtime)
+        core.run_graph_output(1, GraphExecutionMode::Realtime)
             .unwrap();
         complete(&mut core);
         let export_dir = directory.path().join("exports");
@@ -5207,10 +4786,9 @@ fn streamed_graph_exports_recheck_publication_and_reclaim_unpublished_files() {
 
 #[test]
 fn shutdown_reports_completed_export_without_publishing_it() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
+    let (directory, mut core, _) = processing_fixture();
     let run = core
-        .processing_graph_run(1, graph_port(2, 0), GraphExecutionMode::Realtime)
+        .run_graph_output(1, GraphExecutionMode::Realtime)
         .unwrap();
     complete(&mut core);
     let export_dir = directory.path().join("exports");
@@ -5240,12 +4818,9 @@ fn shutdown_reports_completed_export_without_publishing_it() {
 
 #[test]
 fn cancelled_live_graph_retains_frozen_actions_for_export_and_reaudition() {
-    let (directory, mut core) = fixture();
-    let expected = source(directory.path());
+    let (directory, mut core, expected) = processing_fixture();
     let _commands = recording_audio(&mut core);
-    let run = core
-        .processing_graph_run(1, graph_port(2, 0), GraphExecutionMode::Auto)
-        .unwrap();
+    let run = core.run_graph_output(1, GraphExecutionMode::Auto).unwrap();
     assert!(!core.processing_status(run).unwrap().graph_actions_available);
     complete(&mut core);
     core.cancel_processing(run).unwrap();
@@ -5288,10 +4863,9 @@ fn cancelled_live_graph_retains_frozen_actions_for_export_and_reaudition() {
 
 #[test]
 fn export_failure_and_cancellation_keep_source_capabilities_until_directory_eviction() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
+    let (directory, mut core, _) = processing_fixture();
     let run = core
-        .processing_graph_run(1, graph_port(2, 0), GraphExecutionMode::Offline)
+        .run_graph_output(1, GraphExecutionMode::Offline)
         .unwrap();
     complete(&mut core);
     let mut receipts = Vec::new();
@@ -5355,7 +4929,7 @@ fn export_failure_and_cancellation_keep_source_capabilities_until_directory_evic
     }
     core.processing.clear_audition();
     for index in 0..4 {
-        core.processing_graph_run(1, graph_port(2, 0), GraphExecutionMode::Offline)
+        core.run_graph_output(1, GraphExecutionMode::Offline)
             .unwrap();
         if index == 0 {
             let released = core.processing_status(run).unwrap();
@@ -5393,8 +4967,7 @@ fn export_failure_and_cancellation_keep_source_capabilities_until_directory_evic
 #[test]
 fn cancelled_and_failed_mix_receipts_retain_stem_audition_capabilities() {
     for cancelled in [false, true] {
-        let (directory, mut core) = fixture();
-        source(directory.path());
+        let (_directory, mut core, _) = processing_fixture();
         prepare_mix(&mut core);
         let _commands = recording_audio(&mut core);
         core.processing.panic_after_mix = !cancelled;
@@ -5434,8 +5007,7 @@ fn standalone_audition_preserves_playing_and_opens_other_states_paused() {
         PlaybackStatus::Stopped,
     ] {
         for same_source in [false, true] {
-            let (directory, mut core) = fixture();
-            source(directory.path());
+            let (directory, mut core, _) = processing_fixture();
             write_pcm_frames(&directory.path().join("2.wav"), 100);
             prepare_mix(&mut core);
             edit_preferences(&mut core, |config| config.shuffle = true);
@@ -5509,8 +5081,7 @@ fn mix_preparation_preserves_current_source_until_successful_handoff() {
         PlaybackStatus::Paused,
         PlaybackStatus::Stopped,
     ] {
-        let (directory, mut core) = fixture();
-        source(directory.path());
+        let (directory, mut core, _) = processing_fixture();
         write_pcm_frames(&directory.path().join("2.wav"), 100);
         prepare_mix(&mut core);
         let commands = recording_audio(&mut core);
@@ -5549,8 +5120,7 @@ fn mix_preparation_preserves_current_source_until_successful_handoff() {
 #[test]
 fn failed_cancelled_or_revoked_mix_preparation_never_opens_its_source() {
     for action in ["failure", "cancel", "stop", "source", "bypass"] {
-        let (directory, mut core) = fixture();
-        source(directory.path());
+        let (directory, mut core, _) = processing_fixture();
         write_pcm_frames(&directory.path().join("2.wav"), 100);
         prepare_mix(&mut core);
         let commands = recording_audio(&mut core);
@@ -5595,8 +5165,7 @@ fn rescanned_cue_audition_reloads_validated_source_without_changing_occurrence()
     for status in [PlaybackStatus::Playing, PlaybackStatus::Paused] {
         for replace_path in [false, true] {
             for audition in ["denoised", "mix", "cached_graph", "live_graph"] {
-                let (directory, mut core) = fixture();
-                source(directory.path());
+                let (directory, mut core, _) = processing_fixture();
                 let original_path = directory.path().join("1.wav");
                 let replacement_path = if replace_path {
                     let path = directory.path().join("2.wav");
@@ -5617,9 +5186,7 @@ fn rescanned_cue_audition_reloads_validated_source_without_changing_occurrence()
                     original.clone(),
                     "Original segment",
                 );
-                let old_id = core
-                    .start_processing(track_id, ProcessingOperation::Denoise, None)
-                    .unwrap();
+                let old_id = core.start_denoise(track_id).unwrap();
                 complete(&mut core);
                 core.enqueue(&[track_id, track_id]).unwrap();
                 let queue_ids = core.store.queue_ids().unwrap();
@@ -5673,8 +5240,7 @@ fn rescanned_cue_audition_reloads_validated_source_without_changing_occurrence()
                     )
                     .unwrap()
                 } else {
-                    core.start_processing(track_id, ProcessingOperation::Denoise, None)
-                        .unwrap()
+                    core.start_denoise(track_id).unwrap()
                 };
                 if audition == "mix" {
                     let mut event = completion(&mut core);
@@ -5713,10 +5279,7 @@ fn rescanned_cue_audition_reloads_validated_source_without_changing_occurrence()
                         }
                     }
                 }
-                assert_eq!(
-                    core.processing_status(id).unwrap().phase,
-                    ProcessingPhase::Complete
-                );
+                core.assert_processing_phase(id, ProcessingPhase::Complete);
                 assert_eq!(core.processing.audition_id(), Some(id), "{audition}");
                 assert!(core.pending_processing_audition.is_none());
                 assert_ne!(core.transport.generation, generation);
@@ -5780,14 +5343,13 @@ fn rescanned_cue_audition_reloads_validated_source_without_changing_occurrence()
 
 #[test]
 fn processing_replacement_does_not_inherit_natural_autoplay_failure_recovery() {
-    let (directory, mut core) = fixture();
-    source(directory.path());
+    let (_directory, mut core, _) = processing_fixture();
     let _commands = recording_audio(&mut core);
     edit_preferences(&mut core, |config| config.repeat = RepeatMode::All);
     playing(&mut core, 1);
     core.advance_with_status(true, PlaybackStatus::Playing)
         .unwrap();
-    core.processing_graph_run(1, graph_port(2, 0), GraphExecutionMode::Realtime)
+    core.run_graph_output(1, GraphExecutionMode::Realtime)
         .unwrap();
     complete(&mut core);
     assert!(core.processing.audition_projection().is_some());

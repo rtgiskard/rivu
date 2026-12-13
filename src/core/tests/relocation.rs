@@ -69,6 +69,12 @@ fn relocation_fixture() -> (tempfile::TempDir, Core, i64, i64) {
     (directory, core, source, target)
 }
 
+#[track_caller]
+fn assert_relocation_phase(core: &Core, expected: RelocationPhase) {
+    let status = core.state.system.relocation_task.as_ref().unwrap();
+    assert_eq!(status.phase, expected, "{:?}", status.error);
+}
+
 fn receive_relocation(core: &mut Core) -> RelocationFinished {
     core.relocation_rx
         .recv_timeout(Duration::from_secs(5))
@@ -136,7 +142,7 @@ fn relocation_preserves_unrelated_current_projection_after_selection_changes() {
         let playback_revision = core.state.revisions.playback;
         let before = Arc::clone(core.state.current_track.as_ref().unwrap());
         core.store.set_track_cache_query_batch_size(0);
-        let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
+        let connection = open_library(directory.path());
         connection
             .execute("UPDATE tracks SET channels='unreadable' WHERE id=1", [])
             .unwrap();
@@ -254,10 +260,7 @@ fn relocation_cancel_and_shutdown_never_commit_completed_worker_output() {
             core.cancel_relocation(id).unwrap();
             settle_relocation(&mut core);
         }
-        assert_eq!(
-            core.state.system.relocation_task.as_ref().unwrap().phase,
-            RelocationPhase::Cancelled
-        );
+        assert_relocation_phase(&core, RelocationPhase::Cancelled);
         assert!(core.track(source).unwrap().missing);
         assert!(core.store.track(target).unwrap().is_some());
         // A retained completed cancellation is harmless and never retries.
@@ -270,42 +273,36 @@ fn relocation_cancel_and_shutdown_never_commit_completed_worker_output() {
 }
 
 #[test]
-fn relocation_rechecks_target_conflicts_and_source_presence_at_commit() {
-    for source_returns in [false, true] {
+fn relocation_rejects_source_or_target_changes_between_hash_and_commit() {
+    #[track_caller]
+    fn check(change: impl FnOnce(&mut Core, i64, i64)) {
         let (_directory, mut core, source, target) = relocation_fixture();
         core.relocate_track(source, target).unwrap();
-        // Fence hashing completion without allowing Core's commit dispatch.
-        let event = receive_relocation(&mut core);
-        if source_returns {
-            std::fs::write(core.track(source).unwrap().path, b"returned").unwrap();
-        } else {
-            core.command(Command::SetFavorite {
-                track_ids: vec![target],
-                favorite: true,
-            })
-            .unwrap();
-        }
-        core.relocation_event(event);
+        let verified = receive_relocation(&mut core);
+        change(&mut core, source, target);
+        core.relocation_event(verified);
         let status = core.state.system.relocation_task.as_ref().unwrap();
         assert_eq!(status.phase, RelocationPhase::Failed);
         assert!(status.error.is_some());
         assert!(core.track(source).unwrap().missing);
         assert!(core.store.track(target).unwrap().is_some());
     }
-}
 
-#[test]
-fn relocation_rejects_target_file_drift_after_background_hash() {
-    let (_directory, mut core, source, target) = relocation_fixture();
-    core.relocate_track(source, target).unwrap();
-    let event = receive_relocation(&mut core);
-    std::fs::write(core.track(target).unwrap().path, b"new bytes").unwrap();
-    core.relocation_event(event);
-    assert_eq!(
-        core.state.system.relocation_task.as_ref().unwrap().phase,
-        RelocationPhase::Failed
-    );
-    assert!(core.track(source).unwrap().missing);
+    check(|core, _, target| {
+        core.command(Command::SetFavorite {
+            track_ids: vec![target],
+            favorite: true,
+        })
+        .unwrap();
+    });
+    check(|core, source, _| std::fs::write(core.track(source).unwrap().path, b"returned").unwrap());
+    check(|core, _, target| {
+        std::fs::write(core.track(target).unwrap().path, b"new bytes").unwrap()
+    });
+    check(|core, source, _| {
+        core.command(Command::KeepTrackIndependent { track_id: source })
+            .unwrap();
+    });
 }
 
 #[test]
@@ -330,22 +327,6 @@ fn relocation_rejects_active_affected_rows_at_start_and_during_hash() {
             assert!(core.store.track(target).unwrap().is_some());
         }
     }
-}
-
-#[test]
-fn relocation_rejects_source_marked_independent_during_hash() {
-    let (_directory, mut core, source, target) = relocation_fixture();
-    core.relocate_track(source, target).unwrap();
-    let event = receive_relocation(&mut core);
-    core.command(Command::KeepTrackIndependent { track_id: source })
-        .unwrap();
-    core.relocation_event(event);
-    assert_eq!(
-        core.state.system.relocation_task.as_ref().unwrap().phase,
-        RelocationPhase::Failed
-    );
-    assert!(core.track(source).unwrap().missing);
-    assert!(core.store.track(target).unwrap().is_some());
 }
 
 #[test]
@@ -377,10 +358,7 @@ fn relocation_rejects_database_identity_drift_after_fresh_verification() {
             core.apply_catalog_changes(impacts).unwrap();
         }
         core.relocation_event(event);
-        assert_eq!(
-            core.state.system.relocation_task.as_ref().unwrap().phase,
-            RelocationPhase::Failed
-        );
+        assert_relocation_phase(&core, RelocationPhase::Failed);
         assert!(core.track(source).unwrap().missing);
         assert!(core.store.track(target).unwrap().is_some());
     }

@@ -1,7 +1,34 @@
+use super::queue_playlists::{append_tracks, playlist_page, playlist_with_tracks};
 use super::*;
 use rivu_protocol::model::{
     AlbumKey, CollectionDestination, CollectionInsertion, CollectionSource,
 };
+
+pub(super) fn from_playlist(playlist_id: i64, revision: u64) -> CollectionSource {
+    CollectionSource::Playlist {
+        playlist_id,
+        revision,
+    }
+}
+
+pub(super) fn to_playlist(
+    playlist_id: i64,
+    revision: u64,
+    index: Option<u64>,
+) -> CollectionDestination {
+    CollectionDestination::Playlist {
+        playlist_id,
+        revision,
+        index,
+    }
+}
+
+pub(super) fn transfer(source: CollectionSource, destination: CollectionDestination) -> Command {
+    Command::TransferCollection {
+        source,
+        destination,
+    }
+}
 
 fn album_query(core: &Core) -> Query {
     Query::AlbumTracks {
@@ -24,50 +51,31 @@ fn playlist_query(playlist_id: i64) -> Query {
     }
 }
 
-fn prepare(core: &mut Core) {
+fn collection_fixture() -> (tempfile::TempDir, Core) {
+    let (directory, mut core) = fixture();
     for track_id in [1, 2] {
-        core.command(Command::EditTrack {
-            track_id,
-            title: None,
-            artist: None,
-            album: Some("Album".into()),
-            decoder_hint: None,
-            release_date: None,
-        })
-        .unwrap();
+        core.command(edit_album(track_id, "Album")).unwrap();
     }
     for (name, track_ids) in [
         ("source", vec![2, 1]),
         ("target", vec![4]),
         ("unrelated", vec![3]),
     ] {
-        core.command(Command::CreatePlaylistWithTracks {
-            name: name.into(),
-            track_ids,
-        })
-        .unwrap();
+        core.command(playlist_with_tracks(name, track_ids)).unwrap();
     }
+    (directory, core)
 }
 
 #[test]
 fn album_actions_reject_stale_and_empty_albums_without_mutating() {
-    let (_directory, mut core) = fixture();
-    prepare(&mut core);
+    let (_directory, mut core) = collection_fixture();
     let query = album_query(&core);
     let response = core.query_response(&query);
     response.result.unwrap();
     let Query::AlbumTracks { key, .. } = query else {
         unreachable!();
     };
-    core.command(Command::EditTrack {
-        track_id: 1,
-        title: None,
-        artist: None,
-        album: Some("Moved album".into()),
-        decoder_hint: None,
-        release_date: None,
-    })
-    .unwrap();
+    core.command(edit_album(1, "Moved album")).unwrap();
 
     let revisions = core.state.query_revisions();
     let playlists = core.store.playlist_ids().unwrap();
@@ -106,8 +114,7 @@ fn album_actions_reject_stale_and_empty_albums_without_mutating() {
 
 #[test]
 fn album_actions_use_all_members_instead_of_the_visible_page() {
-    let (_directory, mut core) = fixture();
-    prepare(&mut core);
+    let (_directory, mut core) = collection_fixture();
     let Query::AlbumTracks { key, .. } = album_query(&core) else {
         unreachable!();
     };
@@ -147,10 +154,7 @@ fn album_actions_use_all_members_instead_of_the_visible_page() {
     })
     .unwrap();
     let playlist_id = *core.store.playlist_ids().unwrap().last().unwrap();
-    let page = core
-        .store
-        .playlist_entries_page(playlist_id, None, 0, 20)
-        .unwrap();
+    let page = playlist_page(&core, playlist_id, 20);
     assert_eq!(page.total, 2);
     assert_eq!(
         page.rows.iter().map(|row| row.track_id).collect::<Vec<_>>(),
@@ -161,8 +165,7 @@ fn album_actions_use_all_members_instead_of_the_visible_page() {
 #[test]
 fn core_source_changes_reject_collection_transfers_without_destination_changes() {
     for album in [true, false] {
-        let (_directory, mut core) = fixture();
-        prepare(&mut core);
+        let (_directory, mut core) = collection_fixture();
         let query = if album {
             album_query(&core)
         } else {
@@ -171,33 +174,18 @@ fn core_source_changes_reject_collection_transfers_without_destination_changes()
         let response = core.query_response(&query);
         response.result.unwrap();
         let source = if let Query::AlbumTracks { key, .. } = query {
-            core.command(Command::EditTrack {
-                track_id: 1,
-                title: None,
-                artist: None,
-                album: Some("Changed album".into()),
-                decoder_hint: None,
-                release_date: None,
-            })
-            .unwrap();
+            core.command(edit_album(1, "Changed album")).unwrap();
             CollectionSource::Album {
                 key,
                 revision: response.revisions.album,
             }
         } else {
-            core.command(Command::AddPlaylist {
-                playlist_id: 1,
-                track_ids: vec![3],
-            })
-            .unwrap();
-            CollectionSource::Playlist {
-                playlist_id: 1,
-                revision: response.revisions.playlist_entries.unwrap().revision,
-            }
+            core.command(append_tracks(1, vec![3])).unwrap();
+            from_playlist(1, response.revisions.playlist_entries.unwrap().revision)
         };
         let queue = core.store.queue_page(None, 0, 20).unwrap();
         let queue_state = core.state.queue.clone();
-        let target = core.store.playlist_entries_page(2, None, 0, 20).unwrap();
+        let target = playlist_page(&core, 2, 20);
         let target_revision = core.state.library.playlist_entry_revisions[&2];
         for destination in [
             CollectionDestination::Queue { insertion: None },
@@ -207,25 +195,12 @@ fn core_source_changes_reject_collection_transfers_without_destination_changes()
                     revision: queue_state.structure_revision,
                 }),
             },
-            CollectionDestination::Playlist {
-                playlist_id: 2,
-                revision: target_revision,
-                index: Some(0),
-            },
+            to_playlist(2, target_revision, Some(0)),
         ] {
-            assert!(
-                core.command(Command::TransferCollection {
-                    source: source.clone(),
-                    destination
-                })
-                .is_err()
-            );
+            assert!(core.command(transfer(source.clone(), destination)).is_err());
             assert_eq!(core.store.queue_page(None, 0, 20).unwrap(), queue);
             assert_eq!(core.state.queue, queue_state);
-            assert_eq!(
-                core.store.playlist_entries_page(2, None, 0, 20).unwrap(),
-                target
-            );
+            assert_eq!(playlist_page(&core, 2, 20), target);
             assert_eq!(
                 core.state.library.playlist_entry_revisions[&2],
                 target_revision
@@ -236,12 +211,11 @@ fn core_source_changes_reject_collection_transfers_without_destination_changes()
 
 #[test]
 fn collection_transfer_rollback_preserves_all_tokens_and_rows() {
-    let (directory, mut core) = fixture_with_database(Some(10.0));
-    prepare(&mut core);
+    let (directory, mut core) = collection_fixture();
     let before = core.state.query_revisions();
     let scopes = core.state.library.playlist_entry_revisions.clone();
     let queue = core.store.queue_page(None, 0, 20).unwrap();
-    let target = core.store.playlist_entries_page(2, None, 0, 20).unwrap();
+    let target = playlist_page(&core, 2, 20);
     let connection = rusqlite::Connection::open(directory.path().join("library.db")).unwrap();
     connection
         .execute_batch(
@@ -258,22 +232,12 @@ fn collection_transfer_rollback_preserves_all_tokens_and_rows() {
             "queue insertion refused",
         ),
         (
-            CollectionDestination::Playlist {
-                playlist_id: 2,
-                revision: scopes[&2],
-                index: None,
-            },
+            to_playlist(2, scopes[&2], None),
             "playlist insertion refused",
         ),
     ] {
         let error = core
-            .command(Command::TransferCollection {
-                source: CollectionSource::Playlist {
-                    playlist_id: 1,
-                    revision: scopes[&1],
-                },
-                destination,
-            })
+            .command(transfer(from_playlist(1, scopes[&1]), destination))
             .unwrap_err();
         assert!(format!("{error:#}").contains(failure_marker));
         assert_eq!(core.state.query_revisions(), before);
@@ -282,56 +246,33 @@ fn collection_transfer_rollback_preserves_all_tokens_and_rows() {
             &scopes
         ));
         assert_eq!(core.store.queue_page(None, 0, 20).unwrap(), queue);
-        assert_eq!(
-            core.store.playlist_entries_page(2, None, 0, 20).unwrap(),
-            target
-        );
+        assert_eq!(playlist_page(&core, 2, 20), target);
     }
 }
 
 #[test]
 fn core_destination_changes_reject_stale_collection_intents() {
-    let (_directory, mut core) = fixture();
-    prepare(&mut core);
+    let (_directory, mut core) = collection_fixture();
     let source_revision = core.state.library.playlist_entry_revisions[&1];
     let target_revision = core.state.library.playlist_entry_revisions[&2];
-    core.command(Command::AddPlaylist {
-        playlist_id: 2,
-        track_ids: vec![3],
-    })
-    .unwrap();
-    let target = core.store.playlist_entries_page(2, None, 0, 20).unwrap();
+    core.command(append_tracks(2, vec![3])).unwrap();
+    let target = playlist_page(&core, 2, 20);
     assert!(
-        core.command(Command::TransferCollection {
-            source: CollectionSource::Playlist {
-                playlist_id: 1,
-                revision: source_revision
-            },
-            destination: CollectionDestination::Playlist {
-                playlist_id: 2,
-                revision: target_revision,
-                index: Some(0)
-            },
-        })
+        core.command(transfer(
+            from_playlist(1, source_revision),
+            to_playlist(2, target_revision, Some(0))
+        ))
         .is_err()
     );
-    assert_eq!(
-        core.store.playlist_entries_page(2, None, 0, 20).unwrap(),
-        target
-    );
+    assert_eq!(playlist_page(&core, 2, 20), target);
 }
 
 #[test]
 fn collection_tokens_survive_unrelated_playlist_edits_and_repeated_transfers() {
-    let (_directory, mut core) = fixture();
-    prepare(&mut core);
+    let (_directory, mut core) = collection_fixture();
     let source_revision = core.state.library.playlist_entry_revisions[&1];
     let album_revision = core.state.library.album_revision;
-    core.command(Command::AddPlaylist {
-        playlist_id: 3,
-        track_ids: vec![4],
-    })
-    .unwrap();
+    core.command(append_tracks(3, vec![4])).unwrap();
     assert_eq!(
         core.state.library.playlist_entry_revisions[&1],
         source_revision
@@ -339,13 +280,10 @@ fn collection_tokens_survive_unrelated_playlist_edits_and_repeated_transfers() {
     assert_eq!(core.state.library.album_revision, album_revision);
     let before = core.state.queue.total;
     for _ in 0..2 {
-        core.command(Command::TransferCollection {
-            source: CollectionSource::Playlist {
-                playlist_id: 1,
-                revision: source_revision,
-            },
-            destination: CollectionDestination::Queue { insertion: None },
-        })
+        core.command(transfer(
+            from_playlist(1, source_revision),
+            CollectionDestination::Queue { insertion: None },
+        ))
         .unwrap();
     }
     let rows = core.store.queue_page(None, before, 20).unwrap().rows;
@@ -361,8 +299,7 @@ fn collection_tokens_survive_unrelated_playlist_edits_and_repeated_transfers() {
 
 #[test]
 fn core_queue_change_rejects_positional_collection_transfer() {
-    let (_directory, mut core) = fixture();
-    prepare(&mut core);
+    let (_directory, mut core) = collection_fixture();
     let source_revision = core.state.library.playlist_entry_revisions[&1];
     let expected_queue = core.state.queue.structure_revision;
     core.command(Command::Enqueue { track_ids: vec![3] })
@@ -371,18 +308,15 @@ fn core_queue_change_rejects_positional_collection_transfer() {
     let state = core.state.queue.clone();
     assert_ne!(state.structure_revision, expected_queue);
     assert!(
-        core.command(Command::TransferCollection {
-            source: CollectionSource::Playlist {
-                playlist_id: 1,
-                revision: source_revision
-            },
-            destination: CollectionDestination::Queue {
+        core.command(transfer(
+            from_playlist(1, source_revision),
+            CollectionDestination::Queue {
                 insertion: Some(CollectionInsertion {
                     index: 1,
                     revision: expected_queue
                 }),
-            },
-        })
+            }
+        ))
         .is_err()
     );
     assert_eq!(core.store.queue_page(None, 0, 20).unwrap(), queue);
@@ -391,8 +325,7 @@ fn core_queue_change_rejects_positional_collection_transfer() {
 
 #[test]
 fn core_playlist_change_rejects_stale_batch_cursor() {
-    let (_directory, mut core) = fixture();
-    prepare(&mut core);
+    let (_directory, mut core) = collection_fixture();
     let first = core.query_response(&Query::PlaylistEntryBatch {
         playlist_id: 1,
         query: None,
@@ -405,11 +338,7 @@ fn core_playlist_change_rejects_stale_batch_cursor() {
     };
     let after = page.next;
     assert!(after.is_some());
-    core.command(Command::AddPlaylist {
-        playlist_id: 1,
-        track_ids: vec![3],
-    })
-    .unwrap();
+    core.command(append_tracks(1, vec![3])).unwrap();
     let continued = core.query_response(&Query::PlaylistEntryBatch {
         playlist_id: 1,
         query: None,
@@ -426,30 +355,23 @@ fn core_playlist_change_rejects_stale_batch_cursor() {
 
 #[test]
 fn core_playlist_recreation_never_reuses_a_stale_lifetime_token() {
-    let (_directory, mut core) = fixture();
-    prepare(&mut core);
+    let (_directory, mut core) = collection_fixture();
     let old = core.state.playlist_query_revisions(3);
     let token = old.playlist_entries.unwrap().revision;
     core.command(Command::DeletePlaylist { playlist_id: 3 })
         .unwrap();
     assert!(!core.state.library.playlist_entry_revisions.contains_key(&3));
-    core.command(Command::CreatePlaylistWithTracks {
-        name: "replacement".into(),
-        track_ids: vec![4],
-    })
-    .unwrap();
+    core.command(playlist_with_tracks("replacement", vec![4]))
+        .unwrap();
     let replacement_id = *core.store.playlist_ids().unwrap().last().unwrap();
     assert_ne!(replacement_id, 3);
     assert!(core.state.library.playlist_entry_revisions[&replacement_id] > token);
     let queue = core.store.queue_ids().unwrap();
     assert!(
-        core.command(Command::TransferCollection {
-            source: CollectionSource::Playlist {
-                playlist_id: replacement_id,
-                revision: token
-            },
-            destination: CollectionDestination::Queue { insertion: None },
-        })
+        core.command(transfer(
+            from_playlist(replacement_id, token),
+            CollectionDestination::Queue { insertion: None }
+        ))
         .is_err()
     );
     assert_eq!(core.store.queue_ids().unwrap(), queue);
