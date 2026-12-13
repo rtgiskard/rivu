@@ -1,5 +1,6 @@
 //! Confirmation of commands that replace the playback queue, not playlist management.
 use crate::gui::window::*;
+use rivu_presentation::navigation::confirm_queue_replace;
 use rivu_ui::{IconButton, IconButtonDensity, IconButtonStyle, danger_control, panel_header, row};
 
 #[derive(Clone)]
@@ -25,7 +26,7 @@ impl WindowView {
         self.refresh(cx);
         self.playlists
             .update(cx, |playlists, cx| playlists.clear_action(cx));
-        if self.state.system.config.confirm_queue_replace && self.state.queue.total > 0 {
+        if confirm_queue_replace(&self.state.system.config, &self.state.queue) {
             self.queue_replace = Some(replacement);
             cx.notify();
         } else {

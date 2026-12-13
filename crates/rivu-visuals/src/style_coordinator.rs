@@ -14,23 +14,60 @@ use std::{
     time::{Duration, Instant},
 };
 
-const STEREO_STYLES: [AudioVisualizerStyle; 2] = [
-    AudioVisualizerStyle::StereoDensity,
-    AudioVisualizerStyle::SpatialSpectrum,
-];
-const FRACTAL_STYLES: [AudioVisualizerStyle; 2] = [
-    AudioVisualizerStyle::FractalBeams,
-    AudioVisualizerStyle::FractalFlow,
-];
+#[derive(Clone, Copy)]
+enum Renderer {
+    Radial,
+    Stereo(usize),
+    Fractal(usize),
+    Oscilloscope,
+}
+
+impl Renderer {
+    fn for_style(style: AudioVisualizerStyle) -> Option<Self> {
+        use AudioVisualizerStyle::*;
+        Some(match style {
+            Bars | Rings | BarsRings => Self::Radial,
+            StereoDensity => Self::Stereo(0),
+            SpatialSpectrum => Self::Stereo(1),
+            FractalBeams => Self::Fractal(0),
+            FractalFlow => Self::Fractal(1),
+            Oscilloscope => Self::Oscilloscope,
+            Waveform | Spectrum | Spectrogram => return None,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct RendererSet {
+    radial: bool,
+    stereo: [bool; 2],
+    fractal: [bool; 2],
+    oscilloscope: bool,
+}
+
+impl RendererSet {
+    fn from_panels(options: impl IntoIterator<Item = AudioVisualizerOptions>) -> Self {
+        let mut set = Self::default();
+        for panel in options {
+            match Renderer::for_style(panel.style) {
+                Some(Renderer::Radial) => set.radial = true,
+                Some(Renderer::Stereo(index)) => set.stereo[index] = true,
+                Some(Renderer::Fractal(index)) => set.fractal[index] = true,
+                Some(Renderer::Oscilloscope) => set.oscilloscope = true,
+                None => {}
+            }
+        }
+        set
+    }
+}
 
 pub struct StyleCoordinator {
     pub(super) radial: RadialRenderer,
     stereo: [StereoRenderer; 2],
     fractal: [FractalRenderer; 2],
     oscilloscope: OscilloscopeRenderer,
-    // Layout ownership outlives visibility: radial, density, spatial, beams,
-    // flow, scope. Keep the six slots inline, without a separate shared owner.
-    presentations: Cell<[bool; 6]>,
+    // Layout ownership outlives visibility.
+    presentations: Cell<RendererSet>,
 }
 
 impl Default for StyleCoordinator {
@@ -42,11 +79,24 @@ impl Default for StyleCoordinator {
 impl StyleCoordinator {
     pub fn new() -> Self {
         Self {
-            stereo: STEREO_STYLES.map(StereoRenderer::new),
-            fractal: FRACTAL_STYLES.map(FractalRenderer::new),
+            stereo: [
+                AudioVisualizerStyle::StereoDensity,
+                AudioVisualizerStyle::SpatialSpectrum,
+            ]
+            .map(StereoRenderer::new),
+            fractal: [
+                AudioVisualizerStyle::FractalBeams,
+                AudioVisualizerStyle::FractalFlow,
+            ]
+            .map(FractalRenderer::new),
             oscilloscope: OscilloscopeRenderer::new(),
             radial: RadialRenderer::new(),
-            presentations: Cell::new([true; 6]),
+            presentations: Cell::new(RendererSet {
+                radial: true,
+                stereo: [true; 2],
+                fractal: [true; 2],
+                oscilloscope: true,
+            }),
         }
     }
 
@@ -56,74 +106,41 @@ impl StyleCoordinator {
         options: impl IntoIterator<Item = AudioVisualizerOptions>,
         window_visible: bool,
     ) -> bool {
-        let mut radial_visible = false;
-        let mut stereo_visible = [false; 2];
-        let mut fractal_visible = [false; 2];
-        let mut oscilloscope_visible = false;
-        if window_visible {
-            for options in options {
-                match options.style {
-                    AudioVisualizerStyle::Bars
-                    | AudioVisualizerStyle::Rings
-                    | AudioVisualizerStyle::BarsRings => radial_visible = true,
-                    AudioVisualizerStyle::StereoDensity => stereo_visible[0] = true,
-                    AudioVisualizerStyle::SpatialSpectrum => stereo_visible[1] = true,
-                    AudioVisualizerStyle::FractalBeams => fractal_visible[0] = true,
-                    AudioVisualizerStyle::FractalFlow => fractal_visible[1] = true,
-                    AudioVisualizerStyle::Oscilloscope => oscilloscope_visible = true,
-                    AudioVisualizerStyle::Waveform
-                    | AudioVisualizerStyle::Spectrum
-                    | AudioVisualizerStyle::Spectrogram => {}
-                }
-            }
-        }
-        let mut changed = self.radial.set_visible(radial_visible);
-        for (renderer, visible) in self.stereo.iter().zip(stereo_visible) {
+        let active = if window_visible {
+            RendererSet::from_panels(options)
+        } else {
+            RendererSet::default()
+        };
+        let mut changed = self.radial.set_visible(active.radial);
+        for (renderer, visible) in self.stereo.iter().zip(active.stereo) {
             changed |= renderer.set_visible(visible);
             changed |= renderer.configure(config);
         }
-        for (renderer, visible) in self.fractal.iter().zip(fractal_visible) {
+        for (renderer, visible) in self.fractal.iter().zip(active.fractal) {
             changed |= renderer.set_activity(window_visible, visible);
             changed |= renderer.configure(config);
         }
-        changed |= self.oscilloscope.configure(config, oscilloscope_visible);
+        changed |= self.oscilloscope.configure(config, active.oscilloscope);
         changed | self.radial.configure(config)
     }
 
     pub fn retain_presentations(&self, options: impl IntoIterator<Item = AudioVisualizerOptions>) {
-        let mut retained = [false; 6];
-        for options in options {
-            let index = match options.style {
-                AudioVisualizerStyle::Bars
-                | AudioVisualizerStyle::Rings
-                | AudioVisualizerStyle::BarsRings => 0,
-                AudioVisualizerStyle::StereoDensity => 1,
-                AudioVisualizerStyle::SpatialSpectrum => 2,
-                AudioVisualizerStyle::FractalBeams => 3,
-                AudioVisualizerStyle::FractalFlow => 4,
-                AudioVisualizerStyle::Oscilloscope => 5,
-                AudioVisualizerStyle::Waveform
-                | AudioVisualizerStyle::Spectrum
-                | AudioVisualizerStyle::Spectrogram => continue,
-            };
-            retained[index] = true;
-        }
+        let retained = RendererSet::from_panels(options);
         let previous = self.presentations.replace(retained);
-        let removed: [bool; 6] = std::array::from_fn(|index| previous[index] && !retained[index]);
-        if removed[0] {
+        if previous.radial && !retained.radial {
             self.radial.clear();
         }
-        for (renderer, removed) in self.stereo.iter().zip(&removed[1..3]) {
-            if *removed {
+        for (index, renderer) in self.stereo.iter().enumerate() {
+            if previous.stereo[index] && !retained.stereo[index] {
                 renderer.clear();
             }
         }
-        for (renderer, removed) in self.fractal.iter().zip(&removed[3..5]) {
-            if *removed {
+        for (index, renderer) in self.fractal.iter().enumerate() {
+            if previous.fractal[index] && !retained.fractal[index] {
                 renderer.clear();
             }
         }
-        if removed[5] {
+        if previous.oscilloscope && !retained.oscilloscope {
             self.oscilloscope.clear();
         }
     }
@@ -204,21 +221,15 @@ impl StyleCoordinator {
         options: AudioVisualizerOptions,
         background_alpha: f32,
     ) -> AnyElement {
-        match options.style {
-            AudioVisualizerStyle::StereoDensity => self.stereo[0].view(i18n, panel_id, options),
-            AudioVisualizerStyle::SpatialSpectrum => self.stereo[1].view(i18n, panel_id, options),
-            AudioVisualizerStyle::FractalBeams => self.fractal[0].view(i18n, panel_id, options),
-            AudioVisualizerStyle::FractalFlow => self.fractal[1].view(i18n, panel_id, options),
-            AudioVisualizerStyle::Oscilloscope => {
+        match Renderer::for_style(options.style) {
+            Some(Renderer::Radial) => self.radial.view(i18n, panel_id, status, options),
+            Some(Renderer::Stereo(index)) => self.stereo[index].view(i18n, panel_id, options),
+            Some(Renderer::Fractal(index)) => self.fractal[index].view(i18n, panel_id, options),
+            Some(Renderer::Oscilloscope) => {
                 self.oscilloscope
                     .view(i18n, panel_id, options, background_alpha)
             }
-            AudioVisualizerStyle::Bars
-            | AudioVisualizerStyle::Rings
-            | AudioVisualizerStyle::BarsRings => self.radial.view(i18n, panel_id, status, options),
-            AudioVisualizerStyle::Waveform
-            | AudioVisualizerStyle::Spectrum
-            | AudioVisualizerStyle::Spectrogram => div().into_any_element(),
+            None => div().into_any_element(),
         }
     }
 }

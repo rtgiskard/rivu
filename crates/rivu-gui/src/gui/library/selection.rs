@@ -4,6 +4,7 @@ use crate::gui::library::{
     tree::{TreeBranch, TreeRangeSpan},
 };
 use gpui::Context;
+use rivu_presentation::collections::forest_page;
 use rivu_protocol::query_tracking::QueryTracker;
 use rivu_protocol::{
     model::{DirectoryRow, LibrarySort, Query, QueryStamp},
@@ -567,16 +568,11 @@ impl LibraryBrowser {
                                 .enumerate()
                                 .try_for_each(|(index, row)| job.add_row(&slice, index, row))
                         } else {
-                            super::tree::forest_page(
-                                roots,
-                                slice.total > roots.len(),
-                                slice.offset,
-                                slice.len,
-                            )
-                            .rows
-                            .iter()
-                            .enumerate()
-                            .try_for_each(|(index, row)| job.add_row(&slice, index, row))
+                            forest_page(roots, slice.total > roots.len(), slice.offset, slice.len)
+                                .rows
+                                .iter()
+                                .enumerate()
+                                .try_for_each(|(index, row)| job.add_row(&slice, index, row))
                         }
                     }
                     Source::Tree(branch) | Source::Flat(branch) => self

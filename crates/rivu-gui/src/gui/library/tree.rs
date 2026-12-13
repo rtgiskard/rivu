@@ -1,5 +1,5 @@
 use gpui::UniformListScrollHandle;
-use rivu_presentation::refresh::RefreshDeadline;
+use rivu_presentation::{collections::forest_page, refresh::RefreshDeadline};
 use rivu_protocol::model::{DirectoryRow, Page};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -11,24 +11,6 @@ use std::{
 // Payloads and failed-page markers share one LRU bound: sixteen pages or
 // visible demand plus unverified ancestry. Expansion identities are independent.
 const MAX_CACHED_PAGES: usize = 16;
-
-pub(super) fn forest_page(
-    roots: &[PathBuf],
-    other_tracks: bool,
-    offset: usize,
-    limit: usize,
-) -> Page<DirectoryRow> {
-    Page {
-        total: roots.len() + usize::from(other_tracks),
-        rows: roots
-            .iter()
-            .map(|path| DirectoryRow::Directory { path: path.clone() })
-            .chain(other_tracks.then_some(DirectoryRow::OtherTracks))
-            .skip(offset)
-            .take(limit)
-            .collect(),
-    }
-}
 
 /// A directory occurrence belongs to one configured root, even when roots overlap.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]

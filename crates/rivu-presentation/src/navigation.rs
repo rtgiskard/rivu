@@ -1,4 +1,31 @@
-use rivu_protocol::model::{PlaybackState, QueueState, RepeatMode};
+use rivu_format::config::ConfigSettings;
+use rivu_protocol::model::{PlaybackState, QueueIdentity, QueueState, RepeatMode};
+
+pub fn confirm_queue_replace(config: &ConfigSettings, queue: &QueueState) -> bool {
+    config.confirm_queue_replace && queue.total != 0
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueueLocateMiss {
+    Filtered,
+    Missing,
+}
+
+/// Use the occurrence's offset in the queried projection, even for duplicate tracks.
+pub fn queue_offset(
+    rows: &[QueueIdentity],
+    queue_id: u64,
+    filtered: bool,
+) -> Result<usize, QueueLocateMiss> {
+    rows.iter()
+        .find(|row| row.id == queue_id)
+        .map(|row| row.offset)
+        .ok_or(if filtered {
+            QueueLocateMiss::Filtered
+        } else {
+            QueueLocateMiss::Missing
+        })
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Navigation {

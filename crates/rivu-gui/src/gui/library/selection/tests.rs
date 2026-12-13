@@ -487,7 +487,7 @@ fn transfer_order_survives_uncached_range_loading_and_payload_eviction() {
         library.accept_directory(
             &forest,
             1,
-            super::super::tree::forest_page(&roots, false, 0, 2),
+            forest_page(&roots, false, 0, 2),
             std::time::Instant::now(),
         );
         let super::super::tree::TreeItem::Entry(root) = library.tree.item(0).unwrap() else {
@@ -686,7 +686,7 @@ fn evicted_forest_ranges_preserve_root_order_and_optional_last_other_without_que
             library.accept_directory(
                 &forest,
                 generation,
-                super::super::tree::forest_page(&roots, other_tracks, offset, 2),
+                forest_page(&roots, other_tracks, offset, 2),
                 std::time::Instant::now(),
             );
         }

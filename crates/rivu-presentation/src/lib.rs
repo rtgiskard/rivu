@@ -1,5 +1,6 @@
 pub mod audio_output;
 pub mod audition;
+pub mod collections;
 pub mod history;
 pub mod i18n;
 pub mod keyboard;

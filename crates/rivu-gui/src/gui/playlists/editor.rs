@@ -1,17 +1,11 @@
-use super::{PlaylistEvent, Playlists};
+use super::{PlaylistEvent, PlaylistNameAction, Playlists};
 use gpui::{AnyElement, Context, Focusable, Window, div, prelude::*, rems};
-use rivu_protocol::model::{AlbumKey, Command};
+#[cfg(test)]
+use rivu_protocol::model::AlbumKey;
 use rivu_ui::{
     FormField, IconButton, IconButtonDensity, IconButtonStyle, StatusKind, caption, column, row,
     status_message,
 };
-
-pub(in crate::gui) enum PlaylistNameAction {
-    Create { track_ids: Vec<i64> },
-    CreateFromAlbum { key: AlbumKey, revision: u64 },
-    Rename { playlist_id: i64 },
-    SaveQueue,
-}
 
 pub(in crate::gui) struct PlaylistEditor {
     action: PlaylistNameAction,
@@ -87,40 +81,19 @@ impl Playlists {
     }
 
     pub(in crate::gui) fn submit_playlist_name(&mut self, cx: &mut Context<Self>) {
-        let name = self.name_input.read(cx).text().trim().to_owned();
         let Some(editor) = self.playlist_editor.as_mut() else {
             return;
         };
         if editor.pending {
             return;
         }
-        if name.is_empty() {
+        let draft = self.name_input.read(cx).text();
+        let Some(command) = editor.action.command(draft) else {
             editor.error = Some(self.i18n.text("gl-playlist-name-required").into());
             cx.notify();
             return;
-        }
-        let submitted_name = self.name_input.read(cx).text().to_owned();
-        let command = match &editor.action {
-            PlaylistNameAction::Create { track_ids } if track_ids.is_empty() => {
-                Command::CreatePlaylist { name }
-            }
-            PlaylistNameAction::Create { track_ids } => Command::CreatePlaylistWithTracks {
-                name,
-                track_ids: track_ids.clone(),
-            },
-            PlaylistNameAction::CreateFromAlbum { key, revision } => {
-                Command::CreatePlaylistFromAlbum {
-                    key: key.clone(),
-                    revision: *revision,
-                    name,
-                }
-            }
-            PlaylistNameAction::Rename { playlist_id } => Command::RenamePlaylist {
-                playlist_id: *playlist_id,
-                name,
-            },
-            PlaylistNameAction::SaveQueue => Command::CreatePlaylistFromQueue { name },
         };
+        let submitted_name = draft.to_owned();
         editor.pending = true;
         editor.error = None;
         cx.emit(PlaylistEvent::Focus(None));

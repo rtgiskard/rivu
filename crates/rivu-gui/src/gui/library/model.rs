@@ -454,7 +454,12 @@ impl LibraryBrowser {
         offset: usize,
         limit: usize,
     ) -> Page<DirectoryRow> {
-        super::tree::forest_page(roots, !self.other_tracks_empty(), offset, limit)
+        rivu_presentation::collections::forest_page(
+            roots,
+            !self.other_tracks_empty(),
+            offset,
+            limit,
+        )
     }
 
     fn reconcile_forest(&mut self, roots: &[std::path::PathBuf], now: Instant) {

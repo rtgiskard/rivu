@@ -1,6 +1,7 @@
 use super::model::{QueueJob, QueueLocateRequest, QueueReconcileJob, QueueTarget};
 use super::{Queue, QueueCommit, QueueEvent, QueueIdentity, QueueSelectionRequest};
 use gpui::{Context, Window};
+use rivu_presentation::navigation::{QueueLocateMiss, queue_offset};
 use rivu_protocol::{
     model::{Batch, BatchContinuation, Query, QueueCursor},
     response::{QueryError, ViewResponse},
@@ -163,20 +164,19 @@ impl Queue {
                 {
                     match response.result {
                         Ok(ViewResponse::QueueEntryLocations(rows)) => {
-                            if let Some(row) = rows.into_iter().find(|row| row.id == request.id) {
-                                this.model
-                                    .locate
-                                    .resolve(request, response.revisions, row.offset);
-                                this.ensure_queue_range(
-                                    row.offset..row.offset.saturating_add(1),
-                                    cx,
-                                );
-                            } else if this.model.query.is_some() {
-                                this.model.locate_filtered = Some(request.id);
-                            } else {
-                                cx.emit(QueueEvent::Error(
+                            match queue_offset(&rows, request.id, this.model.query.is_some()) {
+                                Ok(offset) => {
+                                    this.model
+                                        .locate
+                                        .resolve(request, response.revisions, offset);
+                                    this.ensure_queue_range(offset..offset.saturating_add(1), cx);
+                                }
+                                Err(QueueLocateMiss::Filtered) => {
+                                    this.model.locate_filtered = Some(request.id);
+                                }
+                                Err(QueueLocateMiss::Missing) => cx.emit(QueueEvent::Error(
                                     this.context.i18n.text("gl-queue-locate-missing").to_owned(),
-                                ));
+                                )),
                             }
                         }
                         Err(QueryError::RevisionChanged | QueryError::Cancelled) => {
