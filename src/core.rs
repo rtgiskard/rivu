@@ -428,6 +428,7 @@ struct Core {
     workers: Arc<BlockingExecutor>,
     read_queries: Option<query_worker::ReadQueries>,
     initial_devices: Option<runtime::InitialDevices>,
+    awaiting_ffmpeg: bool,
     encoder_probe: Option<export_capabilities::EncoderProbe>,
     revision_updates: Arc<RwLock<Vec<RevisionSubscription>>>,
     mpris_status: Arc<MprisStatusInbox>,
@@ -502,17 +503,19 @@ impl Drop for Core {
     }
 }
 impl Core {
+    fn refresh_ffmpeg_status(&mut self) {
+        let status = audio::ffmpeg_status(self.preferences.settings().ffmpeg_enabled);
+        self.awaiting_ffmpeg = status == audio::FfmpegStatus::NotLoaded;
+        self.state.system.ffmpeg_status = status.to_string();
+    }
+
     fn load_initial_state(&mut self) -> Result<()> {
         self.transport.projection_stale = true;
         self.projections.track_total = true;
         self.projections.playlist_total = true;
         self.projections.playlist_tokens = true;
         self.transport.history_pending = true;
-        self.state.system.ffmpeg_status = if self.preferences.settings().ffmpeg_enabled {
-            audio::ffmpeg_status().unwrap_or_else(|error| format!("unavailable: {error:#}"))
-        } else {
-            "disabled".to_owned()
-        };
+        self.refresh_ffmpeg_status();
         self.state.library.track_total = self.store.track_count()?;
         self.projections.track_total = false;
         self.state.library.playlist_total = self.store.playlist_count()?;

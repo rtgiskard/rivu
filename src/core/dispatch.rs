@@ -150,7 +150,7 @@ impl Core {
             mpris_status,
             ..
         } = self;
-        let awaiting_ffmpeg = self.state.system.ffmpeg_status == "not loaded";
+        let awaiting_ffmpeg = self.awaiting_ffmpeg;
         // Consume one event per iteration, with randomized selection to avoid
         // permanent priority for a hot input.
         Some(futures::select! {
@@ -268,8 +268,7 @@ impl Core {
             BusinessEvent::SourceTags(result) => self.finish_source_tags(result),
             BusinessEvent::EncodersDiscovered(result) => self.finish_encoder_probe(result),
             BusinessEvent::FfmpegLoaded => {
-                self.state.system.ffmpeg_status = audio::ffmpeg_status()
-                    .unwrap_or_else(|error| format!("unavailable: {error:#}"));
+                self.refresh_ffmpeg_status();
                 self.publish();
             }
             BusinessEvent::DevicesEnumerated(result) => {

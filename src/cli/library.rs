@@ -219,11 +219,7 @@ pub(super) fn run(
             let probe_config = config::Config::load(config_path)?;
             let ffmpeg_enabled = probe_config.ffmpeg_enabled || enhanced;
             let result = audio::probe_details(&path, ffmpeg_enabled, enhanced)?;
-            let decoder_status = if ffmpeg_enabled {
-                audio::ffmpeg_status().unwrap_or_else(|error| format!("unavailable: {error:#}"))
-            } else {
-                "disabled".to_owned()
-            };
+            let decoder_status = audio::ffmpeg_status(ffmpeg_enabled).to_string();
             if json {
                 let info = &result.info;
                 writeln!(

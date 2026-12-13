@@ -1937,11 +1937,11 @@ fn ffmpeg_external_load_result_survives_runtime_disable_and_reenable() {
         return;
     }
     #[cfg(feature = "ffmpeg")]
-    assert_eq!(audio::ffmpeg_status().unwrap(), "not loaded");
+    assert_eq!(audio::ffmpeg_status(true), audio::FfmpegStatus::NotLoaded);
     let (directory, mut core) = fixture();
     let _audio = recording_audio(&mut core);
     edit_preferences(&mut core, |config| config.ffmpeg_enabled = false);
-    core.state.system.ffmpeg_status = "disabled".into();
+    core.refresh_ffmpeg_status();
     let (handle, control, worker, _publications) = navigation_runtime(core);
     #[cfg(feature = "ffmpeg")]
     let changes = handle.subscribe_revisions(RevisionInterest::Sections(StateSections::ALL));
@@ -1972,9 +1972,9 @@ fn ffmpeg_external_load_result_survives_runtime_disable_and_reenable() {
         // work, without an audio-engine event. A missing file avoids decoder I/O;
         // both successful and failed library loads must notify Core.
         assert!(audio::probe_details(&directory.path().join("missing.wav"), true, true).is_err());
-        let expected =
-            audio::ffmpeg_status().unwrap_or_else(|error| format!("unavailable: {error:#}"));
-        assert_ne!(expected, "not loaded");
+        let status = audio::ffmpeg_status(true);
+        assert_ne!(status, audio::FfmpegStatus::NotLoaded);
+        let expected = status.to_string();
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             futures::executor::block_on(rivu_protocol::transport::timeout_at(
@@ -1991,7 +1991,9 @@ fn ffmpeg_external_load_result_survives_runtime_disable_and_reenable() {
     };
     #[cfg(not(feature = "ffmpeg"))]
     let expected = {
-        let expected = format!("unavailable: {:#}", audio::ffmpeg_status().unwrap_err());
+        let status = audio::ffmpeg_status(true);
+        assert!(matches!(status, audio::FfmpegStatus::Unavailable(_)));
+        let expected = status.to_string();
         assert_eq!(handle.state.read().system.ffmpeg_status, expected);
         assert!(audio::probe_details(&directory.path().join("missing.wav"), true, true).is_err());
         assert_eq!(handle.state.read().system.ffmpeg_status, expected);

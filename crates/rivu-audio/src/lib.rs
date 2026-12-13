@@ -38,12 +38,14 @@ mod ffmpeg {
     use rivu_utils::regular_file::RegularFile;
     use std::{path::Path, sync::atomic::AtomicBool};
 
-    pub fn availability() -> Result<String> {
-        bail!("FFmpeg extension is not compiled; rebuild with --features ffmpeg")
+    const UNAVAILABLE: &str = "FFmpeg extension is not compiled; rebuild with --features ffmpeg";
+
+    pub(super) fn availability() -> super::FfmpegStatus {
+        super::FfmpegStatus::Unavailable(UNAVAILABLE)
     }
 
     pub fn ensure_loaded() -> Result<()> {
-        availability().map(|_| ())
+        bail!(UNAVAILABLE)
     }
 
     pub fn is_loaded() -> bool {
@@ -80,10 +82,7 @@ mod ffmpeg {
             _: rivu_metadata::Tags,
             _: Option<&AtomicBool>,
         ) -> Result<Self> {
-            Err(
-                anyhow::anyhow!("FFmpeg extension is not compiled; rebuild with --features ffmpeg")
-                    .context(super::source::SourceFailure),
-            )
+            Err(anyhow::anyhow!(UNAVAILABLE).context(super::source::SourceFailure))
         }
 
         pub(super) fn from_input(
@@ -91,8 +90,7 @@ mod ffmpeg {
             _: rivu_metadata::Tags,
             _: Option<&AtomicBool>,
         ) -> Result<Self> {
-            availability().map_err(|error| error.context(super::source::SourceFailure))?;
-            unreachable!("FFmpeg input cannot be opened without the ffmpeg feature")
+            Err(anyhow::anyhow!(UNAVAILABLE).context(super::source::SourceFailure))
         }
 
         pub(super) fn info(&self) -> &MediaInfo {
@@ -125,17 +123,11 @@ mod ffmpeg {
             _: Option<&AtomicBool>,
             _: &mut usize,
         ) -> Result<super::source::DecodeStep<super::source::FrameTiming>> {
-            Err(
-                anyhow::anyhow!("FFmpeg extension is not compiled; rebuild with --features ffmpeg")
-                    .context(super::source::SourceFailure),
-            )
+            Err(anyhow::anyhow!(UNAVAILABLE).context(super::source::SourceFailure))
         }
 
         pub(super) fn seek(&mut self, _: f64, _: Option<&AtomicBool>) -> Result<()> {
-            Err(
-                anyhow::anyhow!("FFmpeg extension is not compiled; rebuild with --features ffmpeg")
-                    .context(super::source::SourceFailure),
-            )
+            Err(anyhow::anyhow!(UNAVAILABLE).context(super::source::SourceFailure))
         }
     }
 }
@@ -189,8 +181,49 @@ pub use source::{
     probe_with_cancel, source_identity, source_identity_from_metadata,
 };
 
-/// Read the published runtime status without starting or waiting for a load.
-pub use ffmpeg::availability as ffmpeg_status;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FfmpegStatus {
+    Disabled,
+    NotLoaded,
+    Available { codec: u32, format: u32, util: u32 },
+    Unavailable(&'static str),
+}
+
+impl std::fmt::Display for FfmpegStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            Self::Disabled => f.write_str("disabled"),
+            Self::NotLoaded => f.write_str("not loaded"),
+            Self::Unavailable(error) => write!(f, "unavailable: {error}"),
+            Self::Available {
+                codec,
+                format,
+                util,
+            } => write!(
+                f,
+                "FFmpeg runtime available (libavcodec {}.{}.{} / libavformat {}.{}.{} / libavutil {}.{}.{}; audio)",
+                codec >> 16,
+                (codec >> 8) & 255,
+                codec & 255,
+                format >> 16,
+                (format >> 8) & 255,
+                format & 255,
+                util >> 16,
+                (util >> 8) & 255,
+                util & 255,
+            ),
+        }
+    }
+}
+
+/// Read the decoder status without starting or waiting for a load.
+pub fn ffmpeg_status(enabled: bool) -> FfmpegStatus {
+    if enabled {
+        ffmpeg::availability()
+    } else {
+        FfmpegStatus::Disabled
+    }
+}
 
 /// Load the FFmpeg extension if needed and check whether it is available.
 pub use ffmpeg::ensure_loaded as ensure_ffmpeg_loaded;

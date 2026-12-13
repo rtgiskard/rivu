@@ -321,6 +321,7 @@ impl CoreRuntime {
             workers,
             read_queries: None,
             initial_devices: None,
+            awaiting_ffmpeg: false,
             encoder_probe: None,
             revision_updates,
             mpris_status,

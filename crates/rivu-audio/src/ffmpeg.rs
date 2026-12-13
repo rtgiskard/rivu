@@ -4,7 +4,7 @@
 //! No FFmpeg symbol is linked by the executable.
 
 use super::{
-    Channel, MediaInfo,
+    Channel, FfmpegStatus, MediaInfo,
     bitrate::PacketStats,
     source::{
         DecodeStep, FrameTiming, SourceFailure, check_cancelled, finite_sample, source_io_error,
@@ -147,9 +147,6 @@ type FChannelFromIndex = unsafe extern "C" fn(*const AVChannelLayout, u32) -> AV
 type FVersion = unsafe extern "C" fn() -> u32;
 type FLogSetLevel = unsafe extern "C" fn(c_int);
 struct Functions {
-    format_version: FVersion,
-    codec_version: FVersion,
-    util_version: FVersion,
     open_input: FOpenInput,
     find_info: FFindInfo,
     close_input: FCloseInput,
@@ -185,6 +182,7 @@ struct Runtime {
     _format: Library,
     f: Functions,
     audio_codecs: CString,
+    versions: [u32; 3],
 }
 unsafe impl Send for Runtime {}
 unsafe impl Sync for Runtime {}
@@ -238,11 +236,8 @@ fn load_runtime() -> Result<Runtime> {
     let uv: FVersion = unsafe { symbol(&util, b"avutil_version\0")? };
     let cv: FVersion = unsafe { symbol(&codec, b"avcodec_version\0")? };
     let fv: FVersion = unsafe { symbol(&format, b"avformat_version\0")? };
-    let (um, cm, fm) = (
-        unsafe { uv() } >> 16,
-        unsafe { cv() } >> 16,
-        unsafe { fv() } >> 16,
-    );
+    let versions = unsafe { [uv(), cv(), fv()] };
+    let [um, cm, fm] = versions.map(|version| version >> 16);
     if (um, cm, fm) != expected {
         bail!(
             "unsupported FFmpeg ABI (libavutil {um}, libavcodec {cm}, libavformat {fm}); expected {}/{}/{}",
@@ -257,9 +252,6 @@ fn load_runtime() -> Result<Runtime> {
         };
     }
     let f = Functions {
-        format_version: fv,
-        codec_version: cv,
-        util_version: uv,
         open_input: s!(&format, "avformat_open_input", FOpenInput),
         find_info: s!(&format, "avformat_find_stream_info", FFindInfo),
         close_input: s!(&format, "avformat_close_input", FCloseInput),
@@ -323,6 +315,7 @@ fn load_runtime() -> Result<Runtime> {
         _format: format,
         f,
         audio_codecs,
+        versions,
     };
     // FFmpeg's default logger writes codec probe failures directly to stderr.
     // Rivu returns the structured error to the scan result instead.
@@ -350,25 +343,19 @@ pub(super) fn load_attempted() -> bool {
     // get() stays nonblocking and returns None until initialization is published.
     LazyLock::get(&RUNTIME).is_some()
 }
-pub fn availability() -> Result<String> {
-    let rt = match LazyLock::get(&RUNTIME) {
-        None => return Ok("not loaded".to_owned()),
-        Some(Ok(rt)) => rt,
-        Some(Err(error)) => bail!("{error}"),
-    };
-    let f = &rt.f;
-    Ok(format!(
-        "FFmpeg runtime available (libavcodec {}.{}.{} / libavformat {}.{}.{} / libavutil {}.{}.{}; audio)",
-        unsafe { (f.codec_version)() >> 16 },
-        unsafe { ((f.codec_version)() >> 8) & 255 },
-        unsafe { (f.codec_version)() & 255 },
-        unsafe { (f.format_version)() >> 16 },
-        unsafe { ((f.format_version)() >> 8) & 255 },
-        unsafe { (f.format_version)() & 255 },
-        unsafe { (f.util_version)() >> 16 },
-        unsafe { ((f.util_version)() >> 8) & 255 },
-        unsafe { (f.util_version)() & 255 }
-    ))
+pub(super) fn availability() -> FfmpegStatus {
+    match LazyLock::get(&RUNTIME) {
+        None => FfmpegStatus::NotLoaded,
+        Some(Err(error)) => FfmpegStatus::Unavailable(error),
+        Some(Ok(rt)) => {
+            let [util, codec, format] = rt.versions;
+            FfmpegStatus::Available {
+                codec,
+                format,
+                util,
+            }
+        }
+    }
 }
 fn error_text(rt: &Runtime, code: c_int, operation: &str) -> anyhow::Error {
     let mut buf = [0i8; 256];

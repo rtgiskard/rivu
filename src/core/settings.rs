@@ -205,6 +205,7 @@ impl Core {
         let config = validated.config();
         let roots_changed = config.library_roots != self.preferences.settings().library_roots;
         let previous = self.preferences.settings();
+        let ffmpeg_changed = config.ffmpeg_enabled != previous.ffmpeg_enabled;
         let output_changed = config.output_device != self.preferences.live().output_device
             || config.pipewire_auto_mix != previous.pipewire_auto_mix;
         type DeferredCommand = fn(&Config) -> AudioCommand;
@@ -219,8 +220,7 @@ impl Core {
                 .then_some(|c| AudioCommand::VisualizationSignal(c.visualization_signal)),
             (!config.processing_bypassed && config.equalizer != previous.equalizer)
                 .then_some(|c| AudioCommand::Equalizer(Arc::new(c.equalizer.clone()))),
-            (config.ffmpeg_enabled != previous.ffmpeg_enabled)
-                .then_some(|c| AudioCommand::FfmpegEnabled(c.ffmpeg_enabled)),
+            ffmpeg_changed.then_some(|c| AudioCommand::FfmpegEnabled(c.ffmpeg_enabled)),
             (config.replaygain_enabled != previous.replaygain_enabled
                 || config.replaygain_peak_policy != previous.replaygain_peak_policy)
                 .then_some(|c| AudioCommand::ReplayGain {
@@ -232,11 +232,6 @@ impl Core {
         // No other producer can consume these slots while Core persists.
         // Reject a busy batch before committing any desired settings.
         self.engine.ensure_command_capacity(command_count)?;
-        let ffmpeg_status = if !config.ffmpeg_enabled {
-            "disabled".to_owned()
-        } else {
-            audio::ffmpeg_status().unwrap_or_else(|error| format!("unavailable: {error:#}"))
-        };
         if let Some(logging) = self.logging.clone() {
             logging.reconfigure_with(&crate::config::logging_options(config), || {
                 self.write_validated_config(&validated).map(|_| ())
@@ -250,8 +245,10 @@ impl Core {
             .set_track_cache_query_batch_size(config.query_batch_size);
         self.set_shuffle(config.shuffle);
         self.set_repeat(config.repeat);
-        self.state.system.ffmpeg_status = ffmpeg_status;
         self.preferences.accept(validated);
+        if ffmpeg_changed {
+            self.refresh_ffmpeg_status();
+        }
         if roots_changed {
             self.state.library.structure_revision =
                 self.state.library.structure_revision.wrapping_add(1);

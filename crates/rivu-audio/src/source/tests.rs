@@ -3164,7 +3164,10 @@ fn matroska_opus_padding_and_zero_seek_preserve_the_audible_timeline() {
         .unwrap();
     for hint in [DecoderHint::Native, DecoderHint::Ffmpeg] {
         if hint == DecoderHint::Ffmpeg
-            && (!cfg!(feature = "ffmpeg") || crate::ffmpeg_status().is_err())
+            && matches!(
+                crate::ffmpeg_status(true),
+                crate::FfmpegStatus::Unavailable(_)
+            )
         {
             continue;
         }
