@@ -1,6 +1,7 @@
 use super::args::{ProcessingSetup, SetupModel};
 use anyhow::{Context, Result, bail, ensure};
 use rivu_protocol::model::{Command, NeuralActivation, NeuralRuntime};
+use rivu_protocol::{response::AckStatus, wire::CommandReply};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -43,7 +44,7 @@ struct SetupResult {
     model_manifest: PathBuf,
     worker: Option<PathBuf>,
     interpreter: Option<PathBuf>,
-    activated: bool,
+    activation_status: Option<AckStatus>,
 }
 
 // Installed resources win. Development fallback is tied to this executable's
@@ -83,7 +84,7 @@ fn script_result<T: serde::de::DeserializeOwned>(command: &mut Process, stage: &
     serde_json::from_slice(&output.stdout).with_context(|| format!("Reading {stage} JSON result"))
 }
 
-fn activate(data_dir: &Path, model: SetupModel, prepared: &Prepared) -> Result<()> {
+fn activate(data_dir: &Path, model: SetupModel, prepared: &Prepared) -> Result<CommandReply> {
     let python_runtime = || -> Result<NeuralRuntime> {
         Ok(NeuralRuntime {
             worker: prepared
@@ -108,15 +109,22 @@ fn activate(data_dir: &Path, model: SetupModel, prepared: &Prepared) -> Result<(
             runtime: (!model.native()).then(python_runtime).transpose()?,
         }
     };
-    let ack = rivu_client::client_session(data_dir).request_command(Command::NeuralActivate {
-        activation: Box::new(activation),
-    })?;
-    ensure!(
-        ack.is_success(),
-        "Core rejected activation: {}",
-        ack.error().unwrap_or("unsuccessful acknowledgement")
-    );
-    Ok(())
+    rivu_client::request_command(
+        data_dir,
+        Command::NeuralActivate {
+            activation: Box::new(activation),
+        },
+    )
+}
+
+fn activation_status(reply: &Result<CommandReply>) -> AckStatus {
+    match reply {
+        Ok(reply) => reply.status(),
+        // Local bundle validation can fail before the client is called.
+        Err(error) => error
+            .downcast_ref::<rivu_client::CommandFailure>()
+            .map_or(AckStatus::NotAdmitted, |failure| failure.status),
+    }
 }
 
 pub(super) fn run(data_dir: &Path, setup: ProcessingSetup, json: bool) -> Result<()> {
@@ -191,40 +199,139 @@ pub(super) fn run(data_dir: &Path, setup: ProcessingSetup, json: bool) -> Result
         }
     }
     let prepared: Prepared = script_result(&mut command, "model preparation")?;
-    let activation = if setup.activate {
-        activate(&data_dir, setup.model, &prepared)
-    } else {
-        Ok(())
-    };
+    let activation = setup
+        .activate
+        .then(|| activate(&data_dir, setup.model, &prepared));
+    write_result(
+        std::io::stdout().lock(),
+        json,
+        setup.model,
+        directory,
+        prepared,
+        activation,
+    )
+}
+
+fn write_result(
+    mut output: impl Write,
+    json: bool,
+    model: SetupModel,
+    directory: PathBuf,
+    prepared: Prepared,
+    activation: Option<Result<CommandReply>>,
+) -> Result<()> {
     let result = SetupResult {
-        model: setup.model.name(),
+        model: model.name(),
         directory,
         environment_directory: prepared.environment_directory,
         installed_lock: prepared.installed_lock,
         model_manifest: prepared.model_manifest,
         worker: prepared.worker,
         interpreter: prepared.interpreter,
-        activated: setup.activate && activation.is_ok(),
+        activation_status: activation.as_ref().map(activation_status),
     };
-    let mut output = std::io::stdout().lock();
     if json {
-        writeln!(output, "{}", serde_json::to_string(&result)?)?;
+        serde_json::to_writer(&mut output, &result)?;
     } else {
-        writeln!(output, "{}", serde_json::to_string_pretty(&result)?)?;
+        serde_json::to_writer_pretty(&mut output, &result)?;
     }
+    writeln!(output)?;
     output.flush()?;
-    activation.with_context(|| {
-        format!(
-            "Bundle prepared and retained at {}; manifest {}; activation failed",
-            result.directory.display(),
-            result.model_manifest.display()
-        )
-    })
+    let Some(activation) = activation else {
+        return Ok(());
+    };
+    let error = match activation {
+        Ok(reply) => match reply.error() {
+            Some(reason) => anyhow::anyhow!("{reason}"),
+            None => return Ok(()),
+        },
+        Err(error) => error,
+    };
+    let reason = match result.activation_status {
+        Some(AckStatus::Unknown) => {
+            "Activation outcome unknown. Check current settings before retrying"
+        }
+        Some(AckStatus::NotAdmitted) => "Activation was not admitted",
+        _ => "Activation failed",
+    };
+    Err(error.context(format!(
+        "{reason}. Bundle retained at {} (manifest {})",
+        result.directory.display(),
+        result.model_manifest.display()
+    )))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn setup_retains_prepared_paths_and_distinguishes_uncertain_activation() {
+        use rivu_protocol::wire::{CommandOutcome, CommandOutput, CommandReceipt};
+        let receipt = |outcome| {
+            Ok(CommandReply::Receipt(CommandReceipt {
+                revision: 3,
+                outcome,
+            }))
+        };
+        for (activation, status) in [
+            (None, None),
+            (
+                Some(receipt(CommandOutcome::Succeeded(CommandOutput::None))),
+                Some("Succeeded"),
+            ),
+            (
+                Some(receipt(CommandOutcome::Failed {
+                    error: "invalid model".into(),
+                    source_tags: None,
+                })),
+                Some("Failed"),
+            ),
+            (
+                Some(receipt(CommandOutcome::NotAdmitted("busy".into()))),
+                Some("NotAdmitted"),
+            ),
+            (
+                Some(receipt(CommandOutcome::Unknown("timeout".into()))),
+                Some("Unknown"),
+            ),
+            (
+                Some(Err(rivu_client::CommandFailure {
+                    status: AckStatus::Unknown,
+                }
+                .into())),
+                Some("Unknown"),
+            ),
+        ] {
+            let mut output = Vec::new();
+            let result = write_result(
+                &mut output,
+                true,
+                SetupModel::Gtcrn,
+                "bundle".into(),
+                Prepared {
+                    model_manifest: "bundle/manifest.json".into(),
+                    worker: None,
+                    interpreter: None,
+                    environment_directory: None,
+                    installed_lock: None,
+                },
+                activation,
+            );
+            let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+            assert_eq!(value["model_manifest"], "bundle/manifest.json");
+            assert_eq!(value["activation_status"], serde_json::json!(status));
+            assert_eq!(result.is_ok(), matches!(status, None | Some("Succeeded")));
+            if status == Some("Unknown") {
+                assert!(
+                    result
+                        .unwrap_err()
+                        .to_string()
+                        .contains("Check current settings")
+                );
+            }
+        }
+    }
 
     #[test]
     fn existing_bundle_and_dangling_link_are_rejected_before_side_effects() {

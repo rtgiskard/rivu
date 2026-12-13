@@ -489,7 +489,11 @@ are JSON (`--json` selects compact output). The external installer's diagnostics
 are passed through to stderr as-is, even with `--json`.
 `--activate` asks the running Core to select the prepared model. Activation
 changes only the standalone settings for that model and its runtime. Activation
-failure leaves the prepared bundle available.
+leaves the prepared bundle available even if the command fails. The setup JSON
+reports `activation_status` in place of `activated`. It is `null` without
+`--activate`, otherwise `Succeeded`, `Failed`, `NotAdmitted` or `Unknown`.
+Only `Succeeded` confirms activation. If the outcome is `Unknown`, Core may
+have applied the change. Check the current settings before retrying.
 Standalone Python operations share one worker setting; see
 <<python-worker-selection,worker selection>> before activating a different bundle.
 
