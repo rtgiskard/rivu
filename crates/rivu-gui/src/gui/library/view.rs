@@ -225,9 +225,6 @@ impl Library {
                     view.min_h_0().h(row_height - px(2.)).py_0()
                         .min_w_0().w(row_height - px(2.)).px_0()
                 };
-                let playing_track = this.state.current_track()
-                    .filter(|_| this.state.playback.status == rivu_protocol::model::PlaybackStatus::Playing)
-                    .map(|track| track.id);
                 let focused_index = this.focused
                     .then(|| this.library.tree().selected_index())
                     .flatten();
@@ -388,10 +385,6 @@ impl Library {
                                             .min_w_0()
                                             .text_sm()
                                             .truncate()
-                                            .when(matches!(entry, DirectoryRow::Track(track)
-                                                if playing_track == Some(track.id)), |view| {
-                                                view.text_color(gpui::rgb(theme.accent))
-                                            })
                                             .text_overflow(gpui::TextOverflow::Truncate("..".into()))
                                             .child(title.clone())
                                             .when(matches!(entry, DirectoryRow::Track(_)), |view| view.flex_1())

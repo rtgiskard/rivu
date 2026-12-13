@@ -120,7 +120,6 @@ fn display_changed(previous: &GuiSnapshot, next: &GuiSnapshot) -> bool {
         || previous_config.ui_font_size_pt != next_config.ui_font_size_pt
         || previous.current_track().map(|track| track.id)
             != next.current_track().map(|track| track.id)
-        || previous.playback.status != next.playback.status
         || previous.system.scanning != next.system.scanning
         || previous.system.scan_task_id != next.system.scan_task_id
         || previous.system.scan_owner != next.system.scan_owner

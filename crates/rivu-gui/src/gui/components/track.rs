@@ -121,15 +121,20 @@ pub(in crate::gui) fn metadata_text(
         caption(theme, text.to_owned()).id(id).min_w_0().truncate()
     }
 }
+pub(crate) enum TrackMarker {
+    Index(usize),
+    Current,
+}
+
 /// Numbered track row shared by album, playlist, and queue views.
 pub(crate) fn track_list_row(
     theme: &'static rivu_format::palette::Palette,
     surface: gpui::Stateful<Div>,
     text: TrackText<'_>,
-    index: usize,
-    playing: bool,
+    marker: TrackMarker,
     i18n: &rivu_presentation::i18n::Localizer,
 ) -> gpui::Stateful<Div> {
+    let current = matches!(marker, TrackMarker::Current);
     let title: SharedString = text.title.into_owned().into();
     let mut detail = row()
         .min_w_0()
@@ -168,7 +173,7 @@ pub(crate) fn track_list_row(
         .gap_0()
         .line_height(gpui::relative(1.28))
         .overflow_hidden()
-        .text_color(rgb(if playing { theme.accent } else { theme.text }))
+        .text_color(rgb(if current { theme.accent } else { theme.text }))
         .child(div().text_sm().truncate().child(title.clone()))
         .child(detail);
     let text_view = lazy_row_tooltip(text_view, move || {
@@ -193,18 +198,15 @@ pub(crate) fn track_list_row(
                 .text_xs()
                 .whitespace_nowrap()
                 .font_features(fonts::tabular_numbers())
-                .text_color(rgb(if playing {
-                    theme.accent
-                } else {
-                    theme.secondary
-                }))
-                .when(playing, |view| {
-                    view.font_family(fonts::SYMBOLS_FAMILY).font_size_scale(1.)
-                })
-                .child(if playing {
-                    "".to_owned()
-                } else {
-                    (index + 1).to_string()
+                .map(|view| match marker {
+                    TrackMarker::Current => view
+                        .text_color(rgb(theme.accent))
+                        .font_family(fonts::SYMBOLS_FAMILY)
+                        .font_size_scale(1.)
+                        .child(""),
+                    TrackMarker::Index(index) => view
+                        .text_color(rgb(theme.secondary))
+                        .child((index + 1).to_string()),
                 }),
         )
         .child(text_view)

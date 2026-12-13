@@ -487,6 +487,21 @@ impl Store {
         collection_entry_locations(&self.conn, 0, query.as_deref(), &valid_ids, decode)
     }
 
+    pub(crate) fn enqueue_track(&self, track_id: i64) -> Result<u64> {
+        let tx = self.conn.unchecked_transaction()?;
+        let queue_id = tx
+            .prepare_cached(
+                "INSERT INTO playlist_entries(playlist_id,track_id,position)
+                 SELECT 0,id,(SELECT COALESCE(MAX(position)+1,0) FROM playlist_entries WHERE playlist_id=0)
+                 FROM tracks WHERE id=?1 RETURNING id",
+            )?
+            .query_row([track_id], |row| integer(row, 0))
+            .optional()?
+            .with_context(|| format!("Track {track_id} does not exist"))?;
+        tx.commit()?;
+        Ok(queue_id)
+    }
+
     pub(crate) fn enqueue_tracks(&self, ids: &[i64]) -> Result<bool> {
         let tx = self.conn.unchecked_transaction()?;
         let changed = append_track_ids(&tx, 0, ids)?;

@@ -13,10 +13,7 @@ use gpui::{prelude::*, *};
 use crate::frontend::FrontendHandle;
 use rivu_presentation::track::track_title;
 use rivu_protocol::{
-    model::{
-        AlbumKey, AlbumSort, ArtworkSource, CollectionDestination, CollectionSource, Command,
-        PlaybackStatus,
-    },
+    model::{AlbumKey, AlbumSort, ArtworkSource, CollectionDestination, CollectionSource, Command},
     response::QueryRevisions,
 };
 
@@ -27,7 +24,7 @@ use super::{
     },
     components::{
         search::{SearchScope, new_search},
-        track::{TrackText, track_list_row},
+        track::{TrackMarker, TrackText, track_list_row},
     },
     list_interaction::{ContentDrag, ContentMenuRequest, TrackSource},
     scrolling::ScrollViews,
@@ -261,8 +258,6 @@ pub(super) struct AlbumBrowser {
     grid_reset: bool,
     album_search: Entity<SearchField>,
     tracks_search: Entity<SearchField>,
-    current_track: Option<i64>,
-    playback_status: PlaybackStatus,
     _search_subscriptions: Vec<Subscription>,
 }
 
@@ -333,8 +328,6 @@ impl AlbumBrowser {
             grid_reset: false,
             album_search,
             tracks_search,
-            current_track: None,
-            playback_status: PlaybackStatus::Stopped,
             _search_subscriptions: vec![album_subscription, tracks_subscription],
         }
     }
@@ -373,15 +366,8 @@ impl AlbumBrowser {
         visible: bool,
         revisions: QueryRevisions,
         page_size: usize,
-        current_track: Option<i64>,
-        playback_status: PlaybackStatus,
         cx: &mut Context<Self>,
     ) {
-        if self.current_track != current_track || self.playback_status != playback_status {
-            self.current_track = current_track;
-            self.playback_status = playback_status;
-            cx.notify();
-        }
         if self.model.albums_need_refresh(revisions) || (self.model.visible() && !visible) {
             self.capture_grid_anchor();
         }
@@ -1273,8 +1259,6 @@ impl Render for AlbumBrowser {
                                     track_title(&track.title, &track.path, track.cue_number)
                                         .into_owned()
                                         .into();
-                                let playing = this.current_track == Some(id)
-                                    && this.playback_status == PlaybackStatus::Playing;
                                 track_list_row(
                                     theme,
                                     rivu_ui::list_row(
@@ -1288,8 +1272,7 @@ impl Render for AlbumBrowser {
                                         album: None,
                                         ..TrackText::from(track)
                                     },
-                                    index,
-                                    playing,
+                                    TrackMarker::Index(index),
                                     &this.i18n,
                                 )
                                 .group("album-track-row")

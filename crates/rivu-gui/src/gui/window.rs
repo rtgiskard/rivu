@@ -1033,14 +1033,7 @@ impl WindowView {
         });
         let visible = self.window_visible && !self.state.system.shutting_down;
         albums.update(cx, |albums, cx| {
-            albums.sync(
-                visible,
-                self.state.query_revisions(None),
-                page_size,
-                self.state.current_track().map(|track| track.id),
-                self.state.playback.status,
-                cx,
-            );
+            albums.sync(visible, self.state.query_revisions(None), page_size, cx);
         });
         albums
             .clone()
@@ -1056,22 +1049,13 @@ impl WindowView {
         let visible = self.window_visible && !self.state.system.shutting_down;
         let revisions = self.state.query_revisions(None);
         let page_size = self.state.system.config.query_batch_size as usize;
-        let current_track = self.state.current_track().map(|track| track.id);
-        let playback_status = self.state.playback.status;
         self.album_browsers.retain(|id, albums| {
             let exists = panels
                 .panel(*id)
                 .is_some_and(|panel| panel.kind == "albums");
             let shown = visible && panels.is_panel_active(*id);
             albums.update(cx, |albums, cx| {
-                albums.sync(
-                    shown,
-                    revisions,
-                    page_size,
-                    current_track,
-                    playback_status,
-                    cx,
-                );
+                albums.sync(shown, revisions, page_size, cx);
             });
             exists
         });

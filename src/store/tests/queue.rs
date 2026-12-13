@@ -1,6 +1,24 @@
 use super::*;
 
 #[test]
+fn single_append_returns_each_occurrence_and_rejects_missing_tracks() {
+    let store = Store::open(Path::new(":memory:")).unwrap();
+    store
+        .conn
+        .execute("INSERT INTO tracks(id,path) VALUES(7,'sample')", [])
+        .unwrap();
+    let first = store.enqueue_track(7).unwrap();
+    assert_eq!(
+        store.enqueue_track(8).unwrap_err().to_string(),
+        "Track 8 does not exist"
+    );
+    let second = store.enqueue_track(7).unwrap();
+    assert_ne!(first, second);
+    assert_eq!(store.queue_location(first).unwrap(), Some((7, 0)));
+    assert_eq!(store.queue_location(second).unwrap(), Some((7, 1)));
+}
+
+#[test]
 fn filtered_identity_batch_stops_at_the_requested_match() {
     let store = Store::open(Path::new(":memory:")).unwrap();
     store

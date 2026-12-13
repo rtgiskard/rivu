@@ -13,19 +13,18 @@ use rivu_ui::{
 };
 use std::cell::RefCell;
 
-// Column widths follow headers and history data, independently of playback labels.
 pub(super) struct HistoryColumnWidths {
     source: std::sync::Arc<Vec<rivu_protocol::model::HistoryEntry>>,
     font: gpui::Font,
     rem_size: gpui::Pixels,
     font_size_scale: f32,
     widths: [gpui::Pixels; 3],
+    measured_activity: Option<i64>,
 }
 
 impl History {
-    fn format_played_at(&self, played_at: Option<i64>) -> String {
-        played_at
-            .and_then(rivu_presentation::time::format_played_at)
+    fn format_played_at(&self, played_at: i64) -> String {
+        rivu_presentation::time::format_played_at(played_at)
             .unwrap_or_else(|| self.context.i18n.text("gl-played-none").into())
     }
 
@@ -75,7 +74,6 @@ impl History {
         self.search.update(cx, |search, cx| {
             set_search_counts(search, history_len, history_total, &self.context.i18n, cx)
         });
-        let playback = Self::current_playback(&self.state);
         let source = &self.state.library.history;
         let rem_size = window.rem_size();
         let font_size_scale = rivu_ui::theme::font_size_scale(cx);
@@ -125,8 +123,8 @@ impl History {
             for (index, item) in source.iter().enumerate() {
                 widths[0] = widths[0].max(numeric_width((index + 1).to_string().into()));
                 widths[1] = widths[1].max(numeric_width(item.play_count.to_string().into()));
-                let last_played = self.format_played_at(Some(item.played_at));
-                widths[2] = widths[2].max(text_width(last_played.into()));
+                let last_played = self.format_played_at(item.played_at);
+                widths[2] = widths[2].max(numeric_width(last_played.into()));
             }
             self.column_widths = Some(HistoryColumnWidths {
                 source: std::sync::Arc::clone(source),
@@ -134,7 +132,18 @@ impl History {
                 rem_size,
                 font_size_scale,
                 widths,
+                measured_activity: None,
             });
+        }
+        // Some fonts lack tabular digits. Grow the cached width without shifting columns back.
+        if let Some((_, time)) = Self::playback(&self.state)
+            && let Some(cache) = self.column_widths.as_mut()
+            && cache.measured_activity != Some(time)
+        {
+            cache.measured_activity = Some(time);
+            if let Some(label) = rivu_presentation::time::format_played_at(time) {
+                cache.widths[2] = cache.widths[2].max(numeric_width(label.into()));
+            }
         }
         // Header control borders fit inside the same cell inset as row text.
         let widths = self
@@ -228,14 +237,8 @@ impl History {
                                         &this.context.i18n,
                                     )
                                     .to_owned();
-                                    let last_played = playback
-                                        .filter(|(track, _)| *track == id)
-                                        .map(|(_, status)| {
-                                            this.tr(crate::gui::playback::status_key(status))
-                                        })
-                                        .unwrap_or_else(|| {
-                                            this.format_played_at(Some(item.played_at)).into()
-                                        });
+                                    let last_played =
+                                        this.format_played_at(this.model.played_at(item));
                                     let selected = this.model.contains(id);
                                     let generation = this.model.generation();
                                     let drag_owner = cx.weak_entity();
@@ -280,7 +283,8 @@ impl History {
                                                 .truncate(),
                                         )
                                         .child(
-                                            caption(theme, last_played.to_owned())
+                                            caption(theme, last_played)
+                                                .font_features(tabular_numbers())
                                                 .w(widths[2])
                                                 .flex_shrink_0()
                                                 .px_2()

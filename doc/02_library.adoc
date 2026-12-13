@@ -274,9 +274,8 @@ and the total number of albums otherwise.
 Each Albums panel keeps independent browsing state. Both views load while scrolling;
 failed loads offer Retry without replacing other rows.
 
-Track rows show duration, missing-file status, and playback state by library track,
-not queue occurrence. Missing artists use `-` on cards and the shared person symbol
-in track rows.
+Track rows show duration and missing-file status. Missing artists use `-` on
+cards and the shared person symbol in track rows.
 
 Albums group tracks by exact album title and immediate parent directory.
 Blank titles form no album; those tracks remain in
@@ -301,11 +300,10 @@ blank space and playlist catalog rows append. Columns remain sortable and shrink
 last-played times, without deleting tracks or changing play counts. Playback is
 uninterrupted; removed tracks return to history when played again.
 
-The loaded playback track shows only `Playing`, `Paused`, or `Stopped` in the
-Last played column, even before playback has confirmed any audio was heard.
-This follows the playback track, not the Recent tracks selection. Other rows
-show their stored last-played timestamps. Merely selecting a track or restoring
-it in a stopped state does not create history; a successful playback start does.
+The Last played column displays the same activity time used for sorting.
+Only Queue marks the current playback row. Selecting a track
+or restoring it in a stopped state does not create history. A successful
+playback start does.
 Only tracks already in history appear here. See
 <<play-counts-and-recent-tracks,Play counts and recent tracks>> for activity and
 counting rules.

@@ -3,7 +3,7 @@ use crate::gui::{
     DragDestination,
     components::{
         search::set_search_counts,
-        track::{TrackText, favorite_button, track_list_row},
+        track::{TrackMarker, TrackText, favorite_button, track_list_row},
     },
     list_interaction::{
         ContentDrag, ContentMenuRequest, LibraryDrag, ListDrag, TrackSource, can_transfer,
@@ -393,6 +393,14 @@ impl Queue {
                                 .then(|| this.model.active().map(|row| row.id))
                                 .flatten();
                             let now = cx.background_executor().now();
+                            let current_id = this.state.queue.current_id;
+                            let marker = |entry: &rivu_protocol::model::QueueRow| {
+                                if current_id == Some(entry.id) {
+                                    TrackMarker::Current
+                                } else {
+                                    TrackMarker::Index(entry.position)
+                                }
+                            };
                             range
                                 .map(|index| {
                                     if this.model.rows.get(index).is_none()
@@ -408,8 +416,7 @@ impl Queue {
                                                 crate::gui::appearance::material::surface(cx),
                                             ),
                                             TrackText::from(&entry.track),
-                                            entry.position,
-                                            this.state.queue.current_id == Some(entry.id),
+                                            marker(entry),
                                             &this.context.i18n,
                                         );
                                         // Row-value refreshes keep occurrence positions, so
@@ -435,13 +442,12 @@ impl Queue {
                                             this.paged_loading_row(index, row_height, cx),
                                         );
                                     };
-                                    let id = entry.id;
+                                    let queue_id = entry.id;
                                     let track_id = entry.track.id;
                                     let favorite = entry.track.favorite;
                                     let position = entry.position;
                                     let can_move_down = position + 1 < this.state.queue.total;
                                     let structure_revision = this.state.queue.structure_revision;
-                                    let playing = this.state.queue.current_id == Some(id);
                                     let source = QueueIdentity::from(entry);
                                     let drag_owner = cx.entity().downgrade();
                                     let drag_i18n = std::sync::Arc::clone(&this.context.i18n);
@@ -455,30 +461,29 @@ impl Queue {
                                         theme,
                                         rivu_ui::list_row(
                                             theme,
-                                            ("queue-entry", id),
-                                            this.model.contains(&id),
+                                            ("queue-entry", queue_id),
+                                            this.model.contains(&queue_id),
                                             row_height,
                                             crate::gui::appearance::material::surface(cx),
                                         ),
                                         TrackText::from(&entry.track),
-                                        position,
-                                        playing,
+                                        marker(entry),
                                         &this.context.i18n,
                                     )
                                     .when(entry.track.missing, |row| {
                                         row.child(caption(theme, this.tr("gl-missing")))
                                     })
-                                    .when(this.queue_locate_emphasized(id), |row| {
+                                    .when(this.queue_locate_emphasized(queue_id), |row| {
                                         row.border_1().border_color(rgb(theme.accent)).bg(
                                             rivu_ui::row_background(
                                                 theme,
-                                                this.model.contains(&id),
+                                                this.model.contains(&queue_id),
                                                 true,
                                                 crate::gui::appearance::material::surface(cx),
                                             ),
                                         )
                                     })
-                                    .when(active_id == Some(id), |row| {
+                                    .when(active_id == Some(queue_id), |row| {
                                         row.border_color(rgb(theme.accent))
                                     })
                                     .group("queue-track-row")
@@ -486,15 +491,15 @@ impl Queue {
                                     .child(
                                         hover_actions(
                                             theme,
-                                            ("queue-entry-actions", id),
+                                            ("queue-entry-actions", queue_id),
                                             "queue-track-row",
-                                            this.model.contains(&id),
+                                            this.model.contains(&queue_id),
                                             crate::gui::appearance::material::surface(cx),
                                         )
-                                        .when(this.queue_locate_emphasized(id), |actions| {
+                                        .when(this.queue_locate_emphasized(queue_id), |actions| {
                                             rivu_ui::floating_action_surface(
                                                 crate::gui::appearance::material::surface(cx),
-                                                if this.model.contains(&id) {
+                                                if this.model.contains(&queue_id) {
                                                     theme.selected_hover
                                                 } else {
                                                     theme.highlight
@@ -510,21 +515,18 @@ impl Queue {
                                             .surface(crate::gui::appearance::material::surface(cx))
                                             .button(
                                                 IconButton::new(
-                                                    ("queue-entry-play", id),
+                                                    ("queue-entry-play", queue_id),
                                                     "",
                                                     this.tr("gl-play-queue-entry"),
                                                 ),
                                                 cx,
                                                 move |this, _, cx| {
-                                                    this.send(
-                                                        Command::PlayQueue { queue_id: id },
-                                                        cx,
-                                                    )
+                                                    this.send(Command::PlayQueue { queue_id }, cx)
                                                 },
                                             )
                                             .button(
                                                 favorite_button(
-                                                    ("queue-entry-favorite", id),
+                                                    ("queue-entry-favorite", queue_id),
                                                     favorite,
                                                     |key| this.tr(key),
                                                 ),
@@ -540,7 +542,7 @@ impl Queue {
                                             )
                                             .button_with(
                                                 IconButton::new(
-                                                    ("queue-entry-remove", id),
+                                                    ("queue-entry-remove", queue_id),
                                                     "",
                                                     this.tr("gl-remove-queue"),
                                                 ),
@@ -548,7 +550,7 @@ impl Queue {
                                                 move |this, _, cx| {
                                                     this.send(
                                                         Command::RemoveQueueEntries {
-                                                            queue_ids: vec![id],
+                                                            queue_ids: vec![queue_id],
                                                         },
                                                         cx,
                                                     )
@@ -561,7 +563,7 @@ impl Queue {
                                             )
                                             .button_with(
                                                 IconButton::new(
-                                                    ("queue-entry-up", id),
+                                                    ("queue-entry-up", queue_id),
                                                     "",
                                                     this.tr("gl-entry-up"),
                                                 )
@@ -572,7 +574,7 @@ impl Queue {
                                                         this.send_queue_position_action(
                                                             structure_revision,
                                                             Command::MoveQueue {
-                                                                queue_id: id,
+                                                                queue_id,
                                                                 index: position - 1,
                                                                 expected_revision:
                                                                     structure_revision,
@@ -588,7 +590,7 @@ impl Queue {
                                             )
                                             .button(
                                                 IconButton::new(
-                                                    ("queue-entry-down", id),
+                                                    ("queue-entry-down", queue_id),
                                                     "",
                                                     this.tr("gl-entry-down"),
                                                 )
@@ -599,7 +601,7 @@ impl Queue {
                                                         this.send_queue_position_action(
                                                             structure_revision,
                                                             Command::MoveQueue {
-                                                                queue_id: id,
+                                                                queue_id,
                                                                 index: position + 1,
                                                                 expected_revision:
                                                                     structure_revision,
@@ -635,8 +637,10 @@ impl Queue {
                                                     ));
                                                     return;
                                                 }
-                                                if !this.model.contains(&id) {
-                                                    this.select_queue_entry(id, false, false, cx);
+                                                if !this.model.contains(&queue_id) {
+                                                    this.select_queue_entry(
+                                                        queue_id, false, false, cx,
+                                                    );
                                                     cx.notify();
                                                 }
                                                 // Keep the clicked occurrence frozen across deferred selection reads.
@@ -650,7 +654,7 @@ impl Queue {
                                                             source: TrackSource::Tracks(track_ids),
                                                             position: event.position,
                                                             play: Some(Command::PlayQueue {
-                                                                queue_id: id,
+                                                                queue_id,
                                                             }),
                                                         },
                                                     )),
@@ -668,13 +672,13 @@ impl Queue {
                                             cx.emit(QueueEvent::FocusRequested);
                                             let modifiers = event.modifiers();
                                             this.select_queue_entry(
-                                                id,
+                                                queue_id,
                                                 modifiers.shift,
                                                 modifiers.control,
                                                 cx,
                                             );
                                             if event.click_count() == 2 {
-                                                this.send(Command::PlayQueue { queue_id: id }, cx);
+                                                this.send(Command::PlayQueue { queue_id }, cx);
                                             }
                                         },
                                     ))

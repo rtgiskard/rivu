@@ -9,7 +9,7 @@ pub(super) use selection::EntryCommit;
 
 use super::{
     ListFocus,
-    components::track::{TrackText, favorite_button, row_text, track_list_row},
+    components::track::{TrackMarker, TrackText, favorite_button, row_text, track_list_row},
     list_interaction::{LibraryDrag, ListDrag},
 };
 use gpui::{AnyElement, Context, Div, SharedString, Window, div, prelude::*, rgb};
@@ -235,8 +235,7 @@ impl Playlists {
             || changes.entries
             || self.state.system.config.query_batch_size != state.system.config.query_batch_size
             || self.state.library.playlist_total != state.library.playlist_total
-            || self.state.current_track().map(|track| track.id)
-                != state.current_track().map(|track| track.id)
+            || self.state.current_track().is_some() != state.current_track().is_some()
             || self.state.system.scanning != state.system.scanning
             || self.state.system.scan_owner != state.system.scan_owner
             || self.state.system.scan_task_id != state.system.scan_task_id
@@ -1624,7 +1623,7 @@ impl Playlists {
                             };
                             let fresh =
                                 this.browser.playlists().entries().rows.get(index).is_some();
-                            let id = e.id;
+                            let entry_id = e.id;
                             let track_id = e.track_id;
                             let position = e.position;
                             let favorite = e.favorite;
@@ -1632,16 +1631,13 @@ impl Playlists {
                                 theme,
                                 rivu_ui::list_row(
                                     theme,
-                                    ("playlist-entry", id as u64),
-                                    this.browser.playlists().track_selection.contains(id),
+                                    ("playlist-entry", entry_id as u64),
+                                    this.browser.playlists().track_selection.contains(entry_id),
                                     row_height,
                                     crate::gui::appearance::material::surface(cx),
                                 ),
                                 TrackText::from(e),
-                                e.position,
-                                this.state
-                                    .current_track()
-                                    .is_some_and(|track| track.id == track_id),
+                                TrackMarker::Index(position),
                                 &this.i18n,
                             )
                             .when(e.missing, |row| {
@@ -1653,7 +1649,7 @@ impl Playlists {
                                         == Some(super::BrowserFocus::List(
                                             ListFocus::PlaylistTracks,
                                         ))
-                                    && this.browser.playlists().selected_entry() == Some(id),
+                                    && this.browser.playlists().selected_entry() == Some(entry_id),
                                 |row| row.border_color(rgb(theme.accent)),
                             )
                             .group("playlist-track-row")
@@ -1684,9 +1680,9 @@ impl Playlists {
                             row.child(
                                 hover_actions(
                                     theme,
-                                    ("playlist-track-actions", id as u64),
+                                    ("playlist-track-actions", entry_id as u64),
                                     "playlist-track-row",
-                                    this.browser.playlists().track_selection.contains(id),
+                                    this.browser.playlists().track_selection.contains(entry_id),
                                     crate::gui::appearance::material::surface(cx),
                                 )
                                 .child(
@@ -1697,7 +1693,7 @@ impl Playlists {
                                     .surface(crate::gui::appearance::material::surface(cx))
                                     .button(
                                         IconButton::new(
-                                            ("playlist-entry-play", id as u64),
+                                            ("playlist-entry-play", entry_id as u64),
                                             "",
                                             this.tr("gl-play-track"),
                                         ),
@@ -1708,7 +1704,7 @@ impl Playlists {
                                     )
                                     .button(
                                         favorite_button(
-                                            ("playlist-entry-favorite", id as u64),
+                                            ("playlist-entry-favorite", entry_id as u64),
                                             favorite,
                                             |key| this.tr(key),
                                         ),
@@ -1724,7 +1720,7 @@ impl Playlists {
                                     )
                                     .button_with(
                                         IconButton::new(
-                                            ("playlist-entry-remove", id as u64),
+                                            ("playlist-entry-remove", entry_id as u64),
                                             "",
                                             this.tr("gl-remove-playlist"),
                                         ),
@@ -1745,7 +1741,7 @@ impl Playlists {
                                             this.send(
                                                 Command::RemovePlaylistEntries {
                                                     playlist_id,
-                                                    entry_ids: vec![id],
+                                                    entry_ids: vec![entry_id],
                                                     expected_revision: revision,
                                                 },
                                                 cx,
@@ -1788,8 +1784,15 @@ impl Playlists {
                                             );
                                             return;
                                         }
-                                        if !this.browser.playlists().track_selection.contains(id) {
-                                            this.select_playlist_entry(id, index, false, false, cx);
+                                        if !this
+                                            .browser
+                                            .playlists()
+                                            .track_selection
+                                            .contains(entry_id)
+                                        {
+                                            this.select_playlist_entry(
+                                                entry_id, index, false, false, cx,
+                                            );
                                         }
                                         let track_ids =
                                             rows.iter().map(|row| row.track_id).collect();
@@ -1825,7 +1828,7 @@ impl Playlists {
                                             .entries()
                                             .rows
                                             .get(index)
-                                            .is_none_or(|row| row.id != id)
+                                            .is_none_or(|row| row.id != entry_id)
                                     {
                                         return;
                                     }
@@ -1833,7 +1836,7 @@ impl Playlists {
                                     this.focus_list(cx);
                                     let modifiers = event.modifiers();
                                     this.select_playlist_entry(
-                                        id,
+                                        entry_id,
                                         index,
                                         modifiers.shift,
                                         modifiers.control,
@@ -1933,7 +1936,11 @@ impl Playlists {
                                 let owner = cx.weak_entity();
                                 let valid = move |value: &dyn std::any::Any, cx: &gpui::App| {
                                     owner.upgrade().is_some_and(|owner| {
-                                        owner.read(cx).can_drop_playlist_row(value, destination, id)
+                                        owner.read(cx).can_drop_playlist_row(
+                                            value,
+                                            destination,
+                                            entry_id,
+                                        )
                                     })
                                 };
                                 rivu_ui::list_drop_overlay(
@@ -1944,7 +1951,7 @@ impl Playlists {
                                             } else {
                                                 "playlist-insert-before"
                                             },
-                                            id as u64,
+                                            entry_id as u64,
                                         ),
                                         after,
                                     )
@@ -1960,7 +1967,7 @@ impl Playlists {
                                             this.drop_playlist_row(
                                                 drag,
                                                 destination,
-                                                id,
+                                                entry_id,
                                                 after,
                                                 cx,
                                             );
@@ -1973,7 +1980,7 @@ impl Playlists {
                                             this.drop_playlist_row(
                                                 drag,
                                                 destination,
-                                                id,
+                                                entry_id,
                                                 after,
                                                 cx,
                                             );
@@ -1986,7 +1993,7 @@ impl Playlists {
                                             this.drop_playlist_row(
                                                 drag,
                                                 destination,
-                                                id,
+                                                entry_id,
                                                 after,
                                                 cx,
                                             );

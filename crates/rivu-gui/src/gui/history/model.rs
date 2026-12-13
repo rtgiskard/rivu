@@ -1,7 +1,7 @@
 //! History projection and transactional selection; independent of panel instances.
 
 use super::HistorySort;
-use rivu_presentation::history::{compare_recent, reorder_changed_rows};
+use rivu_presentation::history::{activity_key, compare_recent, reorder_changed_rows};
 use rivu_protocol::model::HistoryEntry;
 use std::{collections::HashSet, sync::Arc};
 
@@ -53,7 +53,7 @@ impl HistoryBrowser {
             self.selected.shrink_to(len.saturating_mul(2));
         }
     }
-    /// Returns whether source data or visible order changed. Playback-only
+    /// Returns whether source data, displayed timestamps or visible order changed. Playback-only
     /// updates preserve pending row actions unless they actually reorder rows.
     pub(in crate::gui) fn sync(
         &mut self,
@@ -64,9 +64,7 @@ impl HistoryBrowser {
         let previous_playback = self.playback;
         self.playback = playback;
         if !source_changed {
-            return previous_playback != playback
-                && self.sort == HistorySort::Recent
-                && self.reorder_playback(previous_playback);
+            return previous_playback != playback && self.refresh_activity(previous_playback);
         }
         self.source = Arc::clone(source);
         self.title_keys = source
@@ -90,16 +88,27 @@ impl HistoryBrowser {
         self.rebuild();
     }
 
+    pub(super) fn played_at(&self, entry: &HistoryEntry) -> i64 {
+        activity_key(entry, self.playback).0
+    }
+
     pub(in crate::gui) fn total(&self) -> usize {
         self.source.len()
     }
 
-    fn reorder_playback(&mut self, previous: Option<(i64, i64)>) -> bool {
-        let affected = [
-            previous.and_then(|(id, _)| self.positions.get(&id).copied()),
-            self.playback
-                .and_then(|(id, _)| self.positions.get(&id).copied()),
-        ];
+    fn refresh_activity(&mut self, previous: Option<(i64, i64)>) -> bool {
+        let affected = [previous, self.playback]
+            .map(|activity| activity.and_then(|(id, _)| self.positions.get(&id).copied()));
+        if self.sort == HistorySort::Recent && self.reorder_playback(affected) {
+            return true;
+        }
+        affected.into_iter().flatten().any(|position| {
+            let entry = &self.source[self.indices[position]];
+            activity_key(entry, previous).0 != self.played_at(entry)
+        })
+    }
+
+    fn reorder_playback(&mut self, affected: [Option<usize>; 2]) -> bool {
         let Some(start) = reorder_changed_rows(&mut self.indices, affected, |a, b| {
             compare_recent(&self.source, self.playback, self.descending, a, b)
         }) else {
@@ -494,7 +503,7 @@ mod tests {
         let generation = history.generation();
         let commit = history.prepare_selection(2, false, false).unwrap();
         assert!(!history.sync(&source, Some((3, 200))));
-        assert!(!history.sync(&source, Some((3, 201))));
+        assert!(history.sync(&source, Some((3, 201))));
         assert_eq!(history.generation(), generation);
         assert_eq!(history.ordered_selection(), [3, 1, 2]);
         assert_eq!(history.drag_ids(1, generation), [3, 1, 2]);
@@ -515,10 +524,10 @@ mod tests {
             let selected = history.ordered_selection();
             let commit = history.prepare_selection(2, false, false).unwrap();
 
-            // Neither timestamp nor current-ID changes affect these projections.
-            assert!(!history.sync(&source, Some((3, 201))));
-            assert!(!history.sync(&source, Some((1, 202))));
-            assert!(!history.sync(&source, None));
+            // Timestamps change without invalidating row actions.
+            assert!(history.sync(&source, Some((3, 201))));
+            assert!(history.sync(&source, Some((1, 202))));
+            assert!(history.sync(&source, None));
             assert_eq!(history.generation(), generation);
             assert_eq!(history.drag_ids(1, generation), selected);
             assert!(history.commit_selection(commit));
@@ -536,8 +545,13 @@ mod tests {
         select_history(&mut history, 1, false, false);
         let generation = history.generation();
         let commit = history.prepare_selection(3, true, false).unwrap();
-        for playback in [Some((1, 100)), Some((2, 98)), None, Some((99, 200))] {
-            assert!(!history.sync(&source, playback));
+        for (playback, changed) in [
+            (Some((1, 100)), true),
+            (Some((2, 98)), true),
+            (None, false),
+            (Some((99, 200)), false),
+        ] {
+            assert_eq!(history.sync(&source, playback), changed);
             assert_eq!(history.generation(), generation);
             assert_eq!(history.anchor, Some(1));
             assert_eq!(history.drag_ids(1, generation), [1]);
@@ -580,7 +594,11 @@ mod tests {
                         let old_indices = history.indices.clone();
                         let mut rebuilt = projection(next);
                         rebuilt.select_all();
-                        let changed = old_indices != rebuilt.indices;
+                        let changed = old_indices != rebuilt.indices
+                            || old_indices.iter().any(|&index| {
+                                history.played_at(&source[index])
+                                    != rebuilt.played_at(&source[index])
+                            });
 
                         assert_eq!(history.sync(&source, next), changed);
                         assert_eq!(history.indices, rebuilt.indices);
@@ -698,6 +716,11 @@ mod tests {
         };
         history.sync(&source, Some((2, 40)));
         assert_eq!(ids(&history), [2, 1]);
+        assert_eq!(history.played_at(history.get(0).unwrap()), 40);
+        assert_eq!(history.played_at(history.get(1).unwrap()), 30);
+        history.sync(&source, None);
+        assert_eq!(ids(&history), [1, 2]);
+        assert_eq!(history.played_at(history.get(1).unwrap()), 10);
         // Equal-second timestamps still put the current track first in descending order.
         history.sync(&source, Some((2, 30)));
         assert_eq!(ids(&history), [2, 1]);

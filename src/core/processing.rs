@@ -530,13 +530,8 @@ impl Core {
                 .queue
                 .current_id
                 .context("Current source has no queue occurrence")?
-        } else if let Some(id) = self.store.queued_track(source.id)? {
-            id
         } else {
-            self.enqueue(&[source.id])?;
-            self.store
-                .queue_id_at(self.state.queue.total - 1)?
-                .context("Processing source was not queued")?
+            self.find_or_enqueue_track(source.id)?
         };
         let history = if same_track {
             QueueHistory::Preserve

@@ -17,7 +17,7 @@ use model::HistoryBrowser;
 pub(super) use model::HistoryCommit;
 use panel::HistoryColumnWidths;
 use rivu_presentation::history::playback_activity;
-use rivu_protocol::model::{Command, PlaybackStatus};
+use rivu_protocol::model::Command;
 use rivu_ui::search::{SearchEvent, SearchField};
 use std::{cell::RefCell, rc::Rc};
 
@@ -90,12 +90,6 @@ impl History {
         }
     }
 
-    fn current_playback(state: &GuiSnapshot) -> Option<(i64, PlaybackStatus)> {
-        state
-            .current_track()
-            .map(|track| (track.id, state.playback.status))
-    }
-
     fn playback(state: &GuiSnapshot) -> Option<(i64, i64)> {
         playback_activity(
             state.playback.status,
@@ -108,8 +102,6 @@ impl History {
         let changed = self
             .model
             .sync(&state.library.history, Self::playback(&state));
-        // Status/loaded-track changes affect labels independently of visible order.
-        let labels_changed = Self::current_playback(&self.state) != Self::current_playback(&state);
         let typography_changed = self.state.system.config.ui_font_size_pt
             != state.system.config.ui_font_size_pt
             || self.state.system.config.ui_scale != state.system.config.ui_scale;
@@ -119,7 +111,7 @@ impl History {
             self.column_widths = None;
         }
         self.state = state;
-        if changed || labels_changed || typography_changed {
+        if changed || typography_changed {
             cx.notify();
         }
     }

@@ -307,6 +307,16 @@ impl Core {
         Ok(())
     }
 
+    pub(super) fn find_or_enqueue_track(&mut self, track_id: i64) -> Result<u64> {
+        if let Some(queue_id) = self.store.queued_track(track_id)? {
+            return Ok(queue_id);
+        }
+        self.ensure_queue_control_ready()?;
+        let queue_id = self.store.enqueue_track(track_id)?;
+        self.queue_mutation_committed(QueueRefresh::Projection)?;
+        Ok(queue_id)
+    }
+
     pub(in crate::core) fn enqueue(&mut self, ids: &[i64]) -> Result<()> {
         if ids.is_empty() {
             return Ok(());

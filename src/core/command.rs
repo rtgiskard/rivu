@@ -326,16 +326,8 @@ impl Core {
                     });
             }
             Command::Play { track_id } => {
-                let existing = self.store.queued_track(track_id)?;
-                let id = if let Some(id) = existing {
-                    id
-                } else {
-                    self.enqueue(&[track_id])?;
-                    self.store
-                        .queue_id_at(self.state.queue.total - 1)?
-                        .context("Track was not queued")?
-                };
-                self.start(id, QueueHistory::Record)?;
+                let queue_id = self.find_or_enqueue_track(track_id)?;
+                self.start(queue_id, QueueHistory::Record)?;
             }
             Command::PlayQueue { queue_id } => self.start(queue_id, QueueHistory::Record)?,
             Command::PlayPlaylist { playlist_id } => self.play_playlist(playlist_id)?,
