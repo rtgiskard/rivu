@@ -347,11 +347,7 @@ impl CoreHandle {
             }),
             queue: sections.queue.then(|| state.queue.clone()),
             library: sections.library.then(|| state.library.clone()),
-            system: sections.system.then(|| {
-                let mut system = state.system.clone();
-                system.scan_owner = state.scan_owner;
-                system
-            }),
+            system: sections.system.then(|| state.system.clone()),
             configuration: sections.configuration.then(|| state.configuration.clone()),
             processing: sections
                 .processing

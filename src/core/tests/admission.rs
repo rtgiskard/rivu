@@ -146,6 +146,23 @@ fn external_admission_appends_valid_subset_without_roots_autoplay_or_playlist_ch
     let snapshot = &core.shared.read().clone();
     assert!(!snapshot.scan_visible(MediaTaskOwner::Queue));
     assert!(snapshot.system.scan_task_id.is_none());
+
+    // Recovery completes after dismissal while the task is still queryable.
+    core.projections.track_total = true;
+    core.projections.in_flight = true;
+    let demand = core.projection_demand();
+    let prepared = projections::PreparedProjections::read(&core.store, demand);
+    core.scan_event(ScanEvent::Projections { demand, prepared });
+    let snapshot = core.shared.read();
+    assert!(!core.projections.track_total);
+    assert!(snapshot.system.scan_owner.is_none());
+    assert!(snapshot.system.scan_task_id.is_none());
+    assert!(snapshot.system.scan_progress.is_none());
+    assert!(snapshot.system.scan_message.is_empty());
+    assert!(matches!(
+        core.lookup_task(TaskTarget::Scan { id }),
+        TaskLookup::Found(TaskOutcome::Scan(status)) if status.library_committed
+    ));
 }
 
 #[test]

@@ -134,7 +134,7 @@ fn root_and_other_count_reads_accept_payload_changes_but_reject_changed_membersh
     };
     let captured = core.shared.read().clone();
     let stats = core.store.increment_play_count(1).unwrap();
-    core.update_track_stats(1, stats).unwrap();
+    core.update_track_stats(1, stats);
     core.publish();
     let assert_totals = |response: QueryResponse, root, outside| {
         let Ok(ViewResponse::LibraryMatchCounts { roots, other }) = response.result else {
@@ -289,7 +289,7 @@ fn playback_rows_refresh_without_recounting_catalog_membership() {
         } else {
             core.store.mark_played(1, 42).unwrap().unwrap()
         };
-        core.update_track_stats(1, stats).unwrap();
+        core.update_track_stats(1, stats);
         core.publish();
         assert_ne!(core.state.library.revision, prior_revision);
         assert_eq!(core.state.library.album_revision, before.album_revision);

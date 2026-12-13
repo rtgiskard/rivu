@@ -738,7 +738,7 @@ impl Core {
             self.preferences.settings().play_count_threshold_percent,
         )?;
         if let Some(stats) = stats {
-            self.project_playback_stats(track_id, stats);
+            self.update_track_stats(track_id, stats);
         }
         Ok(())
     }
@@ -1531,7 +1531,7 @@ impl Core {
                     self.transport.pending_history_writes.remove(i);
                     if let Some(stats) = stats {
                         self.transport.history_pending |= stats.changed && !projected;
-                        self.project_playback_stats(id, stats);
+                        self.update_track_stats(id, stats);
                     } else {
                         self.forget_pending_history(&[id]);
                         self.transport.history_pending = true;
@@ -1613,11 +1613,6 @@ impl Core {
         Ok(())
     }
 
-    fn project_playback_stats(&mut self, track_id: i64, stats: crate::store::TrackStats) {
-        self.update_track_stats(track_id, stats)
-            .expect("Playback statistics projection only patches in-memory state");
-    }
-
     fn refresh_playback_history(&mut self) {
         if self.transport.history_pending {
             if let Some(attempted) = &mut self.projections.request_attempts {
@@ -1677,7 +1672,7 @@ impl Core {
                 let bitrate = persist_session_bitrate(&self.store, session, false);
                 let count = count.map(|stats| {
                     if let Some(stats) = stats {
-                        self.project_playback_stats(track_id, stats);
+                        self.update_track_stats(track_id, stats);
                     }
                 });
                 if let Some((bitrate, exact)) = bitrate {

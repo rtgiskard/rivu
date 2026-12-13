@@ -303,6 +303,46 @@ fn playlist_token_recovery_failure_blocks_only_dependent_current_queries() {
 }
 
 #[test]
+fn cancelled_or_abandoned_queries_leave_recovery_for_live_demand() {
+    let (directory, mut core) = fixture();
+    let playlist_id = core
+        .store
+        .create_playlist_with_tracks("Saved", &[1])
+        .unwrap();
+    core.projections.playlist_tokens = true;
+    core.projections.track_total = true;
+    core.publish();
+    attach_read_owner(&mut core, directory.path());
+    let query = Query::PlaylistEntries {
+        playlist_id,
+        query: None,
+        offset: 0,
+        limit: 1,
+    };
+    let mut epoch = QueryEpoch::default();
+    let ticket = epoch.ticket();
+    epoch.cancel();
+    let cancelled = dispatch_recovery_query(&mut core, query.clone(), Some(ticket));
+    assert!(matches!(cancelled.result, Err(QueryError::Cancelled)));
+    assert_eq!(cancelled.revisions.playlist_entries, None);
+    let (reply, response) = oneshot::channel();
+    drop(response);
+    core.dispatch_request(Request {
+        operation: Operation::Query {
+            query: query.clone(),
+            ticket: None,
+        },
+        reply: Some(reply),
+    });
+    assert!(core.projections.playlist_tokens);
+    assert!(!core.projections.in_flight);
+    let current = dispatch_recovery_query(&mut core, query, None);
+    assert!(current.revisions.playlist_entries.is_some());
+    assert!(current.result.is_ok());
+    assert!(core.projections.in_flight);
+}
+
+#[test]
 fn synchronous_projection_refreshes_do_not_admit_duplicate_background_reads() {
     for entry in ["edit", "remove", "history", "playlist"] {
         let (directory, mut core) = fixture();

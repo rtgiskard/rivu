@@ -1896,7 +1896,7 @@ fn current_metadata_edit_preflights_capacity_without_blocking_unrelated_facts() 
     })
     .unwrap();
     let stats = core.store.mark_played(1, 7).unwrap().unwrap();
-    core.update_track_stats(1, stats).unwrap();
+    core.update_track_stats(1, stats);
     core.command(Command::EditTrack {
         track_id: 2,
         title: Some("Unrelated title".into()),

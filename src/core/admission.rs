@@ -380,7 +380,7 @@ impl Core {
             worker: Some(worker),
         });
         self.next_scan_id = next_id;
-        self.project_scan();
+        self.project_active_scan();
         Ok(id)
     }
 
@@ -393,8 +393,7 @@ impl Core {
     }
 
     fn retain_external(&mut self, status: ScanTaskStatus) {
-        self.retain_scan_outcome(status, rivu_protocol::model::MediaTaskOwner::Queue);
-        self.project_scan();
+        self.retain_scan_outcome(status, MediaTaskOwner::Queue);
         self.publish();
     }
 
@@ -487,7 +486,7 @@ impl Core {
         }));
         task.finished = finished;
         self.active_external_admission = Some(task);
-        self.project_scan();
+        self.project_active_scan();
         self.publish();
     }
 
@@ -583,7 +582,7 @@ impl Core {
                 {
                     task.status.progress = progress;
                     task.status.message = "Reading external audio files…".into();
-                    self.project_scan();
+                    self.project_active_scan();
                     self.publish();
                 }
             }

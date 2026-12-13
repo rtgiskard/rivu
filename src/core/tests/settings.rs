@@ -420,6 +420,13 @@ fn desktop_subscriptions_filter_clock_and_management_but_retain_owner_changes() 
             false,
         ),
         (
+            "audio source generation only",
+            |s| s.transport.generation += 1,
+            false,
+            false,
+            false,
+        ),
+        (
             "track metadata",
             |s| Arc::make_mut(s.state.current_track.as_mut().unwrap()).title = "Renamed".into(),
             false,

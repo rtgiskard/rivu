@@ -228,7 +228,7 @@ impl Core {
                         self.queue_mutation_committed(QueueRefresh::Projection)?;
                     }
                     CollectionDestination::Playlist { playlist_id, .. } => {
-                        self.invalidate_playlist_members(&[playlist_id])?;
+                        self.invalidate_playlist_members(&[playlist_id]);
                     }
                 }
             }
@@ -485,7 +485,7 @@ impl Core {
             } => {
                 self.check_playlist_entry_revision(playlist_id, expected_revision)?;
                 if self.store.deduplicate_playlist(playlist_id)? {
-                    self.invalidate_playlist_members(&[playlist_id])?;
+                    self.invalidate_playlist_members(&[playlist_id]);
                 }
             }
             Command::DeletePlaylist { playlist_id } => self.delete_playlist(playlist_id)?,
@@ -513,7 +513,7 @@ impl Core {
                     &track_ids,
                     other_tracks.then_some(self.preferences.settings().library_roots.as_slice()),
                 )? {
-                    self.invalidate_playlist_members(&[playlist_id])?;
+                    self.invalidate_playlist_members(&[playlist_id]);
                 }
             }
             Command::InsertPlaylist {
@@ -527,7 +527,7 @@ impl Core {
                     .store
                     .insert_playlist_tracks(playlist_id, &track_ids, index)?
                 {
-                    self.invalidate_playlist_members(&[playlist_id])?;
+                    self.invalidate_playlist_members(&[playlist_id]);
                 }
             }
             Command::InsertPlaylistSources {
@@ -546,7 +546,7 @@ impl Core {
                     other_tracks.then_some(self.preferences.settings().library_roots.as_slice()),
                     index,
                 )? {
-                    self.invalidate_playlist_members(&[playlist_id])?;
+                    self.invalidate_playlist_members(&[playlist_id]);
                 }
             }
             Command::RemovePlaylistEntry { entry_id } => self.remove_playlist_entry(entry_id)?,
@@ -637,7 +637,7 @@ impl Core {
             }
             Command::DismissScanResult => {
                 if !self.state.system.scanning {
-                    self.state.scan_owner = None;
+                    self.state.system.scan_owner = None;
                     self.state.system.scan_progress = None;
                     self.state.system.scan_task_id = None;
                     self.state.system.scan_message.clear();

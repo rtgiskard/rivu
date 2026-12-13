@@ -79,14 +79,14 @@ impl Core {
         track_ids: Vec<i64>,
     ) -> Result<()> {
         if self.store.add_playlist(playlist_id, &track_ids)? {
-            self.invalidate_playlist_members(&[playlist_id])?;
+            self.invalidate_playlist_members(&[playlist_id]);
         }
         Ok(())
     }
 
     pub(in crate::core) fn remove_playlist_entry(&mut self, entry_id: i64) -> Result<()> {
         let playlist_id = self.store.remove_playlist_entry(entry_id)?;
-        self.invalidate_playlist_members(&[playlist_id])?;
+        self.invalidate_playlist_members(&[playlist_id]);
         Ok(())
     }
 
@@ -161,9 +161,9 @@ impl Core {
         self.update_playlist_count(self.state.library.playlist_total.checked_sub(1))
     }
 
-    pub(in crate::core) fn invalidate_playlist_members(&mut self, ids: &[i64]) -> Result<()> {
+    pub(in crate::core) fn invalidate_playlist_members(&mut self, ids: &[i64]) {
         if ids.is_empty() {
-            return Ok(());
+            return;
         }
         self.state.library.playlist_revision = self.state.library.playlist_revision.wrapping_add(1);
         self.state.library.duplicate_members_revision = self
@@ -174,7 +174,6 @@ impl Core {
         for &playlist_id in ids {
             self.advance_playlist_entry_revision(playlist_id);
         }
-        Ok(())
     }
 
     fn update_playlist_count(&mut self, adjusted_total: Option<usize>) -> Result<()> {
@@ -221,7 +220,7 @@ impl Core {
     ) -> Result<()> {
         self.check_playlist_entry_revision(playlist_id, expected_revision)?;
         if self.store.remove_playlist_entries(playlist_id, entry_ids)? {
-            self.invalidate_playlist_members(&[playlist_id])?;
+            self.invalidate_playlist_members(&[playlist_id]);
         }
         Ok(())
     }

@@ -641,7 +641,7 @@ impl Core {
             worker,
             pending_save: None,
         });
-        self.project_scan();
+        self.project_active_scan();
         Ok(id)
     }
 
@@ -673,31 +673,12 @@ impl Core {
         })
     }
 
-    /// Presentation fields are projections; task status is the only result authority.
-    pub(in crate::core) fn project_scan(&mut self) {
+    pub(in crate::core) fn project_active_scan(&mut self) {
         if let Some(task) = &self.active_scan {
-            self.state.scan_owner = Some(task.owner);
-        } else if self.active_external_admission.is_some() {
-            self.state.scan_owner = Some(rivu_protocol::model::MediaTaskOwner::Queue);
-        }
-        self.state.system.scanning =
-            self.active_scan.is_some() || self.active_external_admission.is_some();
-        if let Some(status) = self
-            .active_scan
-            .as_ref()
-            .map(|task| &task.status)
-            .or_else(|| {
-                self.active_external_admission
-                    .as_ref()
-                    .map(|task| &task.status)
-            })
-            .or_else(|| self.scan_results.back())
-        {
-            self.state.system.scan_task_id = Some(status.id);
-            self.state.system.scan_progress = Some(status.progress.clone());
-            self.state.system.scan_message.clone_from(&status.message);
-        } else {
-            self.state.system.scan_task_id = None;
+            self.state.show_scan(task.owner, &task.status, true);
+        } else if let Some(task) = &self.active_external_admission {
+            self.state
+                .show_scan(MediaTaskOwner::Queue, &task.status, true);
         }
     }
 
@@ -721,7 +702,7 @@ impl Core {
         task.cancellation.cancel();
         if let Some(scan) = self.active_scan.as_mut().unwrap().pending_save.take() {
             self.begin_scan_save(scan);
-            self.project_scan();
+            self.project_active_scan();
         }
         Ok(())
     }
@@ -730,6 +711,8 @@ impl Core {
         match event {
             ScanEvent::Projections { demand, prepared } => {
                 self.complete_projection_recovery(demand, prepared);
+                self.publish();
+                return;
             }
             ScanEvent::KnownSources { id, paths, reply } => {
                 let result = (|| {
@@ -763,16 +746,8 @@ impl Core {
             ScanEvent::Finished(scan) => self.begin_scan_save(scan),
             ScanEvent::Saved(saved) => self.complete_saved_scan(saved),
         }
-        self.project_scan();
+        self.project_active_scan();
         self.publish();
-    }
-
-    fn retain_scan_result(&mut self, status: ScanTaskStatus) {
-        if self.scan_results.len() == MAX_RETAINED_SCAN_RESULTS {
-            self.scan_results.pop_front();
-        }
-        self.task_completed(TaskTarget::Scan { id: status.id });
-        self.scan_results.push_back(status);
     }
 
     pub(in crate::core) fn shutdown_scan(&mut self) {
@@ -809,7 +784,6 @@ impl Core {
             }
         }
         self.scan_rx.close();
-        self.project_scan();
     }
 
     pub(in crate::core) fn resume_pending_scan(&mut self) {
@@ -822,7 +796,7 @@ impl Core {
             .and_then(|task| task.pending_save.take())
         {
             self.begin_scan_save(scan);
-            self.project_scan();
+            self.project_active_scan();
             self.publish();
         }
     }
@@ -1036,9 +1010,8 @@ impl Core {
         mut status: ScanTaskStatus,
         owner: MediaTaskOwner,
     ) {
-        self.state.scan_owner = Some(owner);
         if let Some(error) = &status.error {
-            if owner == rivu_protocol::model::MediaTaskOwner::Library {
+            if owner == MediaTaskOwner::Library {
                 // The retained Library result is its error surface, not the
                 // unrelated window-global notification used by other features.
                 status.message.clone_from(error);
@@ -1046,7 +1019,12 @@ impl Core {
                 self.state.system.last_error = Some(error.clone());
             }
         }
-        self.retain_scan_result(status);
+        self.state.show_scan(owner, &status, false);
+        if self.scan_results.len() == MAX_RETAINED_SCAN_RESULTS {
+            self.scan_results.pop_front();
+        }
+        self.task_completed(TaskTarget::Scan { id: status.id });
+        self.scan_results.push_back(status);
     }
 }
 

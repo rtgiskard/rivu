@@ -441,7 +441,7 @@ impl Core {
         }))
         .then_some(impact.playlists.as_slice());
         self.accept_catalog_facts(impacts, tracks, playlists);
-        let playlists = self.invalidate_playlist_members(&impact.playlists);
+        self.invalidate_playlist_members(&impact.playlists);
         let catalog = self.refresh_catalog_projections();
         // Recover the committed scalar projection and selected track; a failed
         // refresh keeps dependent queue controls gated until recovery succeeds.
@@ -450,7 +450,7 @@ impl Core {
         } else {
             Ok(())
         };
-        let errors: Vec<_> = [history_cleanup, playlists, catalog, queue]
+        let errors: Vec<_> = [history_cleanup, catalog, queue]
             .into_iter()
             .filter_map(Result::err)
             .collect();
@@ -465,14 +465,15 @@ impl Core {
         i64::try_from(play_count).context("play count exceeds SQLite integer range")?;
         self.flush_deferred_playback()?;
         let stats = self.store.set_play_count(track_id, play_count)?;
-        self.update_track_stats(track_id, stats)
+        self.update_track_stats(track_id, stats);
+        Ok(())
     }
 
     pub(in crate::core) fn update_track_stats(
         &mut self,
         track_id: i64,
         stats: crate::store::TrackStats,
-    ) -> Result<()> {
+    ) {
         if stats.queue {
             self.advance_queue_revision();
         }
@@ -496,6 +497,5 @@ impl Core {
             current.play_count = stats.play_count;
             current.last_played = stats.last_played;
         }
-        Ok(())
     }
 }

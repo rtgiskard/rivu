@@ -20,62 +20,6 @@ pub(super) enum BusinessEvent {
     Shutdown(CoreLifecycle),
 }
 
-struct PublicationChanges {
-    sections: StateSections,
-    mpris_service: bool,
-    mpris: bool,
-    #[cfg(feature = "gui")]
-    tray: bool,
-}
-
-impl PublicationChanges {
-    fn between(current: &CoreState, previous: &CoreState, sections: StateSections) -> Self {
-        let track_changed = match (&current.current_track, &previous.current_track) {
-            (Some(current), Some(previous)) => !Arc::ptr_eq(current, previous),
-            (None, None) => false,
-            _ => true,
-        };
-        let transport_changed = track_changed
-            || current.playback.status != previous.playback.status
-            || current.playback.shuffle != previous.playback.shuffle
-            || current.playback.repeat != previous.playback.repeat
-            || current.system.shutting_down != previous.system.shutting_down;
-        Self {
-            sections,
-            mpris_service: current.configuration.config.mpris_enabled
-                != previous.configuration.config.mpris_enabled
-                || current.system.shutting_down != previous.system.shutting_down,
-            mpris: transport_changed
-                || current.queue != previous.queue
-                || current.playback.volume != previous.playback.volume
-                || current.playback.speed != previous.playback.speed
-                || current.playback.duration != previous.playback.duration
-                || current.playback.seek_revision != previous.playback.seek_revision,
-            #[cfg(feature = "gui")]
-            tray: transport_changed
-                || rivu_presentation::navigation::Navigation::availability(
-                    &current.queue,
-                    &current.playback,
-                ) != rivu_presentation::navigation::Navigation::availability(
-                    &previous.queue,
-                    &previous.playback,
-                ),
-        }
-    }
-
-    fn includes(&self, interest: RevisionInterest) -> bool {
-        match interest {
-            RevisionInterest::Sections(sections) => {
-                !self.sections.intersection(sections).is_empty()
-            }
-            RevisionInterest::MprisService => self.mpris_service,
-            RevisionInterest::Mpris => self.mpris,
-            #[cfg(feature = "gui")]
-            RevisionInterest::Tray => self.tray,
-        }
-    }
-}
-
 impl Core {
     /// Event waiting and state transitions stay on the same dedicated owner.
     /// The shared runtime only drives I/O, timers and independent long jobs.
@@ -397,10 +341,29 @@ impl Core {
     }
 
     pub(super) fn dispatch_request(&mut self, request: Request) {
-        let recover = matches!(
-            &request.operation,
-            Operation::Query { .. } | Operation::Command(_)
-        );
+        let recover = match &request.operation {
+            Operation::Query { query, ticket } => {
+                if request
+                    .reply
+                    .as_ref()
+                    .is_none_or(oneshot::Sender::is_canceled)
+                {
+                    return;
+                }
+                if ticket.as_ref().is_some_and(|ticket| !ticket.is_current()) {
+                    if let Some(reply) = request.reply {
+                        let _ = reply.send(CoreResponse::Query(QueryResponse {
+                            revisions: self.state.query_revisions_for(query),
+                            result: Err(QueryError::Cancelled),
+                        }));
+                    }
+                    return;
+                }
+                true
+            }
+            Operation::Command(_) => true,
+            _ => false,
+        };
         self.projections.request_attempts = recover.then(projections::ProjectionAttempts::default);
         self.apply_request(request);
         if recover {
@@ -425,7 +388,6 @@ impl Core {
                     )
                     && !self.database_maintenance_active()
                     && !self.database_unavailable
-                    && ticket.as_ref().is_none_or(QueryTicket::is_current)
                 {
                     // Reconcile selection and publish before capturing the read's
                     // revisions or allowing its reply to expose committed rows.
@@ -448,7 +410,6 @@ impl Core {
                     ) || matches!(&query, Query::PlaylistEntry { .. }))
                     && !self.database_maintenance_active()
                     && !self.database_unavailable
-                    && ticket.as_ref().is_none_or(QueryTicket::is_current)
                 {
                     // Capture query versions only after their authority is ready.
                     if let Err(error) = self.recover_playlist_tokens() {
@@ -469,7 +430,6 @@ impl Core {
                         .state
                         .current_track()
                         .is_some_and(|track| track.id == *track_id)
-                    && ticket.as_ref().is_none_or(QueryTicket::is_current)
                     && let Err(error) = self.recover_current_track_on_demand()
                 {
                     if let Some(reply) = request.reply {
@@ -699,71 +659,7 @@ impl Core {
             .processing_selection
             .filter(|_| !self.preferences.settings().processing_bypassed);
         self.state.source_generation = self.transport.generation;
-        self.state.system.revision = self.state.system.revision.wrapping_add(1);
-        let changes = {
-            let mut shared = self.shared.write();
-            if self.state.configuration.config.mpris_enabled
-                && !shared.configuration.config.mpris_enabled
-            {
-                self.state.mpris_enable_generation =
-                    self.state.mpris_enable_generation.wrapping_add(1);
-            }
-            shared.mpris_enable_generation = self.state.mpris_enable_generation;
-            let changed = self.state.changed_sections(&shared);
-            let changes = PublicationChanges::between(&self.state, &shared, changed);
-            let revisions = &mut self.state.revisions;
-            if changed.playback {
-                revisions.playback = revisions.playback.wrapping_add(1);
-            }
-            if changed.current_track {
-                revisions.current_track = revisions.current_track.wrapping_add(1);
-            }
-            if changed.queue {
-                revisions.queue = revisions.queue.wrapping_add(1);
-            }
-            if changed.library {
-                revisions.library = revisions.library.wrapping_add(1);
-            }
-            if changed.system {
-                revisions.system = revisions.system.wrapping_add(1);
-            }
-            if changed.configuration {
-                revisions.configuration = revisions.configuration.wrapping_add(1);
-            }
-            if changed.processing {
-                revisions.processing = revisions.processing.wrapping_add(1);
-            }
-            if changed.playback {
-                shared.playback = self.state.playback.clone();
-                shared.processing_audition = self.state.processing_audition;
-                shared.processing_selection = self.state.processing_selection;
-            }
-            if changed.current_track {
-                shared.source_generation = self.state.source_generation;
-                shared.current_track = self.state.current_track.clone();
-            }
-            if changed.queue {
-                shared.queue = self.state.queue.clone();
-            }
-            if changed.library {
-                shared.library = self.state.library.clone();
-            }
-            if changed.system {
-                shared.system = self.state.system.clone();
-                shared.scan_owner = self.state.scan_owner;
-            } else {
-                // Publication advances even without a System section change.
-                shared.system.revision = self.state.system.revision;
-            }
-            if changed.processing {
-                shared.processing = self.state.processing.clone();
-            }
-            if changed.configuration {
-                shared.configuration = self.state.configuration.clone();
-            }
-            shared.revisions = *revisions;
-            changes
-        };
+        let changes = self.state.publish_to(&mut self.shared.write());
         self.flush_task_completions();
         if !changes.sections.is_empty() {
             self.revision_updates.write().retain(|subscriber| {
