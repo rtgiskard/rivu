@@ -630,7 +630,11 @@ spatial scales; root-to-tip pulses follow rises in energy, not beat estimates.
 Fractal Flow uses three spatial scales of a deterministic curl field. Bands
 deform the field rather than steering independent random particles. Trails fade
 and taper; boundary respawns discard old points rather than connecting opposite
-edges. The fixed particle history is allocated on the first valid audio frame.
+edges. All visible Flow panels share one field. Their short edges set a common
+world scale up to a 4:1 aspect ratio in either orientation. More extreme views
+crop the short axis. Simulation covers the union of the views, with 96 to 144
+trails. The next animation tick populates newly exposed areas. Resizing during
+pause only changes the projection of the frozen trails.
 
 Both styles take band power from the stereo FFT bins with window-energy normalization,
 not from summed dB values or maximum-pooled display bands. Opposite-phase
@@ -652,8 +656,11 @@ do not request band-power analysis. Real sample gaps reset simulation; sparse
 publications alone do not. Scene and final-drawing retention follow
 link:22_cache.adoc#resource-boundaries[Resource boundaries].
 
-Fractal Beams and Flow use widening translucent strokes for glow. Three ordered
-layers share segment endpoints. Once all strokes fall below visible strength,
+Fractal Beams uses a centered square HDR target up to 1536 pixels per side.
+Flow fills each panel with a rectangular target capped at 1.5 million pixels
+and 2048 pixels per edge. Sparks follow branch pulses, while softer
+motes follow the fading Flow trails. Both use the three-level Bloom chain
+when enabled. Once all strokes fall below visible strength,
 the empty drawing is retained without repeated GPU publication or repaint;
 simulation continues so renewed audio can reveal the evolving scene.
 Fixed topology, particle history and pulse slots bound storage; Flow integrates

@@ -7,11 +7,13 @@
 use super::fractal_renderer::{Drive, LightSegment};
 use std::f32::consts::TAU;
 
-const PARTICLES: usize = 96;
+const BASE_PARTICLES: usize = 96;
+const MAX_PARTICLES: usize = 144;
+pub(super) const MAX_EXTENT: f32 = 4.0;
 const TRAIL_POINTS: usize = 24;
 // Reserve one of the 24 points for the continuously moving head.
 const HISTORY_POINTS: usize = TRAIL_POINTS - 1;
-const MAX_SEGMENTS: usize = PARTICLES * (TRAIL_POINTS - 1);
+pub(super) const MAX_SEGMENTS: usize = MAX_PARTICLES * HISTORY_POINTS;
 const SAMPLE_INTERVAL: f32 = 1.0 / 40.0;
 const SEED: u32 = 0x61c8_4f23;
 
@@ -33,23 +35,35 @@ struct Particle {
 }
 
 impl Particle {
-    fn seeded(index: usize, generation: u32) -> Self {
+    fn seeded(index: usize, generation: u32, extent: [f32; 2]) -> Self {
         // Stratified initial coverage, with repeatable jitter rather than a
         // clump at the origin. Respawns use the same deterministic seed family.
         let seed = SEED
             .wrapping_add((index as u32).wrapping_mul(0x9e37_79b9))
             .wrapping_add(generation.wrapping_mul(0x85eb_ca6b));
+        let u = unit_hash(seed);
+        let v = unit_hash(seed ^ 0xa511_e9b3);
         let position = if generation == 0 {
-            [
-                -0.9 + ((index % 12) as f32 + unit_hash(seed)) * 1.8 / 12.0,
-                -0.9 + ((index / 12) as f32 + unit_hash(seed ^ 0xa511_e9b3)) * 1.8 / 8.0,
-            ]
+            let x = ((index % 12) as f32 + u) / 6.0 - 1.0;
+            let y = ((index / 12) as f32 + v) / 4.0 - 1.0;
+            [x * 0.9, y * 0.9]
         } else {
-            [
-                (unit_hash(seed) * 2.0 - 1.0) * 0.88,
-                (unit_hash(seed ^ 0xa511_e9b3) * 2.0 - 1.0) * 0.88,
-            ]
+            // Sample the union by area. The corners between a portrait and
+            // a landscape panel are invisible in both views.
+            let [w, h] = extent;
+            let region = unit_hash(seed ^ 0x49d4_b65b) * (w + h - 1.0);
+            if region < 1.0 {
+                [(2.0 * u - 1.0) * 0.88, (2.0 * v - 1.0) * 0.88]
+            } else if region < w {
+                strip_point(0, 1.0, w, u, v)
+            } else {
+                strip_point(1, 1.0, h, u, v)
+            }
         };
+        Self::at(index, generation, position)
+    }
+
+    fn at(index: usize, generation: u32, position: [f32; 2]) -> Self {
         let mut particle = Self {
             position,
             history: [TrailPoint::default(); HISTORY_POINTS],
@@ -79,7 +93,10 @@ impl Particle {
 
 pub(super) struct Scene {
     // One fixed history allocation on style selection, never copied with scene control state.
-    particles: Box<[Particle; PARTICLES]>,
+    particles: Vec<Particle>,
+    extent: [f32; 2],
+    seeded_extent: [f32; 2],
+    next_replacement: usize,
     phases: [f32; 3],
     energy: f32,
     pulse: f32,
@@ -89,13 +106,85 @@ pub(super) struct Scene {
 
 impl Scene {
     pub(super) fn new() -> Self {
+        let mut particles = Vec::with_capacity(MAX_PARTICLES);
+        particles.extend((0..BASE_PARTICLES).map(|i| Particle::seeded(i, 0, [1.; 2])));
         Self {
-            particles: Box::new(std::array::from_fn(|index| Particle::seeded(index, 0))),
+            particles,
+            extent: [1.; 2],
+            seeded_extent: [1.; 2],
+            next_replacement: 0,
             phases: [0.0; 3],
             energy: 0.0,
             pulse: 0.0,
             head_light: 0.0,
             segments: Vec::with_capacity(MAX_SEGMENTS),
+        }
+    }
+
+    // Applied only on a simulation tick. Resizing a paused view reprojects
+    // the previous drawing without touching the particles or their clocks.
+    pub(super) fn resize(&mut self, extent: [f32; 2]) {
+        if self.extent == extent {
+            return;
+        }
+        if extent[0] < self.extent[0] || extent[1] < self.extent[1] {
+            self.particles.retain(|p| inside(p.position, extent));
+        }
+        self.extent = extent;
+        let extra = (extent[0] - 1.) + (extent[1] - 1.);
+        let outer = ((32. * extra).round() as usize).min(MAX_PARTICLES - BASE_PARTICLES);
+        let count = BASE_PARTICLES + outer;
+        self.particles.truncate(count);
+
+        // Accumulate narrow strips until they earn a particle. Rounding each
+        // drag event separately would leave the edges empty at the cap.
+        let mut slots = [0; 2];
+        for axis in 0..2 {
+            let start = &mut self.seeded_extent[axis];
+            *start = start.min(extent[axis]);
+            if extent[axis] > *start {
+                let share = outer as f32 * (extent[axis] - *start) / extra;
+                // At capacity wait for a full slot before displacing a live trail.
+                slots[axis] = if count == MAX_PARTICLES {
+                    share.floor()
+                } else {
+                    share.round()
+                } as usize;
+            }
+        }
+        // A simultaneous shrink can discard more trails than the new strips need.
+        let retained = count - slots.iter().sum::<usize>().min(outer);
+        self.particles
+            .extend((self.particles.len()..retained).map(|i| Particle::seeded(i, 1, extent)));
+        for (axis, slots) in slots.into_iter().enumerate() {
+            if slots == 0 {
+                continue;
+            }
+            let start = std::mem::replace(&mut self.seeded_extent[axis], extent[axis]);
+            for _ in 0..slots {
+                let index = if self.particles.len() < count {
+                    self.particles.len()
+                } else {
+                    // Rotate through spare slots so the last strip survives the next drag.
+                    let slot = self.next_replacement % outer;
+                    self.next_replacement = slot + 1;
+                    BASE_PARTICLES + slot
+                };
+                let seed = SEED.wrapping_add(index as u32);
+                let pos = strip_point(
+                    axis,
+                    start,
+                    extent[axis],
+                    unit_hash(seed),
+                    unit_hash(seed ^ 0xa511_e9b3),
+                );
+                let particle = Particle::at(index, 0, pos);
+                if index == self.particles.len() {
+                    self.particles.push(particle);
+                } else {
+                    self.particles[index] = particle;
+                }
+            }
         }
     }
 
@@ -147,9 +236,10 @@ impl Scene {
                 particle.position[0] + velocity[0] * travel,
                 particle.position[1] + velocity[1] * travel,
             ];
-            if next.iter().any(|coordinate| coordinate.abs() > 1.0) {
+            if !inside(next, self.extent) {
                 // Never connect opposite edges (or a new seed) with a trail.
-                *particle = Particle::seeded(index, particle.generation.wrapping_add(1));
+                *particle =
+                    Particle::seeded(index, particle.generation.wrapping_add(1), self.extent);
                 particle.history[0].light = self.head_light;
                 continue;
             }
@@ -197,6 +287,17 @@ impl Scene {
             }
         }
     }
+}
+
+fn strip_point(axis: usize, start: f32, end: f32, u: f32, v: f32) -> [f32; 2] {
+    let across = 2.0 * u - 1.0;
+    let mut point = [2.0 * v - 1.0; 2];
+    point[axis] = across.signum() * (start + across.abs() * (end - start));
+    point
+}
+
+fn inside([x, y]: [f32; 2], [w, h]: [f32; 2]) -> bool {
+    x.abs() <= w && y.abs() <= h && (x.abs() <= 1. || y.abs() <= 1.)
 }
 
 fn unit_hash(mut value: u32) -> f32 {
@@ -356,6 +457,79 @@ mod tests {
         }
         assert_eq!(scene.segments.capacity(), capacity);
         assert_eq!(scene.segments.as_ptr(), storage);
+    }
+
+    #[test]
+    fn turning_a_wide_view_populates_new_edges_at_the_particle_limit() {
+        let mut scene = Scene::new();
+        scene.resize([MAX_EXTENT, 1.]);
+        scene.resize([1., MAX_EXTENT]);
+        assert!(scene.particles.iter().all(|p| p.position[0].abs() <= 1.));
+        assert!(scene.particles.iter().any(|p| p.position[1].abs() > 2.));
+        scene.resize([MAX_EXTENT, MAX_EXTENT]);
+        for axis in 0..2 {
+            assert!(scene.particles.iter().any(|p| p.position[axis].abs() > 2.));
+        }
+    }
+
+    #[test]
+    fn gradual_widening_at_capacity_keeps_trails_across_the_new_area() {
+        let mut scene = Scene::new();
+        scene.resize([2.5, 1.]);
+        for step in 251..=400 {
+            scene.resize([step as f32 / 100., 1.]);
+        }
+        for sign in [-1., 1.] {
+            assert!(
+                scene
+                    .particles
+                    .iter()
+                    .any(|p| (1.0..2.5).contains(&(p.position[0] * sign)))
+            );
+            for start in [2.5, 3., 3.5] {
+                assert!(
+                    scene
+                        .particles
+                        .iter()
+                        .any(|p| (start..start + 0.5).contains(&(p.position[0] * sign)))
+                );
+            }
+        }
+        assert_eq!(scene.particles.len(), MAX_PARTICLES);
+    }
+
+    #[test]
+    fn widening_and_adding_a_portrait_view_preserve_the_common_field() {
+        let mut scene = Scene::new();
+        for _ in 0..24 {
+            scene.advance(STEP, active());
+        }
+        let center = scene.particles.clone();
+        scene.resize([2., 1.]);
+        assert_eq!(&scene.particles[..center.len()], center);
+        for sign in [-1., 1.] {
+            assert!(scene.particles.iter().any(|p| p.position[0] * sign > 1.));
+        }
+        scene.resize([2., 2.]);
+        assert_eq!(&scene.particles[..center.len()], center);
+        for sign in [-1., 1.] {
+            assert!(scene.particles.iter().any(|p| p.position[1] * sign > 1.));
+        }
+        for _ in 0..480 {
+            scene.advance(STEP, active());
+            for particle in &scene.particles {
+                let [x, y] = particle.position.map(f32::abs);
+                assert!(x.max(y) <= 2. && x.min(y) <= 1.);
+            }
+        }
+        scene.resize([1., 1.]);
+        assert!(
+            scene
+                .particles
+                .iter()
+                .all(|p| p.position.iter().all(|v| v.abs() <= 1.))
+        );
+        assert_eq!(scene.particles.len(), BASE_PARTICLES);
     }
 
     #[test]

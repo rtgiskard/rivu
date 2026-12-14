@@ -275,7 +275,7 @@ Current application/GPU responsibilities are:
 |GPUI executes the ribbon, particle and optional Bloom passes on its own device and composites the result directly from a GPU texture. Only the uniform block and placement data cross from CPU to GPU.
 |Fractal Beams/Flow
 |Simulation, trajectories and accepted-audio-time advancement
-|Shared segment endpoints, intensity/color groups and layer parameters; instanced expansion
+|Packed endpoints, intensity and tone. GPUI expands line and particle instances, applies optional Bloom and composites a transparent texture.
 |Spectrogram
 |Bounded history, time-bucket max pooling, axis identity and discontinuities
 |Values, actual time intervals and sampling parameters; geometry and coloring

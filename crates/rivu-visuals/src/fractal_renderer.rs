@@ -1,14 +1,21 @@
 //! Shared generative light views with accepted targets and display-clocked simulation.
-use super::{fractal_beams, fractal_flow, palette::mix_rgb, spectral_waves};
+use super::{fractal_beams, fractal_flow, spectral_waves};
 use crate::VisualLabels;
 use crate::VisualParameters;
 use gpui::{
-    AnyElement, App, Bounds, GpuFrame, GpuLimits, GpuPalette, GpuSegment, GpuSource,
-    GpuStrokeLayer, Pixels, TextAlign, Window, canvas, div, fill, point, prelude::*, px, rgb, size,
+    AnyElement, App, Bounds, Pixels, TextAlign, Window, canvas, div, fill, point, prelude::*, px,
+    rgb, size,
 };
 use rivu_analysis::{AnalysisFrame, AnalysisSettings};
 use rivu_format::config::{AudioVisualizerOptions, AudioVisualizerStyle};
-use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::{Rc, Weak},
+    sync::Arc,
+    time::Duration,
+};
+
+mod gpu;
 
 const MIN_VISIBLE_STRENGTH: f32 = 0.015;
 
@@ -77,6 +84,9 @@ pub(super) struct FractalRenderer {
 }
 
 struct FractalState {
+    // Each visible Flow canvas owns its extent. Cached panels keep their
+    // measurement and removed panels expire with GPUI's keyed state.
+    flow_views: Vec<Weak<Cell<[f32; 2]>>>,
     guide_labels: Option<[gpui::SharedString; 7]>,
     style: AudioVisualizerStyle,
     visible: bool,
@@ -94,9 +104,7 @@ struct FractalState {
     drive: Drive,
     previous_energy: f32,
     scene: Option<Scene>,
-    gpu_frame: Option<Arc<GpuFrame>>,
-    gpu_palette: Option<Arc<GpuPalette>>,
-    gpu_segments: Vec<GpuSegment>,
+    gpu_frame: Option<Arc<gpu::Frame>>,
     gpu_error_reported: bool,
     retained: bool,
 }
@@ -108,6 +116,7 @@ impl FractalRenderer {
         Self {
             data: Rc::new(RefCell::new(FractalState {
                 guide_labels: None,
+                flow_views: Vec::new(),
                 style,
                 visible: true,
                 background: config.visualization_background.rgb(),
@@ -128,8 +137,6 @@ impl FractalRenderer {
                 previous_energy: 0.0,
                 scene: None,
                 gpu_frame: None,
-                gpu_palette: None,
-                gpu_segments: Vec::new(),
                 gpu_error_reported: false,
                 retained: false,
             })),
@@ -151,9 +158,6 @@ impl FractalRenderer {
             || data.background != config.visualization_background.rgb()
             || data.sensitivity != config.reactive_sensitivity
             || data.db_range != config.reactive_db_range();
-        if appearance_changed {
-            data.gpu_palette = None;
-        }
         data.settings = settings;
         data.colors = colors;
         data.background = config.visualization_background.rgb();
@@ -232,7 +236,10 @@ impl FractalRenderer {
             .child(
                 canvas(
                     |_, _, _| (),
-                    move |bounds, _, window, cx| data.borrow().paint(bounds, options, window, cx),
+                    move |bounds, _, window, cx| {
+                        data.borrow_mut()
+                            .paint(bounds, panel_id, options, window, cx)
+                    },
                 )
                 .size_full(),
             )
@@ -251,8 +258,6 @@ impl FractalState {
 
     fn retire(&mut self) {
         self.scene = None;
-        self.gpu_segments = Vec::new();
-        self.gpu_palette = None;
         self.last_time = None;
         self.last_presentation_time = None;
         self.target = Drive::default();
@@ -265,7 +270,6 @@ impl FractalState {
     fn reset(&mut self) {
         self.gpu_frame = None;
         self.retained = false;
-        self.gpu_segments.clear();
         self.source = None;
         self.last_time = None;
         self.last_presentation_time = None;
@@ -359,9 +363,9 @@ impl FractalState {
         if let Some(Scene::Waves(scene)) = &self.scene {
             return scene.lit();
         }
-        self.gpu_frame.as_ref().is_some_and(|frame| {
-            matches!(frame.content(), gpui::GpuContent::Segments { segments, .. } if !segments.is_empty())
-        })
+        self.gpu_frame
+            .as_ref()
+            .is_some_and(|frame| !frame.lines.is_empty())
     }
 
     fn animate(&mut self, presentation_time: Duration) -> bool {
@@ -387,7 +391,17 @@ impl FractalState {
     }
 
     fn advance(&mut self, elapsed: f32) {
-        let step_rate = if self.style == AudioVisualizerStyle::FractalFlow {
+        let step_rate = if let Some(Scene::Flow(scene)) = &mut self.scene {
+            let mut extent = [1.0_f32; 2];
+            self.flow_views.retain(|view| {
+                let Some(view) = view.upgrade() else {
+                    return false;
+                };
+                let [w, h] = view.get();
+                extent = [extent[0].max(w), extent[1].max(h)];
+                true
+            });
+            scene.resize(extent);
             120.0
         } else {
             10.0
@@ -444,10 +458,15 @@ impl FractalState {
             }
             return;
         }
-        let result = self.publication();
+        let result = gpu::Frame::new(
+            self.style == AudioVisualizerStyle::FractalFlow,
+            self.scene.as_ref().expect("published scene").segments(),
+            self.colors,
+            self.bloom,
+        );
         match result {
             Ok(frame) => {
-                self.gpu_frame = Some(frame);
+                self.gpu_frame = Some(Arc::new(frame));
                 if self.visible && self.last_time.is_some() {
                     self.retained = false;
                 }
@@ -465,106 +484,10 @@ impl FractalState {
         }
     }
 
-    fn publication(&mut self) -> anyhow::Result<Arc<GpuFrame>> {
-        // Flow has 96 * 23 lines and Beams 3 * 63 * 4.
-        const MAX_SEGMENTS: usize = 96 * 23;
-        let palette = if let Some(palette) = &self.gpu_palette {
-            palette.clone()
-        } else {
-            let colors: [[f32; 4]; 27] = std::array::from_fn(|index| {
-                let pass = index / 9;
-                let group = index % 9;
-                let mut color = mix_rgb(self.colors[0], self.colors[1], (group / 3) as f32 * 0.5);
-                if self.style != AudioVisualizerStyle::FractalFlow && pass == 2 {
-                    color = mix_rgb(color, 0xffffff, [0.0, 0.28, 0.62][group % 3]);
-                }
-                let alpha = [0.045 * self.bloom, 0.15 * self.bloom, 0.9][pass]
-                    * ((group % 3) as f32 + 0.5)
-                    / 3.0;
-                [
-                    ((color >> 16) & 255) as f32 / 255.0,
-                    ((color >> 8) & 255) as f32 / 255.0,
-                    (color & 255) as f32 / 255.0,
-                    alpha,
-                ]
-            });
-            let palette = GpuPalette::new(&colors, 27)?;
-            self.gpu_palette = Some(palette.clone());
-            palette
-        };
-        let segments = self.scene.as_ref().expect("published scene").segments();
-        let group = |s: &LightSegment| s.tone * 3 + ((s.strength * 3.0) as usize).min(2);
-        let mut counts = [0usize; 9];
-        for segment in segments
-            .iter()
-            .filter(|s| s.strength >= MIN_VISIBLE_STRENGTH)
-        {
-            counts[group(segment)] += 1;
-        }
-        let count: usize = counts.iter().sum();
-        anyhow::ensure!(count <= MAX_SEGMENTS, "Fractal segment capacity exceeded");
-        self.gpu_segments.resize(
-            count,
-            GpuSegment {
-                endpoints: [0.0; 4],
-                color: 0,
-            },
-        );
-        let mut offsets = [0usize; 9];
-        for index in 1..9 {
-            offsets[index] = offsets[index - 1] + counts[index - 1];
-        }
-        for segment in segments
-            .iter()
-            .filter(|s| s.strength >= MIN_VISIBLE_STRENGTH)
-        {
-            let index = group(segment);
-            self.gpu_segments[offsets[index]] = GpuSegment {
-                endpoints: [
-                    segment.from[0],
-                    segment.from[1],
-                    segment.to[0],
-                    segment.to[1],
-                ]
-                .map(|v| 0.5 + v * 0.47),
-                color: index as u32,
-            };
-            offsets[index] += 1;
-        }
-        let layers = [
-            GpuStrokeLayer {
-                width: 9.0,
-                palette_offset: 0,
-            },
-            GpuStrokeLayer {
-                width: 4.0,
-                palette_offset: 9,
-            },
-            GpuStrokeLayer {
-                width: 1.0,
-                palette_offset: 18,
-            },
-        ];
-        GpuFrame::segments(
-            &self.gpu_segments,
-            if self.bloom > 0.0 {
-                &layers
-            } else {
-                &layers[2..]
-            },
-            palette,
-            GpuLimits {
-                max_segments: MAX_SEGMENTS,
-                max_stroke_layers: 3,
-                max_palette_colors: 27,
-                ..Default::default()
-            },
-        )
-    }
-
     fn paint(
-        &self,
+        &mut self,
         bounds: Bounds<Pixels>,
+        panel_id: u64,
         options: AudioVisualizerOptions,
         window: &mut Window,
         cx: &mut App,
@@ -577,7 +500,20 @@ impl FractalState {
         if side < 24.0 {
             return;
         }
-        let scene_bounds = if self.style == AudioVisualizerStyle::SpectralWaves {
+        let aspect = if self.style == AudioVisualizerStyle::FractalFlow {
+            let aspect = flow_aspect([bounds.size.width, bounds.size.height].map(|v| v / px(1.)));
+            let extent = window.use_keyed_state(("flow-extent", panel_id), cx, |_, _| {
+                self.flow_views.retain(|v| v.strong_count() != 0);
+                let view = Rc::new(Cell::new([1.; 2]));
+                self.flow_views.push(Rc::downgrade(&view));
+                view
+            });
+            extent.read(cx).set(aspect);
+            aspect
+        } else {
+            [1.; 2]
+        };
+        let scene_bounds = if self.style != AudioVisualizerStyle::FractalBeams {
             bounds
         } else {
             Bounds::new(
@@ -596,13 +532,20 @@ impl FractalState {
                 window,
             );
         } else if let Some(frame) = &self.gpu_frame
-            && let Err(error) = window.paint_gpu(scene_bounds, GpuSource::Fixed(frame.clone()))
+            && !frame.lines.is_empty()
         {
-            eprintln!("rivu fractal GPU paint: {error:#}");
+            let slot =
+                window.use_keyed_state(("fractal", panel_id), cx, |_, _| None::<gpu::Surface>);
+            if let Err(error) = slot.update(cx, |slot, _| {
+                gpu::paint(slot, frame, scene_bounds, aspect, window)
+            }) {
+                eprintln!("rivu fractal GPU paint: {error:#}");
+            }
         }
         paint_scene_guides(
             self.guide_labels.as_ref().expect("localized guide labels"),
             scene_bounds,
+            aspect,
             options,
             self.background,
             window,
@@ -611,11 +554,19 @@ impl FractalState {
     }
 }
 
+// Visible half-extents in world units, independent of texture alignment.
+// Beyond the simulation limit the short axis is cropped.
+fn flow_aspect([w, h]: [f32; 2]) -> [f32; 2] {
+    let unit = w.min(h).max(w.max(h) / fractal_flow::MAX_EXTENT);
+    [w / unit, h / unit]
+}
+
 // All scenes use centered scene coordinates with +y down. These fixed
 // spatial references describe the drawing, never audio level or frequency.
 fn paint_scene_guides(
     labels: &[gpui::SharedString; 7],
     bounds: Bounds<Pixels>,
+    aspect: [f32; 2],
     options: AudioVisualizerOptions,
     background: u32,
     window: &mut Window,
@@ -632,22 +583,24 @@ fn paint_scene_guides(
         bounds.left() + bounds.size.width * 0.5,
         bounds.top() + bounds.size.height * 0.5,
     );
-    let scale_x = bounds.size.width * 0.47;
-    let scale_y = bounds.size.height * 0.47;
+    let half_width = bounds.size.width * 0.47;
+    let half_height = bounds.size.height * 0.47;
+    let scale_x = half_width / aspect[0];
+    let scale_y = half_height / aspect[1];
     if options.reference_lines {
         for coordinate in [-1.0, -0.5, 0.0, 0.5, 1.0] {
             let color = rgb(0xb1bbc5).alpha(if coordinate == 0.0 { 0.30 } else { 0.14 });
             window.paint_quad(fill(
                 Bounds::new(
-                    point(center.x + scale_x * coordinate, center.y - scale_y),
-                    size(px(1.0), scale_y * 2.0),
+                    point(center.x + scale_x * coordinate, center.y - half_height),
+                    size(px(1.0), half_height * 2.0),
                 ),
                 color,
             ));
             window.paint_quad(fill(
                 Bounds::new(
-                    point(center.x - scale_x, center.y + scale_y * coordinate),
-                    size(scale_x * 2.0, px(1.0)),
+                    point(center.x - half_width, center.y + scale_y * coordinate),
+                    size(half_width * 2.0, px(1.0)),
                 ),
                 color,
             ));
@@ -658,7 +611,7 @@ fn paint_scene_guides(
     }
     // Static text and the exact same transform as the scene; no per-frame format.
     for (text, x, y, align) in [
-        (labels[0].clone(), 0.0, -1.0, 0.5),
+        (labels[0].clone(), 0.0_f32, -1.0_f32, 0.5),
         (labels[1].clone(), -1.0, 0.0, 0.0),
         (labels[2].clone(), 0.0, 0.0, 0.5),
         (labels[3].clone(), 1.0, 0.0, 1.0),
@@ -666,6 +619,9 @@ fn paint_scene_guides(
         (labels[5].clone(), -1.0, 0.0, 0.0),
         (labels[6].clone(), -1.0, 1.0, 0.0),
     ] {
+        if x.abs() > aspect[0] || y.abs() > aspect[1] {
+            continue;
+        }
         let mut style = window.text_style();
         style.color = rgb(0xb1bbc5).into();
         let run = style.to_run(text.len());

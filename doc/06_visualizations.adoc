@@ -361,8 +361,9 @@ labels that would overlap. Available styles include
 * `fractal_beams` maps low-frequency energy to branch length, mids to bending,
   and highs to fine-branch intensity. Energy rises launch outward pulses;
   these are not detected beats.
-* `fractal_flow` maps low, mid, and high energy to filament motion;
-  energy rises brighten the trails.
+* `fractal_flow` maps low, mid, and high energy to filament motion.
+  Energy rises brighten the trails. Landscape and portrait panels show
+  different views of the same flow field, preserving the shape of each curl.
 * `spectral_waves` spreads low to high frequencies from left to right across
   the panel. Peaks ripple through luminous ribbons and drifting particles.
   Repeated strong attacks can curl the ribbons into a vortex. Bass drives

@@ -152,15 +152,12 @@ fn frame(time: u64) -> AnalysisFrame {
     }
 }
 
-fn publication(visual: &FractalRenderer) -> Arc<GpuFrame> {
+fn publication(visual: &FractalRenderer) -> Arc<gpu::Frame> {
     Arc::clone(visual.data.borrow().gpu_frame.as_ref().unwrap())
 }
 
-fn published_segments(frame: &GpuFrame) -> Vec<([f32; 4], u32)> {
-    let gpui::GpuContent::Segments { segments, .. } = frame.content() else {
-        panic!("expected fractal segments");
-    };
-    segments.iter().map(|s| (s.endpoints, s.color)).collect()
+fn published_segments(frame: &gpu::Frame) -> Vec<[u32; 2]> {
+    frame.lines.clone()
 }
 
 #[test]
@@ -223,7 +220,8 @@ fn response_and_background_refresh_do_not_inject_audio_or_animation() {
             accept(&reference, &frame(1050));
             let after = publication(&visual);
             assert!(!Arc::ptr_eq(&before, &after));
-            assert!(Arc::ptr_eq(before.palette(), after.palette()));
+            assert_eq!(before.colors, after.colors);
+            assert_eq!(before.bloom, after.bloom);
             if changes_drive {
                 assert!(visual.data.borrow().drive.energy < reference.data.borrow().drive.energy);
                 assert_ne!(
@@ -264,23 +262,9 @@ fn color_and_bloom_configuration_republishes_material_without_advancing_audio() 
             assert!(visual.configure_config(&config));
             let after = publication(&visual);
             assert!(!Arc::ptr_eq(&before, &after));
-            assert!(!Arc::ptr_eq(before.palette(), after.palette()));
-            assert_ne!(before.palette().colors(), after.palette().colors());
+            assert_ne!((before.colors, before.bloom), (after.colors, after.bloom));
             assert_eq!(published_segments(&before), published_segments(&after));
-            if change >= 2 {
-                let gpui::GpuContent::Segments { layers, .. } = after.content() else {
-                    panic!("expected fractal segments");
-                };
-                if config.reactive_bloom_intensity == 0.0 {
-                    assert_eq!(layers.len(), 1);
-                    assert_eq!(layers[0].width, 1.0);
-                    assert_eq!(layers[0].palette_offset, 18);
-                    assert!(after.palette().colors()[..18].iter().all(|c| c[3] == 0.0));
-                } else {
-                    assert_eq!(layers.len(), 3);
-                    assert!(after.palette().colors()[0][3] > before.palette().colors()[0][3]);
-                }
-            }
+            assert_eq!(after.bloom, config.reactive_bloom_intensity);
             assert!(!visual.configure_config(&config));
             accept(&visual, &frame(1000));
             assert!(Arc::ptr_eq(&after, &publication(&visual)));
@@ -331,21 +315,12 @@ fn paused_material_changes_preserve_geometry_and_resume_without_audio_replay() {
                 }
                 assert!(visual.configure_config(&config));
                 let after = publication(&visual);
-                assert_ne!(before.palette().colors(), after.palette().colors());
-                assert_eq!(after.palette().colors()[0][0..3], [1.0, 0.0, 0.0]);
+                assert_ne!((before.colors, before.bloom), (after.colors, after.bloom));
+                assert_eq!(after.colors[0], 0xff0000);
                 if change >= 1 {
-                    assert_eq!(after.palette().colors()[6][0..3], [0.0, 0.0, 1.0]);
+                    assert_eq!(after.colors[1], 0x0000ff);
                 }
-                if change >= 2 {
-                    let expected_alpha = 0.045 * config.reactive_bloom_intensity / 6.0;
-                    assert!((after.palette().colors()[0][3] - expected_alpha).abs() < 1e-7);
-                }
-                let gpui::GpuContent::Segments { layers, .. } = after.content() else {
-                    panic!("expected fractal segments");
-                };
-                assert_eq!(layers.len(), if change == 3 { 1 } else { 3 });
-                assert_eq!(layers.last().unwrap().width, 1.0);
-                assert_eq!(layers.last().unwrap().palette_offset, 18);
+                assert_eq!(after.bloom, config.reactive_bloom_intensity);
                 assert_eq!(published_segments(&after), drawing);
                 assert!(!visual.configure_config(&config));
                 assert!(!visual.animate(Duration::from_secs(60)));
@@ -375,10 +350,7 @@ fn paused_material_changes_preserve_geometry_and_resume_without_audio_replay() {
             reference.update(&resumed, resumed.sample_time);
             assert_eq!(visual.data.borrow().segments(), geometry);
             assert_eq!(visual.data.borrow().pending_onset, 0.0);
-            assert_eq!(
-                publication(&visual).palette().colors(),
-                material.palette().colors()
-            );
+            assert_eq!(publication(&visual).colors, material.colors);
             assert_eq!(published_segments(&publication(&visual)), drawing);
             assert!(!visual.animate(resumed.sample_time));
             assert!(visual.animate(resumed.sample_time + Duration::from_millis(16)));
@@ -387,10 +359,7 @@ fn paused_material_changes_preserve_geometry_and_resume_without_audio_replay() {
                 visual.data.borrow().segments(),
                 reference.data.borrow().segments()
             );
-            assert_eq!(
-                publication(&visual).palette().colors(),
-                material.palette().colors()
-            );
+            assert_eq!(publication(&visual).colors, material.colors);
         }
     }
 }
@@ -489,7 +458,6 @@ fn pause_and_inactive_tabs_keep_bounded_scenes_and_reanchor_without_onsets() {
             }
             let before = visual.data.borrow().segments().to_vec();
             let drawing = publication(&visual);
-            let capacity = visual.data.borrow().gpu_segments.capacity();
             for _ in 0..32 {
                 if inactive_tab {
                     visual.set_activity(true, false);
@@ -501,7 +469,6 @@ fn pause_and_inactive_tabs_keep_bounded_scenes_and_reanchor_without_onsets() {
                 assert_eq!(visual.data.borrow().segments(), before);
                 assert!(visual.data.borrow().scene.is_some());
                 assert!(Arc::ptr_eq(&drawing, &publication(&visual)));
-                assert_eq!(visual.data.borrow().gpu_segments.capacity(), capacity);
             }
             if inactive_tab {
                 visual.set_activity(true, true);
@@ -780,18 +747,13 @@ fn hidden_scenes_release_storage_and_only_valid_audio_recreates_them() {
         visual.set_activity(false, false);
         assert!(Arc::ptr_eq(&retained, &publication(&visual)));
         assert!(visual.data.borrow().scene.is_none());
-        assert_eq!(visual.data.borrow().gpu_segments.capacity(), 0);
-        assert!(visual.data.borrow().gpu_palette.is_none());
         let config = Config {
             effect_primary_color: "#ff0000".parse().unwrap(),
             reactive_bloom_intensity: 0.0,
             ..Config::default()
         };
         assert!(visual.configure_config(&config));
-        assert_eq!(
-            publication(&visual).palette().colors(),
-            retained.palette().colors()
-        );
+        assert_eq!(publication(&visual).colors, retained.colors);
         assert_eq!(
             published_segments(&publication(&visual)),
             published_segments(&retained)
@@ -816,10 +778,7 @@ fn hidden_scenes_release_storage_and_only_valid_audio_recreates_them() {
             visual.data.borrow().segments(),
             fresh.data.borrow().segments()
         );
-        assert_eq!(
-            publication(&visual).palette().colors(),
-            publication(&fresh).palette().colors()
-        );
+        assert_eq!(publication(&visual).colors, publication(&fresh).colors);
         assert_eq!(
             published_segments(&publication(&visual)),
             published_segments(&publication(&fresh))
