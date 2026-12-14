@@ -47,22 +47,34 @@ fn assert_command_round_trip(encoded: &mut Vec<u8>, command: Command) {
     );
 }
 
+fn assert_query_response_round_trip(encoded: &mut Vec<u8>, response: QueryResponse) {
+    let expected = serde_json::to_value(&response).unwrap();
+    encode_response_frame_into(&WireResponse::Query(response), encoded).unwrap();
+    let WireResponse::Query(decoded) = decode_response_frame(&encoded[4..]).unwrap() else {
+        panic!("expected query response");
+    };
+    assert_eq!(serde_json::to_value(decoded).unwrap(), expected);
+}
+
+fn state_round_trip(encoded: &mut Vec<u8>, response: StateResponse) -> StateResponse {
+    encode_response_frame_into(&WireResponse::State(wire_state(response)), encoded).unwrap();
+    let WireResponse::State(decoded) = decode_response_frame(&encoded[4..]).unwrap() else {
+        panic!("expected state response");
+    };
+    state_response(decoded)
+}
 fn assert_configuration_round_trip(
     config: Arc<rivu_format::config::ConfigSettings>,
     encoded: &mut Vec<u8>,
 ) {
-    let response = WireResponse::State(wire_state(StateResponse {
+    let response = StateResponse {
         configuration: Some(crate::model::ConfigurationState {
             config: Arc::clone(&config),
             config_path: "/test/config.toml".into(),
         }),
         ..Default::default()
-    }));
-    encode_response_frame_into(&response, encoded).unwrap();
-    let WireResponse::State(decoded) = decode_response_frame(&encoded[4..]).unwrap() else {
-        panic!("expected state response");
     };
-    let configuration = state_response(decoded).configuration.unwrap();
+    let configuration = state_round_trip(encoded, response).configuration.unwrap();
     assert_eq!(configuration.config.as_ref(), config.as_ref());
     assert_eq!(
         configuration.config_path,
@@ -74,15 +86,8 @@ fn assert_configuration_round_trip(
 fn master_bypass_wire_requires_explicit_boolean_and_preserves_direction() {
     for bypassed in [false, true] {
         let mut encoded = Vec::new();
-        encode_request_frame_into(
-            &WireRequest::Command(WireCommand::from(Command::ProcessingBypass { bypassed })),
-            &mut encoded,
-        )
-        .unwrap();
-        let WireRequest::Command(command) = decode_request_frame(&encoded[4..]).unwrap() else {
-            panic!("expected command");
-        };
-        assert!(matches!(Command::try_from(command).unwrap(),
+        let command = command_round_trip(&mut encoded, Command::ProcessingBypass { bypassed });
+        assert!(matches!(command,
             Command::ProcessingBypass { bypassed: actual } if actual == bypassed));
         let json = serde_json::json!({
             "command": "processing_bypass",
@@ -123,15 +128,7 @@ fn processing_toggle_intents_preserve_typed_targets_on_wire_and_json() {
         assert_eq!(serde_json::to_value(&command).unwrap(), json);
         assert!(matches!(serde_json::from_value::<Command>(json).unwrap(),
             Command::ToggleProcessing { target: actual } if actual == target));
-        encode_request_frame_into(
-            &WireRequest::Command(WireCommand::from(command)),
-            &mut encoded,
-        )
-        .unwrap();
-        let WireRequest::Command(wire) = decode_request_frame(&encoded[4..]).unwrap() else {
-            panic!("expected processing toggle");
-        };
-        assert!(matches!(Command::try_from(wire).unwrap(),
+        assert!(matches!(command_round_trip(&mut encoded, command),
             Command::ToggleProcessing { target: actual } if actual == target));
     }
     for json in [
@@ -552,12 +549,7 @@ fn playlist_group_requests_and_locations_round_trip_stable_identities() {
             )),
         ),
     };
-    let expected = serde_json::to_value(&response).unwrap();
-    encode_response_frame_into(&WireResponse::Query(response), &mut encoded).unwrap();
-    let WireResponse::Query(decoded) = decode_response_frame(&encoded[4..]).unwrap() else {
-        panic!("expected query response");
-    };
-    assert_eq!(serde_json::to_value(decoded).unwrap(), expected);
+    assert_query_response_round_trip(&mut encoded, response);
 }
 
 #[test]
@@ -768,13 +760,7 @@ fn library_root_responses_wire_round_trip_preserves_projection_and_revisions() {
             },
             result: Ok(result),
         };
-        let expected = serde_json::to_value(&response).unwrap();
-        let mut encoded = Vec::new();
-        encode_response_frame_into(&WireResponse::Query(response), &mut encoded).unwrap();
-        let WireResponse::Query(decoded) = decode_response_frame(&encoded[4..]).unwrap() else {
-            panic!("expected query response");
-        };
-        assert_eq!(serde_json::to_value(decoded).unwrap(), expected);
+        assert_query_response_round_trip(&mut Vec::new(), response);
     }
 }
 
@@ -976,22 +962,11 @@ fn partial_state_wire_round_trip_omits_unrequested_sections() {
             configuration: 5,
             processing: 6,
         },
-        playback: None,
-        current_track: None,
-        queue: None,
         library: Some(rivu_protocol::model::LibrarySnapshot::default()),
-        system: None,
-        configuration: None,
-        processing: None,
+        ..Default::default()
     };
     let revisions = response.revisions;
-    let mut encoded = Vec::new();
-    encode_response_frame_into(&WireResponse::State(wire_state(response)), &mut encoded).unwrap();
-    let response = decode_response_frame(&encoded[4..]).unwrap();
-    let WireResponse::State(state) = response else {
-        panic!("expected state")
-    };
-    let state = state_response(state);
+    let state = state_round_trip(&mut Vec::new(), response);
     assert_eq!(state.revisions, revisions);
     assert_eq!(
         state.sections(),
@@ -1119,25 +1094,11 @@ fn system_scan_task_identity_wire_round_trip_preserves_boundaries() {
             scanning: scan_task_id.is_some(),
             ..Default::default()
         };
-        let mut encoded = Vec::new();
-        encode_response_frame_into(
-            &WireResponse::State(wire_state(StateResponse {
-                revisions: StateRevisions::default(),
-                playback: None,
-                current_track: None,
-                queue: None,
-                library: None,
-                system: Some(system),
-                configuration: None,
-                processing: None,
-            })),
-            &mut encoded,
-        )
-        .unwrap();
-        let WireResponse::State(state) = decode_response_frame(&encoded[4..]).unwrap() else {
-            panic!("expected state")
+        let response = StateResponse {
+            system: Some(system),
+            ..Default::default()
         };
-        let system = state_response(state).system.unwrap();
+        let system = state_round_trip(&mut Vec::new(), response).system.unwrap();
         assert_eq!(system.scan_task_id, scan_task_id);
         assert_eq!(system.scanning, scan_task_id.is_some());
     }
@@ -1155,25 +1116,15 @@ fn system_state_wire_round_trip_preserves_pending_source_tag_recovery() {
         },
         error: "Database write failed".into(),
     });
-    let mut encoded = Vec::new();
-    encode_response_frame_into(
-        &WireResponse::State(wire_state(StateResponse {
-            system: Some(crate::model::SystemState {
-                source_tag_recovery: Some(Arc::clone(&recovery)),
-                ..Default::default()
-            }),
+    let response = StateResponse {
+        system: Some(crate::model::SystemState {
+            source_tag_recovery: Some(Arc::clone(&recovery)),
             ..Default::default()
-        })),
-        &mut encoded,
-    )
-    .unwrap();
-    let WireResponse::State(state) = decode_response_frame(&encoded[4..]).unwrap() else {
-        panic!("expected state");
+        }),
+        ..Default::default()
     };
-    assert_eq!(
-        state_response(state).system.unwrap().source_tag_recovery,
-        Some(recovery)
-    );
+    let system = state_round_trip(&mut Vec::new(), response).system.unwrap();
+    assert_eq!(system.source_tag_recovery, Some(recovery));
 }
 
 #[test]
@@ -1259,6 +1210,26 @@ fn configuration_wire_round_trip_preserves_columns_and_appearance() {
 
 #[test]
 fn request_round_trip_uses_explicit_message_types() {
+    let revisions = StateRevisions {
+        playback: 1,
+        current_track: 7,
+        queue: 2,
+        library: 3,
+        system: 4,
+        configuration: 5,
+        processing: 6,
+    };
+    let read = StateRequest {
+        sections: StateSections {
+            playback: true,
+            configuration: true,
+            ..Default::default()
+        },
+        since: Some(StateRevisions {
+            playback: u64::MAX,
+            ..revisions
+        }),
+    };
     let requests = [
         WireRequest::Hello(StateSections::ALL),
         WireRequest::Query(WireReadQuery {
@@ -1272,39 +1243,13 @@ fn request_round_trip_uses_explicit_message_types() {
                 limit: 11,
             }),
         }),
-        WireRequest::ReadState(StateRequest {
-            sections: StateSections {
-                playback: true,
-                configuration: true,
-                ..Default::default()
-            },
-            since: Some(StateRevisions {
-                playback: u64::MAX,
-                current_track: 7,
-                queue: 2,
-                library: 3,
-                system: 4,
-                configuration: 5,
-                processing: 6,
-            }),
-        }),
+        WireRequest::ReadState(read),
         WireRequest::Command(WireCommand::from(Command::MoveQueue {
             queue_id: 4,
             index: 9,
             expected_revision: 12,
         })),
-        WireRequest::WaitState(
-            StateRevisions {
-                playback: 1,
-                current_track: 7,
-                queue: 2,
-                library: 3,
-                system: 4,
-                configuration: 5,
-                processing: 6,
-            }
-            .into(),
-        ),
+        WireRequest::WaitState(revisions.into()),
         WireRequest::WaitTask(rivu_protocol::model::TaskTarget::Scan { id: 42 }),
         WireRequest::LookupTask(TaskTarget::Scan { id: 42 }),
         WireRequest::RegisterDesktop,
@@ -1333,25 +1278,7 @@ fn request_round_trip_uses_explicit_message_types() {
             }) => {
                 assert_eq!((offset, limit), (7, 11))
             }
-            WireRequest::ReadState(request) => assert_eq!(
-                request,
-                StateRequest {
-                    sections: StateSections {
-                        playback: true,
-                        configuration: true,
-                        ..Default::default()
-                    },
-                    since: Some(StateRevisions {
-                        playback: u64::MAX,
-                        current_track: 7,
-                        queue: 2,
-                        library: 3,
-                        system: 4,
-                        configuration: 5,
-                        processing: 6,
-                    }),
-                }
-            ),
+            WireRequest::ReadState(request) => assert_eq!(request, read),
             WireRequest::Hello(_) => {}
             WireRequest::RegisterDesktop => {}
             WireRequest::CancelRead(id) => assert_eq!(id, 73),
@@ -1367,18 +1294,7 @@ fn request_round_trip_uses_explicit_message_types() {
             }
             WireRequest::WaitState(watch) => {
                 assert_eq!(watch.sections, StateSections::ALL);
-                assert_eq!(
-                    watch.revisions,
-                    StateRevisions {
-                        playback: 1,
-                        current_track: 7,
-                        queue: 2,
-                        library: 3,
-                        system: 4,
-                        configuration: 5,
-                        processing: 6,
-                    }
-                );
+                assert_eq!(watch.revisions, revisions);
             }
             _ => panic!("unexpected request variant"),
         }
@@ -1877,12 +1793,7 @@ fn queue_identity_replies_round_trip() {
             },
             result: Ok(result),
         };
-        let expected = serde_json::to_value(&response).unwrap();
-        encode_response_frame_into(&WireResponse::Query(response), &mut encoded).unwrap();
-        let WireResponse::Query(decoded) = decode_response_frame(&encoded[4..]).unwrap() else {
-            panic!("expected query response");
-        };
-        assert_eq!(serde_json::to_value(decoded).unwrap(), expected);
+        assert_query_response_round_trip(&mut encoded, response);
     }
 }
 
@@ -2314,18 +2225,13 @@ fn graph_task_query_frame_retains_pcm_availability_and_context_without_paths() {
     );
     assert_eq!(serde_json::to_value(&previous.processing).unwrap(), json);
     // A system-only response preserves an independently applied processing task.
-    encode_response_frame_into(
-        &WireResponse::State(wire_state(StateResponse {
+    let system_only = state_round_trip(
+        &mut encoded,
+        StateResponse {
             system: Some(snapshot.system.clone()),
             ..Default::default()
-        })),
-        &mut encoded,
-    )
-    .unwrap();
-    let WireResponse::State(decoded) = decode_response_frame(&encoded[4..]).unwrap() else {
-        panic!("expected system-only state");
-    };
-    let system_only = state_response(decoded);
+        },
+    );
     assert!(system_only.processing.is_none());
     let mut observed = crate::response::ObservedState::new(1);
     observed.apply(
@@ -2344,20 +2250,16 @@ fn graph_task_query_frame_retains_pcm_availability_and_context_without_paths() {
         ProcessingPhase::Cancelled
     );
 
-    encode_response_frame_into(
-        &WireResponse::State(wire_state(StateResponse {
+    let decoded = state_round_trip(
+        &mut encoded,
+        StateResponse {
             processing: Some(crate::response::ProcessingState {
                 task: snapshot.processing.clone(),
             }),
-            ..StateResponse::default()
-        })),
-        &mut encoded,
-    )
-    .unwrap();
-    let WireResponse::State(decoded) = decode_response_frame(&encoded[4..]).unwrap() else {
-        panic!("expected shared processing response");
-    };
-    let decoded_task = state_response(decoded).processing.unwrap().task.unwrap();
+            ..Default::default()
+        },
+    );
+    let decoded_task = decoded.processing.unwrap().task.unwrap();
     assert_eq!(decoded_task.phase, ProcessingPhase::Cancelled);
     assert!(decoded_task.graph_actions_available);
     assert_eq!(decoded_task.graph_run_id, Some(90));
@@ -2394,20 +2296,15 @@ fn settings_patch_round_trip_preserves_untouched_owner_state_and_explicit_clears
     draft.material.enabled = false;
     draft.material.selected = rivu_format::config::MaterialPreset::Dissolve;
     let patch = ConfigPatch::between(&baseline, &draft);
-    let mut encoded = Vec::new();
-    encode_request_frame_into(
-        &WireRequest::Command(WireCommand::from(Command::MutateConfig {
+    let command = command_round_trip(
+        &mut Vec::new(),
+        Command::MutateConfig {
             change: ConfigMutation::Settings(Box::new(patch)),
-        })),
-        &mut encoded,
-    )
-    .unwrap();
-    let WireRequest::Command(command) = decode_request_frame(&encoded[4..]).unwrap() else {
-        panic!("expected config mutation");
-    };
+        },
+    );
     let Command::MutateConfig {
         change: ConfigMutation::Settings(patch),
-    } = Command::try_from(command).unwrap()
+    } = command
     else {
         panic!("expected Settings patch");
     };
@@ -2454,13 +2351,9 @@ fn public_playback_and_scan_ownership_round_trip_to_client_snapshot() {
         }),
         ..Default::default()
     };
-    let mut encoded = Vec::new();
-    encode_response_frame_into(&WireResponse::State(wire_state(response)), &mut encoded).unwrap();
-    let WireResponse::State(response) = decode_response_frame(&encoded[4..]).unwrap() else {
-        panic!("expected state");
-    };
+    let response = state_round_trip(&mut Vec::new(), response);
     let mut observed = crate::response::ObservedState::new(1);
-    observed.apply(1, state_response(response));
+    observed.apply(1, response);
     let snapshot = observed.snapshot();
     assert_eq!(snapshot.source_generation, 43);
     assert_eq!(snapshot.current_track().unwrap().id, 5);

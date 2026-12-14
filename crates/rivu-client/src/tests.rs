@@ -2,15 +2,19 @@ use super::*;
 use rivu_protocol::{
     model::Command,
     test_support::{
-        complete_test_handshake, complete_test_handshake_for_instance, read_test_command,
-        read_test_request, reply_test_command, write_test_response,
+        accept_test_session, read_test_command, read_test_request, reply_test_command,
+        write_test_response,
     },
     transport::encode_response_frame_into,
     wire::CommandReceipt,
     wire::{HelloResponse, wire_state},
 };
-use rivu_utils::test_support::socket_test_directory;
-use std::sync::{Condvar, Mutex};
+use rivu_utils::test_support::{SocketTestDirectory, socket_test_directory};
+use std::{
+    io::Read,
+    os::unix::net::UnixListener,
+    sync::{Condvar, Mutex, mpsc},
+};
 
 mod session;
 
@@ -71,6 +75,13 @@ impl ResponseClock {
     }
 }
 
+fn fake_core() -> (SocketTestDirectory, UnixListener) {
+    let directory = socket_test_directory();
+    let listener =
+        UnixListener::bind_addr(&rivu_protocol::wire::address(directory.path()).unwrap()).unwrap();
+    (directory, listener)
+}
+
 fn isolate_socket_test() -> bool {
     // Includes accept before handshake and waits whose cancellation is
     // itself under test. Socket I/O deadlines alone cannot bound these.
@@ -83,17 +94,12 @@ fn optimize_database_accepts_long_running_operation_reply() {
         return;
     }
 
-    use std::os::unix::net::UnixListener;
-
-    let directory = socket_test_directory();
-    let listener =
-        UnixListener::bind_addr(&rivu_protocol::wire::address(directory.path()).unwrap()).unwrap();
+    let (directory, listener) = fake_core();
     let mut client = client_session(directory.path());
     let clock = Arc::new(ResponseClock::default());
     client.response_clock = Some(clock.clone());
     let server = std::thread::spawn(move || {
-        let mut stream = listener.accept().unwrap().0;
-        complete_test_handshake(&mut stream);
+        let mut stream = accept_test_session(&listener);
         assert!(matches!(
             read_test_command(&mut stream),
             Command::OptimizeDatabase
@@ -117,16 +123,12 @@ fn command_timeout_is_unknown_and_next_request_is_not_a_replay() {
     }
 
     use rivu_protocol::model::Command;
-    use std::{io::Read, os::unix::net::UnixListener};
 
-    let directory = socket_test_directory();
-    let listener =
-        UnixListener::bind_addr(&rivu_protocol::wire::address(directory.path()).unwrap()).unwrap();
+    let (directory, listener) = fake_core();
     let clock = Arc::new(ResponseClock::default());
     let command_clock = clock.clone();
     let server = std::thread::spawn(move || {
-        let mut stream = listener.accept().unwrap().0;
-        complete_test_handshake(&mut stream);
+        let mut stream = accept_test_session(&listener);
         assert!(
             matches!(read_test_command(&mut stream), Command::CreatePlaylist { name } if name == "first")
         );
@@ -135,8 +137,7 @@ fn command_timeout_is_unknown_and_next_request_is_not_a_replay() {
                 + Duration::from_secs(1),
         );
         assert_eq!(stream.read(&mut [0]).unwrap(), 0);
-        let mut stream = listener.accept().unwrap().0;
-        complete_test_handshake(&mut stream);
+        let mut stream = accept_test_session(&listener);
         assert!(
             matches!(read_test_command(&mut stream), Command::CreatePlaylist { name } if name == "second")
         );
@@ -171,16 +172,12 @@ fn handshake_and_encoding_failures_do_not_send_a_command() {
     }
 
     use rivu_protocol::model::Command;
-    use std::{io::Read, os::unix::net::UnixListener};
 
-    let directory = socket_test_directory();
-    let listener =
-        UnixListener::bind_addr(&rivu_protocol::wire::address(directory.path()).unwrap()).unwrap();
+    let (directory, listener) = fake_core();
     let server = std::thread::spawn(move || {
         // First connection closes before Hello completes, so nothing was sent.
         drop(listener.accept().unwrap().0);
-        let mut stream = listener.accept().unwrap().0;
-        complete_test_handshake(&mut stream);
+        let mut stream = accept_test_session(&listener);
         // An oversized command fails encoding and the session closes it.
         assert_eq!(stream.read(&mut [0]).unwrap(), 0);
     });
@@ -289,13 +286,8 @@ fn bound_task_instance_mismatch_sends_neither_lookup_nor_cancel() {
         return;
     }
 
-    use std::{io::Read, os::unix::net::UnixListener};
-
     for cancel in [false, true] {
-        let directory = socket_test_directory();
-        let listener =
-            UnixListener::bind_addr(&rivu_protocol::wire::address(directory.path()).unwrap())
-                .unwrap();
+        let (directory, listener) = fake_core();
         let server = std::thread::spawn(move || {
             let mut stream = listener.accept().unwrap().0;
             assert!(matches!(
@@ -337,11 +329,7 @@ fn cancelling_a_pending_handshake_never_sends_the_command() {
         return;
     }
 
-    use std::{io::Read, os::unix::net::UnixListener};
-
-    let directory = socket_test_directory();
-    let listener =
-        UnixListener::bind_addr(&rivu_protocol::wire::address(directory.path()).unwrap()).unwrap();
+    let (directory, listener) = fake_core();
     let mut client = client_session(directory.path());
     let stop = client.cancellation();
     let server = std::thread::spawn(move || {
@@ -372,16 +360,11 @@ fn cancelling_a_sent_command_is_unknown_and_never_replays_it() {
         return;
     }
 
-    use std::{io::Read, os::unix::net::UnixListener};
-
-    let directory = socket_test_directory();
-    let listener =
-        UnixListener::bind_addr(&rivu_protocol::wire::address(directory.path()).unwrap()).unwrap();
+    let (directory, listener) = fake_core();
     let mut client = client_session(directory.path());
     let stop = client.cancellation();
     let server = std::thread::spawn(move || {
-        let mut stream = listener.accept().unwrap().0;
-        complete_test_handshake(&mut stream);
+        let mut stream = accept_test_session(&listener);
         assert!(matches!(
             read_test_command(&mut stream),
             Command::CreatePlaylist { name } if name == "accepted-once"
@@ -422,15 +405,10 @@ fn cancelling_a_blocked_watch_wakes_the_session_and_closes_the_socket() {
         return;
     }
 
-    use std::{io::Read, os::unix::net::UnixListener, sync::mpsc};
-
-    let directory = socket_test_directory();
-    let listener =
-        UnixListener::bind_addr(&rivu_protocol::wire::address(directory.path()).unwrap()).unwrap();
+    let (directory, listener) = fake_core();
     let (watch_started, wait_for_watch) = mpsc::sync_channel(0);
     let server = std::thread::spawn(move || {
-        let mut stream = listener.accept().unwrap().0;
-        complete_test_handshake(&mut stream);
+        let mut stream = accept_test_session(&listener);
         assert!(matches!(
             read_test_request(&mut stream),
             WireRequest::WaitState(_)
@@ -460,14 +438,10 @@ fn cancelling_a_task_wait_closes_the_existing_session() {
         return;
     }
 
-    use std::{io::Read, os::unix::net::UnixListener, sync::mpsc};
-    let directory = socket_test_directory();
-    let listener =
-        UnixListener::bind_addr(&rivu_protocol::wire::address(directory.path()).unwrap()).unwrap();
+    let (directory, listener) = fake_core();
     let (started, waiting) = mpsc::sync_channel(0);
     let server = std::thread::spawn(move || {
-        let mut stream = listener.accept().unwrap().0;
-        complete_test_handshake(&mut stream);
+        let mut stream = accept_test_session(&listener);
         assert!(matches!(
             read_test_request(&mut stream),
             WireRequest::WaitTask(rivu_protocol::model::TaskTarget::Scan { id: 7 })
@@ -497,13 +471,9 @@ fn task_wait_preserves_typed_error_but_disconnects_wrong_response() {
         return;
     }
 
-    use std::{io::Read, os::unix::net::UnixListener};
-    let directory = socket_test_directory();
-    let listener =
-        UnixListener::bind_addr(&rivu_protocol::wire::address(directory.path()).unwrap()).unwrap();
+    let (directory, listener) = fake_core();
     let server = std::thread::spawn(move || {
-        let mut stream = listener.accept().unwrap().0;
-        complete_test_handshake(&mut stream);
+        let mut stream = accept_test_session(&listener);
         assert!(matches!(
             read_test_request(&mut stream),
             WireRequest::WaitTask(_)
@@ -544,16 +514,11 @@ fn read_protocol_errors_reconnect_without_discarding_business_errors() {
     }
 
     use rivu_protocol::response::{QueryError, QueryRevisions};
-    use std::{io::Read, os::unix::net::UnixListener};
 
     for kind in 0..4 {
-        let directory = socket_test_directory();
-        let listener =
-            UnixListener::bind_addr(&rivu_protocol::wire::address(directory.path()).unwrap())
-                .unwrap();
+        let (directory, listener) = fake_core();
         let server = std::thread::spawn(move || {
-            let mut stream = listener.accept().unwrap().0;
-            complete_test_handshake(&mut stream);
+            let mut stream = accept_test_session(&listener);
             if kind == 1 {
                 assert!(matches!(
                     read_test_request(&mut stream),
@@ -576,8 +541,7 @@ fn read_protocol_errors_reconnect_without_discarding_business_errors() {
             };
             write_test_response(&mut stream, response);
             assert_eq!(stream.read(&mut [0]).unwrap(), 0);
-            let mut stream = listener.accept().unwrap().0;
-            complete_test_handshake(&mut stream);
+            let _stream = accept_test_session(&listener);
         });
         let mut client = client_session(directory.path());
         client.get_state(StateSections::default()).unwrap();
@@ -612,14 +576,9 @@ fn command_refusal_reuses_only_the_valid_session() {
         return;
     }
 
-    let directory = socket_test_directory();
-    let listener = std::os::unix::net::UnixListener::bind_addr(
-        &rivu_protocol::wire::address(directory.path()).unwrap(),
-    )
-    .unwrap();
+    let (directory, listener) = fake_core();
     let server = std::thread::spawn(move || {
-        let mut stream = listener.accept().unwrap().0;
-        complete_test_handshake(&mut stream);
+        let mut stream = accept_test_session(&listener);
         for refusal in [
             CommandRefusal::InvalidCommand("invalid".into()),
             CommandRefusal::MalformedCommand("malformed".into()),
@@ -634,8 +593,7 @@ fn command_refusal_reuses_only_the_valid_session() {
             );
         }
         drop(stream);
-        let mut stream = listener.accept().unwrap().0;
-        complete_test_handshake(&mut stream);
+        let _stream = accept_test_session(&listener);
     });
     let mut client = client_session(directory.path());
     let invalid = client.request_command(Command::DismissError).unwrap();
@@ -656,7 +614,6 @@ fn conditional_reads_preserve_omitted_state_and_rebind_through_full_hello() {
     }
 
     use rivu_protocol::model::{ConfigurationState, SystemState};
-    use std::os::unix::net::UnixListener;
 
     fn response(
         revisions: StateRevisions,
@@ -679,9 +636,7 @@ fn conditional_reads_preserve_omitted_state_and_rebind_through_full_hello() {
         }
     }
 
-    let directory = socket_test_directory();
-    let listener =
-        UnixListener::bind_addr(&rivu_protocol::wire::address(directory.path()).unwrap()).unwrap();
+    let (directory, listener) = fake_core();
     let initial = StateRevisions {
         system: 1,
         configuration: 1,
@@ -849,20 +804,15 @@ fn task_lookup_and_wait_validate_identity_and_completion() {
         model::{ScanPhase, ScanProgress, ScanTaskStatus, TaskTarget},
         response::TaskOutcome,
     };
-    use std::{io::Read, os::unix::net::UnixListener};
     for (lookup, id, phase) in [
         (false, 8, ScanPhase::Completed),
         (false, 7, ScanPhase::Saving),
         (true, 8, ScanPhase::Completed),
         (true, 7, ScanPhase::Saving),
     ] {
-        let directory = socket_test_directory();
-        let listener =
-            UnixListener::bind_addr(&rivu_protocol::wire::address(directory.path()).unwrap())
-                .unwrap();
+        let (directory, listener) = fake_core();
         let server = std::thread::spawn(move || {
-            let mut stream = listener.accept().unwrap().0;
-            complete_test_handshake(&mut stream);
+            let mut stream = accept_test_session(&listener);
             let target = TaskTarget::Scan { id: 7 };
             match read_test_request(&mut stream) {
                 WireRequest::LookupTask(actual) if lookup => assert_eq!(actual, target),

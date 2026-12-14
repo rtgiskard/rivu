@@ -5,6 +5,20 @@ use ratatui::{Terminal, backend::TestBackend};
 use rivu_protocol::{model::Query, response::ViewResponse};
 use std::sync::Arc;
 
+fn test_terminal(width: u16, height: u16) -> Terminal<TestBackend> {
+    Terminal::new(TestBackend::new(width, height)).unwrap()
+}
+
+#[track_caller]
+fn redraw(terminal: &mut Terminal<TestBackend>, state: &TuiSnapshot, ui: &mut UiState) {
+    terminal
+        .draw(|frame| {
+            commit_layout(frame.area(), ui);
+            draw(frame, state, ui);
+        })
+        .unwrap();
+}
+
 #[test]
 fn progress_changes_at_seconds_or_visible_cell_boundaries() {
     let mut state = TuiSnapshot::default();
@@ -24,7 +38,7 @@ fn progress_changes_at_seconds_or_visible_cell_boundaries() {
         for position in [2., 2.3, 3., 60., duration / 2.] {
             state.playback.position = position;
             let key = PlaybackProgress::new(width, &state);
-            let mut terminal = Terminal::new(TestBackend::new(width, 1)).unwrap();
+            let mut terminal = test_terminal(width, 1);
             terminal
                 .draw(|frame| key.draw(frame, frame.area(), colors))
                 .unwrap();
@@ -64,7 +78,7 @@ fn queue_replacement_confirmation_uses_status_row_without_hiding_notices() {
         .key_action(KeyEvent::from(KeyCode::Enter), &tui.snapshot);
     tui.ui.queue_replace.as_mut().unwrap().prompt = "pending collection intent".into();
     let colors = TerminalColors::new(rivu_presentation::theme::Theme::default());
-    let mut terminal = Terminal::new(TestBackend::new(80, 2)).unwrap();
+    let mut terminal = test_terminal(80, 2);
     terminal
         .draw(|frame| {
             draw_status(
@@ -101,7 +115,7 @@ fn status_row_shows_speed_only_when_not_normal() {
     let ui = UiState::new(Arc::new(Localizer::for_terminal("en")));
     let colors = TerminalColors::new(rivu_presentation::theme::Theme::default());
     let mut state = TuiSnapshot::default();
-    let mut terminal = Terminal::new(TestBackend::new(80, 1)).unwrap();
+    let mut terminal = test_terminal(80, 1);
     for (speed, expected) in [(1.0, None), (1.25, Some("1.25×")), (0.5, Some("0.50×"))] {
         state.playback.speed = speed;
         terminal
@@ -138,7 +152,7 @@ fn current_error_overrides_retained_scan_but_not_active_scan_or_notice() {
         path: None,
     });
     state.system.scan_message = "retained scan result".into();
-    let mut terminal = Terminal::new(TestBackend::new(100, 1)).unwrap();
+    let mut terminal = test_terminal(100, 1);
     for (scanning, error, notice, expected) in [
         (false, None, None, "retained scan result"),
         (false, Some("playback failed"), None, "playback failed"),
@@ -180,13 +194,8 @@ fn command_prompt_keeps_unicode_cursor_in_bounds() {
     ] {
         let mut ui = UiState::new(Arc::new(Localizer::for_terminal("en")));
         ui.command_input = Some(input.to_owned());
-        let mut terminal = Terminal::new(TestBackend::new(width, 18)).unwrap();
-        terminal
-            .draw(|frame| {
-                commit_layout(frame.area(), &mut ui);
-                draw(frame, &TuiSnapshot::default(), &mut ui);
-            })
-            .unwrap();
+        let mut terminal = test_terminal(width, 18);
+        redraw(&mut terminal, &TuiSnapshot::default(), &mut ui);
         assert_eq!(
             terminal.backend().cursor_visible(),
             visible,
@@ -240,7 +249,7 @@ fn recent_renders_filtered_source_indices() {
     };
     recent.entries.insert(0, 256, 1, vec![1]);
     for width in [1, 2, 8, 24, 80] {
-        let mut terminal = Terminal::new(TestBackend::new(width, 8)).unwrap();
+        let mut terminal = test_terminal(width, 8);
         terminal
             .draw(|frame| {
                 recent
@@ -273,7 +282,7 @@ fn recent_refreshes_count_and_live_timestamp_without_losing_selection() {
     };
     recent.entries.insert(0, 256, 1, vec![0]);
     for width in [24, 80] {
-        let mut terminal = Terminal::new(TestBackend::new(width, 3)).unwrap();
+        let mut terminal = test_terminal(width, 3);
         for (count, timestamp, old_count) in
             [(12345, 1_700_000_100, "987"), (987, 1_700_000_200, "12345")]
         {
@@ -307,25 +316,15 @@ fn long_detail_errors_scroll_independently_and_loading_preserves_ready_position(
             scroll: 4,
             ..Details::default()
         };
-        let mut terminal = Terminal::new(TestBackend::new(width, 8)).unwrap();
-        terminal
-            .draw(|frame| {
-                commit_layout(frame.area(), &mut ui);
-                draw(frame, &state, &mut ui);
-            })
-            .unwrap();
+        let mut terminal = test_terminal(width, 8);
+        redraw(&mut terminal, &state, &mut ui);
         let ready_text = terminal_text(&terminal);
         let position = (ui.details.scroll, ui.details.max_scroll);
         assert_eq!(position.0, 4);
 
         ui.details.state =
             DetailState::Error(format!("{}\n终", "夜航e\u{301}👩‍🚀/\n".repeat(20)).into());
-        terminal
-            .draw(|frame| {
-                commit_layout(frame.area(), &mut ui);
-                draw(frame, &state, &mut ui);
-            })
-            .unwrap();
+        redraw(&mut terminal, &state, &mut ui);
         assert!(ui.details.error_max_scroll > ui.page_size);
         assert!(!terminal_text(&terminal).contains('终'));
         for (key, expected) in [
@@ -336,12 +335,7 @@ fn long_detail_errors_scroll_independently_and_loading_preserves_ready_position(
             (KeyCode::End, ui.details.error_max_scroll),
         ] {
             ui.key_action(KeyEvent::from(key), &state);
-            terminal
-                .draw(|frame| {
-                    commit_layout(frame.area(), &mut ui);
-                    draw(frame, &state, &mut ui);
-                })
-                .unwrap();
+            redraw(&mut terminal, &state, &mut ui);
             assert_eq!(ui.details.error_scroll, expected);
             assert_eq!((ui.details.scroll, ui.details.max_scroll), position);
         }
@@ -350,12 +344,7 @@ fn long_detail_errors_scroll_independently_and_loading_preserves_ready_position(
         assert_eq!(ui.details.error_scroll, 0);
 
         ui.details.state = DetailState::Loading;
-        terminal
-            .draw(|frame| {
-                commit_layout(frame.area(), &mut ui);
-                draw(frame, &state, &mut ui);
-            })
-            .unwrap();
+        redraw(&mut terminal, &state, &mut ui);
         for key in [
             KeyCode::Home,
             KeyCode::End,
@@ -368,12 +357,7 @@ fn long_detail_errors_scroll_independently_and_loading_preserves_ready_position(
             assert_eq!((ui.details.scroll, ui.details.max_scroll), position);
         }
         ui.details.state = DetailState::Ready(Arc::new(full_track(2)));
-        terminal
-            .draw(|frame| {
-                commit_layout(frame.area(), &mut ui);
-                draw(frame, &state, &mut ui);
-            })
-            .unwrap();
+        redraw(&mut terminal, &state, &mut ui);
         assert_eq!((ui.details.scroll, ui.details.max_scroll), position);
         assert_eq!(terminal_text(&terminal), ready_text);
     }
@@ -384,7 +368,7 @@ fn iteration_detail_fields_keep_label_and_value_visible_at_widths_one_through_fo
     let colors = TerminalColors::new(rivu_presentation::theme::Theme::default());
     for width in 1..=4 {
         let lines = detail_field("Artist", "Visible", width, colors);
-        let mut terminal = Terminal::new(TestBackend::new(width as u16, 32)).unwrap();
+        let mut terminal = test_terminal(width as u16, 32);
         terminal
             .draw(|frame| draw_cached_lines(frame, frame.area(), &lines, 0))
             .unwrap();
@@ -412,25 +396,15 @@ fn iteration_details_refresh_replaced_error_and_container_text() {
         } else {
             DetailState::Error("Original message".into())
         };
-        let mut terminal = Terminal::new(TestBackend::new(40, 12)).unwrap();
-        terminal
-            .draw(|frame| {
-                commit_layout(frame.area(), &mut ui);
-                draw(frame, &TuiSnapshot::default(), &mut ui);
-            })
-            .unwrap();
+        let mut terminal = test_terminal(40, 12);
+        redraw(&mut terminal, &TuiSnapshot::default(), &mut ui);
         assert!(terminal_text(&terminal).contains("Original message"));
         ui.details.state = if container {
             DetailState::Container("Updated message".into())
         } else {
             DetailState::Error("Updated message".into())
         };
-        terminal
-            .draw(|frame| {
-                commit_layout(frame.area(), &mut ui);
-                draw(frame, &TuiSnapshot::default(), &mut ui);
-            })
-            .unwrap();
+        redraw(&mut terminal, &TuiSnapshot::default(), &mut ui);
         let text = terminal_text(&terminal);
         assert!(text.contains("Updated message"));
         assert!(!text.contains("Original message"));
@@ -463,21 +437,11 @@ fn help_hierarchy_wraps_and_scrolls_read_only_in_current_context() {
         let mut ui = UiState::new(Arc::new(Localizer::for_terminal(language)));
         ui.show_help = true;
         let state = TuiSnapshot::default();
-        let mut terminal = Terminal::new(TestBackend::new(width, 18)).unwrap();
-        terminal
-            .draw(|frame| {
-                commit_layout(frame.area(), &mut ui);
-                draw(frame, &state, &mut ui);
-            })
-            .unwrap();
+        let mut terminal = test_terminal(width, 18);
+        redraw(&mut terminal, &state, &mut ui);
         assert!(ui.help_max_scroll > 0);
         ui.key_action(KeyEvent::from(KeyCode::End), &state);
-        terminal
-            .draw(|frame| {
-                commit_layout(frame.area(), &mut ui);
-                draw(frame, &state, &mut ui);
-            })
-            .unwrap();
+        redraw(&mut terminal, &state, &mut ui);
         assert!(ui.help_scroll > 0);
         assert!(ui.show_help && !ui.details_active);
         ui.key_action(KeyEvent::from(KeyCode::Esc), &state);
@@ -497,11 +461,11 @@ fn cached_text_preserves_nonwrapping_unicode_clipping_and_style() {
     ];
     for width in [1, 2, 3, 7] {
         for scroll in 0..lines.len() {
-            let mut cached = Terminal::new(TestBackend::new(width, 3)).unwrap();
+            let mut cached = test_terminal(width, 3);
             cached
                 .draw(|frame| draw_cached_lines(frame, frame.area(), &lines, scroll))
                 .unwrap();
-            let mut expected = Terminal::new(TestBackend::new(width, 3)).unwrap();
+            let mut expected = test_terminal(width, 3);
             expected
                 .draw(|frame| {
                     frame.render_widget(
@@ -528,24 +492,14 @@ fn details_refresh_after_metadata_changes_without_reopening() {
         state: DetailState::Ready(Arc::new(track)),
         ..Details::default()
     };
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
-    terminal
-        .draw(|frame| {
-            commit_layout(frame.area(), &mut ui);
-            draw(frame, &state, &mut ui);
-        })
-        .unwrap();
+    let mut terminal = test_terminal(80, 24);
+    redraw(&mut terminal, &state, &mut ui);
     assert!(terminal_text(&terminal).contains("Original title"));
     let DetailState::Ready(track) = &mut ui.details.state else {
         unreachable!()
     };
     Arc::make_mut(track).title = "Updated title".into();
-    terminal
-        .draw(|frame| {
-            commit_layout(frame.area(), &mut ui);
-            draw(frame, &state, &mut ui);
-        })
-        .unwrap();
+    redraw(&mut terminal, &state, &mut ui);
     let text = terminal_text(&terminal);
     assert!(text.contains("Updated title"));
     assert!(!text.contains("Original title"));
@@ -573,7 +527,7 @@ fn retained_detail_layout_survives_refresh_until_replacement_or_expiry() {
             scroll: 4,
             ..Details::default()
         };
-        let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+        let mut terminal = test_terminal(80, 12);
         terminal
             .draw(|frame| {
                 draw(frame, &tui.snapshot, &mut tui.ui);
@@ -650,24 +604,14 @@ fn bottom_search_preserves_viewport_and_input_cursor() {
     ] {
         let mut ui = UiState::default();
         let state = TuiSnapshot::default();
-        let mut terminal = Terminal::new(TestBackend::new(width, 16)).unwrap();
-        terminal
-            .draw(|frame| {
-                commit_layout(frame.area(), &mut ui);
-                draw(frame, &state, &mut ui);
-            })
-            .unwrap();
+        let mut terminal = test_terminal(width, 16);
+        redraw(&mut terminal, &state, &mut ui);
         let page_size = ui.page_size;
         ui.search.active = true;
         ui.search.query = "春风e\u{301}夜航".into();
         for editing in [true, false] {
             ui.search.editing = editing;
-            terminal
-                .draw(|frame| {
-                    commit_layout(frame.area(), &mut ui);
-                    draw(frame, &state, &mut ui);
-                })
-                .unwrap();
+            redraw(&mut terminal, &state, &mut ui);
             assert_eq!(ui.page_size, page_size);
             let visible = editing && room_for_cursor;
             assert_eq!(
@@ -812,7 +756,7 @@ fn playback_markers_follow_occurrence_and_status_not_selection() {
         (PlaybackStatus::Stopped, ""),
     ] {
         state.playback.status = status;
-        let mut terminal = Terminal::new(TestBackend::new(80, 5)).unwrap();
+        let mut terminal = test_terminal(80, 5);
         terminal
             .draw(|frame| {
                 page.set_viewport(frame.area().height.saturating_sub(1) as usize);
@@ -856,7 +800,7 @@ fn playback_markers_follow_occurrence_and_status_not_selection() {
 }
 
 pub(in crate::terminal) fn render_view(ui: &mut UiState) -> String {
-    let mut terminal = Terminal::new(TestBackend::new(60, 5)).unwrap();
+    let mut terminal = test_terminal(60, 5);
     terminal
         .draw(|frame| {
             let rows = frame
@@ -888,7 +832,7 @@ fn retained_rows_size_columns_until_replaced_trimmed_or_cleared_and_resize_refit
     let i18n = Localizer::for_terminal("en");
     let colors = TerminalColors::new(rivu_presentation::theme::Theme::default());
     let render = |page: &mut PagedList<LibraryRow>, width, mode| {
-        let mut terminal = Terminal::new(TestBackend::new(width, 3)).unwrap();
+        let mut terminal = test_terminal(width, 3);
         terminal
             .draw(|frame| {
                 draw_paged_list(
@@ -968,7 +912,7 @@ fn drawing_without_a_layout_commit_cannot_change_retention_or_navigation() {
         ui.page_size,
     );
     for height in [3, 24, 5] {
-        let mut terminal = Terminal::new(TestBackend::new(80, height)).unwrap();
+        let mut terminal = test_terminal(80, height);
         terminal
             .draw(|frame| {
                 draw(frame, &TuiSnapshot::default(), &mut ui);
@@ -1047,14 +991,9 @@ fn smaller_draw_frame_reflows_the_selection_after_a_larger_layout_commit() {
     ui.queue.selection.select(Some(12));
     assert_eq!(ui.queue.selection.offset(), 0);
 
-    let mut terminal = Terminal::new(TestBackend::new(80, 14)).unwrap();
+    let mut terminal = test_terminal(80, 14);
     let body = page_layout(Rect::new(0, 0, 80, 14))[1];
-    terminal
-        .draw(|frame| {
-            commit_layout(frame.area(), &mut ui);
-            draw(frame, &state, &mut ui);
-        })
-        .unwrap();
+    redraw(&mut terminal, &state, &mut ui);
 
     assert_eq!(ui.page_size, usize::from(body.height));
     assert_eq!(ui.queue.selection.offset(), 13 - ui.page_size);
@@ -1127,13 +1066,8 @@ fn missing_titles_use_shared_fallback_in_lists_playback_and_details() {
         ..Default::default()
     };
     let mut ui = UiState::new(Arc::clone(&i18n));
-    let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
-    terminal
-        .draw(|frame| {
-            commit_layout(frame.area(), &mut ui);
-            draw(frame, &snapshot, &mut ui);
-        })
-        .unwrap();
+    let mut terminal = test_terminal(100, 20);
+    redraw(&mut terminal, &snapshot, &mut ui);
     assert!(terminal_text(&terminal).contains(expected));
     let details = Details {
         target: Some(2),

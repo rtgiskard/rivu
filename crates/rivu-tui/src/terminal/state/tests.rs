@@ -7,8 +7,43 @@ use rivu_protocol::{
 };
 use std::path::Path;
 
-fn tui_state(state: &TuiSnapshot) -> TuiState {
+#[track_caller]
+fn playlist_detail(ui: &UiState) -> &PlaylistDetail {
+    let View::PlaylistDetail { detail, .. } = &ui.view else {
+        panic!("expected PlaylistDetail")
+    };
+    detail
+}
+
+#[track_caller]
+pub(super) fn recent_tracks(ui: &UiState) -> &RecentTracks {
+    let View::Recent(recent) = &ui.view else {
+        panic!("expected RecentTracks")
+    };
+    recent
+}
+
+pub(super) fn tui_state(state: &TuiSnapshot) -> TuiState {
     TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")))
+}
+
+fn catalog_views(playlist_id: i64) -> [View; 4] {
+    [
+        View::LibraryResults(PagedList::default().into()),
+        View::Tree(LibraryTree {
+            directory: "/music".into(),
+            ..Default::default()
+        }),
+        View::Playlists(PagedList::default()),
+        playlist_view(playlist_id),
+    ]
+}
+
+fn loaded_playlist(state: &TuiSnapshot, id: i64) -> TuiState {
+    let mut tui = tui_state(state);
+    tui.ui.view = playlist_view(id);
+    load_visible(&mut tui.ui, state);
+    tui
 }
 
 fn type_command(ui: &mut UiState, state: &TuiSnapshot, command: &str) -> KeyAction {
@@ -1703,9 +1738,7 @@ pub(in crate::terminal) fn query_snapshot() -> TuiSnapshot {
 
 pub(super) fn playlist_title_request() -> (TuiState, TuiSnapshot, QueryRequest) {
     let mut state = query_snapshot();
-    let mut tui = tui_state(&state);
-    tui.ui.view = playlist_view(1);
-    load_visible(&mut tui.ui, &state);
+    let mut tui = loaded_playlist(&state, 1);
     state.library.playlist_revision += 1;
     tui.apply_snapshot(state.clone());
     let title = tui.ui.query_request(&state).unwrap();
@@ -1805,18 +1838,14 @@ fn recent_search_clear_and_cached_playback_updates_follow_selection_rules() {
     state.playback.status = PlaybackStatus::Playing;
     state.playback.last_heard_at = Some(40);
     tui.apply_snapshot(state.clone());
-    let View::Recent(recent) = &tui.ui.view else {
-        unreachable!()
-    };
+    let recent = recent_tracks(&tui.ui);
     assert_eq!(recent_ids(recent), [1, 2]);
     assert_eq!(recent.selected().unwrap().track_id, 1);
     assert_eq!(recent.entries.selection.selected(), Some(0));
 
     state.playback.status = PlaybackStatus::Stopped;
     tui.apply_snapshot(state.clone());
-    let View::Recent(recent) = &tui.ui.view else {
-        unreachable!()
-    };
+    let recent = recent_tracks(&tui.ui);
     assert_eq!(recent_ids(recent), [2, 1]);
     assert_eq!(recent.selected().unwrap().track_id, 1);
     tui.ui.key_action(KeyEvent::from(KeyCode::Tab), &state);
@@ -1839,9 +1868,7 @@ fn recent_search_clear_and_cached_playback_updates_follow_selection_rules() {
         assert_eq!(recent.played_at(&recent.source[(id - 1) as usize]), time);
     }
     tui.ui.key_action(KeyEvent::from(KeyCode::BackTab), &state);
-    let View::Recent(recent) = &tui.ui.view else {
-        unreachable!()
-    };
+    let recent = recent_tracks(&tui.ui);
     assert_eq!(recent_ids(recent), [3, 2, 1]);
     assert_eq!(recent.selected().unwrap().track_id, 1);
     assert!(matches!(
@@ -1860,9 +1887,7 @@ fn recent_refresh_preserves_selected_track_across_reorder_and_hidden_updates() {
     ]);
     let mut tui = tui_state(&state);
     tui.ui.key_action(KeyEvent::from(KeyCode::BackTab), &state);
-    let View::Recent(recent) = &tui.ui.view else {
-        unreachable!()
-    };
+    let recent = recent_tracks(&tui.ui);
     assert_eq!(recent.selected().unwrap().track_id, 3);
     tui.ui.key_action(KeyEvent::from(KeyCode::Down), &state);
     tui.ui.key_action(KeyEvent::from(KeyCode::Tab), &state);
@@ -1873,9 +1898,7 @@ fn recent_refresh_preserves_selected_track_across_reorder_and_hidden_updates() {
     ]);
     tui.apply_snapshot(state.clone());
     tui.ui.key_action(KeyEvent::from(KeyCode::BackTab), &state);
-    let View::Recent(recent) = &tui.ui.view else {
-        unreachable!()
-    };
+    let recent = recent_tracks(&tui.ui);
     assert_eq!(recent.selected().unwrap().track_id, 2);
     assert!(matches!(
         tui.ui.key_action(KeyEvent::from(KeyCode::Enter), &state),
@@ -1893,9 +1916,7 @@ fn recent_refresh_preserves_selected_track_across_reorder_and_hidden_updates() {
     tui.ui.key_action(KeyEvent::from(KeyCode::Esc), &state);
     state.library.history = Arc::new(vec![recent_entry(1, 50), recent_entry(3, 30)]);
     tui.apply_snapshot(state.clone());
-    let View::Recent(recent) = &tui.ui.view else {
-        unreachable!()
-    };
+    let recent = recent_tracks(&tui.ui);
     assert_eq!(recent.selected().unwrap().track_id, 3);
     state.library.history = Arc::new(vec![]);
     tui.apply_snapshot(state.clone());
@@ -1971,9 +1992,7 @@ fn tab_round_trip_moves_cached_pages_and_preserves_subpage_coordinates() {
         tui.ui.key_action(KeyEvent::from(KeyCode::Down), &state);
     }
     load_visible(&mut tui.ui, &state);
-    let View::PlaylistDetail { detail, .. } = &tui.ui.view else {
-        unreachable!()
-    };
+    let detail = playlist_detail(&tui.ui);
     let entry = detail.entries.selected().unwrap().id;
     tui.ui.key_action(KeyEvent::from(KeyCode::Tab), &state);
     let View::Tree(tree) = &mut tui.ui.view else {
@@ -2021,9 +2040,7 @@ fn tab_round_trip_moves_cached_pages_and_preserves_subpage_coordinates() {
     assert_eq!(tree.entries.selected().unwrap(), &directory_row);
     assert!(tui.ui.query_request(&state).is_none());
     tui.ui.key_action(KeyEvent::from(KeyCode::BackTab), &state);
-    let View::PlaylistDetail { detail, .. } = &tui.ui.view else {
-        unreachable!()
-    };
+    let detail = playlist_detail(&tui.ui);
     assert_eq!(detail.playlist_id, 5);
     assert_eq!(
         (
@@ -2195,16 +2212,7 @@ fn search_tab_traversal_clears_editor_and_keeps_directory_scope() {
 
 #[test]
 fn unrelated_updates_preserve_pending_and_loaded_terminal_pages() {
-    for view in [
-        View::Queue,
-        View::LibraryResults(PagedList::default().into()),
-        View::Tree(LibraryTree {
-            directory: "/music".into(),
-            ..LibraryTree::default()
-        }),
-        View::Playlists(PagedList::default()),
-        playlist_view(1),
-    ] {
+    for view in std::iter::once(View::Queue).chain(catalog_views(1)) {
         let state = query_snapshot();
         let mut tui = tui_state(&state);
         tui.ui.view = view;
@@ -2288,17 +2296,13 @@ fn directory_pages_refresh_for_metadata_and_structure_but_not_publication() {
 #[test]
 fn playlist_metadata_refresh_keeps_occurrence_and_compact_lookup_scope() {
     let state = query_snapshot();
-    let mut tui = tui_state(&state);
-    tui.ui.view = playlist_view(1);
-    load_visible(&mut tui.ui, &state);
+    let mut tui = loaded_playlist(&state, 1);
     let mut next = state.clone();
     next.library.revision += 1;
     tui.apply_snapshot(next.clone());
     let rows = tui.ui.query_request(&next).unwrap();
     assert_eq!(rows.demand.kind(), ReadKind::Playlist(1));
-    let View::PlaylistDetail { detail, .. } = &tui.ui.view else {
-        unreachable!()
-    };
+    let detail = playlist_detail(&tui.ui);
     assert_eq!(detail.selected_entry_id, Some(0));
     assert!(detail.entry_anchor.is_none());
     // The metadata refresh emptied pages; a subsequent reorder must still know
@@ -2338,9 +2342,7 @@ fn playlist_metadata_refresh_keeps_occurrence_and_compact_lookup_scope() {
             view: ViewResponse::PlaylistEntryLocations(None),
         })
     ));
-    let View::PlaylistDetail { detail, .. } = &tui.ui.view else {
-        unreachable!()
-    };
+    let detail = playlist_detail(&tui.ui);
     assert!(detail.entry_anchor.is_none());
     assert!(detail.selected_entry_id.is_none());
     assert_eq!(
@@ -2447,16 +2449,8 @@ fn playlist_reorder_preserves_unrelated_terminal_views() {
     let mut snapshot = TuiSnapshot::default();
     Arc::make_mut(&mut snapshot.configuration).query_batch_size = 3;
     Arc::make_mut(&mut snapshot.library.playlist_entry_revisions).insert(2, 0);
-    for view in [
-        View::LibraryResults(PagedList::default().into()),
-        View::Tree(LibraryTree {
-            directory: "/music".into(),
-            ..LibraryTree::default()
-        }),
-        View::Playlists(PagedList::default()),
-        playlist_view(2),
-    ] {
-        let mut tui = TuiState::new(snapshot.clone(), Arc::new(Localizer::for_terminal("en")));
+    for view in catalog_views(2) {
+        let mut tui = tui_state(&snapshot);
         tui.ui.view = view;
         load_visible(&mut tui.ui, &snapshot);
         let mut next = snapshot.clone();
@@ -2568,15 +2562,7 @@ fn every_queried_view_renders_across_batches_without_resetting_scroll() {
     let mut state = TuiSnapshot::default();
     Arc::make_mut(&mut state.configuration).query_batch_size = 3;
     Arc::make_mut(&mut state.library.playlist_entry_revisions).insert(7, 0);
-    let views = [
-        View::LibraryResults(PagedList::default().into()),
-        View::Tree(LibraryTree {
-            directory: "/music".into(),
-            ..LibraryTree::default()
-        }),
-        View::Playlists(PagedList::default()),
-        playlist_view(7),
-    ];
+    let views = catalog_views(7);
     for view in views {
         let mut ui = UiState {
             view,
@@ -3508,9 +3494,7 @@ fn bitrate_changes_do_not_retire_playlist_location_lookups() {
         page.demand.stamp.revisions().bitrate,
         next.library.bitrate_revision
     );
-    let View::PlaylistDetail { detail, .. } = &tui.ui.view else {
-        unreachable!()
-    };
+    let detail = playlist_detail(&tui.ui);
     assert_eq!(detail.entries.selection.selected(), Some(1));
 }
 
@@ -3522,9 +3506,7 @@ fn external_playlist_rename_refreshes_active_and_cached_titles_without_reloading
         tui.ui.view = playlist_view(1);
         load_visible(&mut tui.ui, &state);
         tui.ui.key_action(KeyEvent::from(KeyCode::Down), &state);
-        let View::PlaylistDetail { detail, .. } = &tui.ui.view else {
-            panic!("playlist detail");
-        };
+        let detail = playlist_detail(&tui.ui);
         let coordinates = page_coordinates(&detail.entries);
         let selected = detail.entries.selected().unwrap().id;
         if cached {
@@ -3570,9 +3552,7 @@ fn external_playlist_rename_refreshes_active_and_cached_titles_without_reloading
                 })),
             })
         ));
-        let View::PlaylistDetail { detail, .. } = &tui.ui.view else {
-            panic!("playlist detail");
-        };
+        let detail = playlist_detail(&tui.ui);
         assert_eq!(detail.name, "Renamed 夜航");
         assert!(!detail.summary_dirty);
         assert_eq!(page_coordinates(&detail.entries), coordinates);
@@ -3598,9 +3578,7 @@ fn failed_playlist_entries_do_not_block_title_refresh_or_retry_after_it() {
             &failed,
             Err(QueryError::Message("read failed".into()))
         ));
-        let View::PlaylistDetail { detail, .. } = &tui.ui.view else {
-            panic!("playlist detail");
-        };
+        let detail = playlist_detail(&tui.ui);
         let coordinates = page_coordinates(&detail.entries);
         let selected = detail.entries.selected().map(|row| row.id);
 
@@ -3624,9 +3602,7 @@ fn failed_playlist_entries_do_not_block_title_refresh_or_retry_after_it() {
                 })),
             })
         ));
-        let View::PlaylistDetail { detail, .. } = &tui.ui.view else {
-            panic!("playlist detail");
-        };
+        let detail = playlist_detail(&tui.ui);
         assert_eq!(detail.name, "Renamed");
         assert_eq!(page_coordinates(&detail.entries), coordinates);
         assert_eq!(detail.entries.selected().map(|row| row.id), selected);
@@ -3712,9 +3688,7 @@ fn failed_playlist_title_survives_batch_invalidation() {
             );
         }
         assert!(tui.ui.query_request(&state).is_none());
-        let View::PlaylistDetail { detail, .. } = &tui.ui.view else {
-            panic!("playlist detail");
-        };
+        let detail = playlist_detail(&tui.ui);
         assert_eq!(detail.name, "collection");
         assert!(detail.summary_dirty);
         let coordinates = page_coordinates(&detail.entries);
@@ -3736,9 +3710,7 @@ fn failed_playlist_title_survives_batch_invalidation() {
                 })),
             })
         ));
-        let View::PlaylistDetail { detail, .. } = &tui.ui.view else {
-            panic!("playlist detail");
-        };
+        let detail = playlist_detail(&tui.ui);
         assert_eq!(detail.name, "Recovered title");
         assert!(!detail.summary_dirty);
         assert_eq!(page_coordinates(&detail.entries), coordinates);
@@ -3861,17 +3833,13 @@ fn explicit_request_reopens_retired_details() {
 #[test]
 fn malformed_title_response_cannot_overwrite_entries_or_block_page_loading() {
     let state = query_snapshot();
-    let mut tui = tui_state(&state);
-    tui.ui.view = playlist_view(1);
-    load_visible(&mut tui.ui, &state);
+    let mut tui = loaded_playlist(&state, 1);
     let mut next = state.clone();
     next.library.playlist_revision += 1;
     tui.apply_snapshot(next.clone());
     let request = tui.ui.query_request(&next).unwrap();
     assert_eq!(request.demand.kind(), ReadKind::PlaylistSummary(1));
-    let View::PlaylistDetail { detail, .. } = &tui.ui.view else {
-        panic!("playlist detail")
-    };
+    let detail = playlist_detail(&tui.ui);
     let coordinates = page_coordinates(&detail.entries);
     let wrong_page = QueryResult {
         revisions: rivu_protocol::response::QueryRevisions {
@@ -3884,9 +3852,7 @@ fn malformed_title_response_cannot_overwrite_entries_or_block_page_loading() {
         }),
     };
     assert!(tui.ui.apply_query(&next, &request, Ok(wrong_page)));
-    let View::PlaylistDetail { detail, .. } = &tui.ui.view else {
-        panic!("playlist detail")
-    };
+    let detail = playlist_detail(&tui.ui);
     assert_eq!(page_coordinates(&detail.entries), coordinates);
     for _ in 0..3 {
         tui.ui.key_action(KeyEvent::from(KeyCode::Down), &next);
@@ -4096,9 +4062,7 @@ fn iteration_failed_summary_stays_parked_through_entry_and_bitrate_refills() {
         }
         assert!(refilled, "changed entry payload must actually refill");
         assert!(tui.ui.query_request(&next).is_none());
-        let View::PlaylistDetail { detail, .. } = &tui.ui.view else {
-            unreachable!();
-        };
+        let detail = playlist_detail(&tui.ui);
         assert_eq!(detail.entries.selected().unwrap().track_id, 0);
         assert!(
             detail.summary_dirty,
@@ -4238,16 +4202,7 @@ fn returning_to_the_same_page_offset_rejects_its_earlier_submission() {
 
 #[test]
 fn list_refresh_retains_display_but_not_actions_and_expires_without_reply() {
-    for view in [
-        View::Queue,
-        View::LibraryResults(PagedList::default().into()),
-        View::Tree(LibraryTree {
-            directory: "/music".into(),
-            ..Default::default()
-        }),
-        View::Playlists(PagedList::default()),
-        playlist_view(1),
-    ] {
+    for view in std::iter::once(View::Queue).chain(catalog_views(1)) {
         let state = query_snapshot();
         let mut tui = tui_state(&state);
         tui.ui.view = view;

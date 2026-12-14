@@ -705,7 +705,20 @@ fn state_watch_coalesces_notifications_and_releases_on_connection_exit() {
     if rivu_utils::test_support::run_in_subprocess(Duration::from_secs(20)) {
         return;
     }
-    for exit in 0..5 {
+    enum Exit {
+        Revision,
+        ConcurrentRead,
+        Shutdown,
+        Disconnect,
+        MalformedCancel,
+    }
+    for exit in [
+        Exit::Revision,
+        Exit::ConcurrentRead,
+        Exit::Shutdown,
+        Exit::Disconnect,
+        Exit::MalformedCancel,
+    ] {
         async_io::block_on(async {
             let (handle, _queries) = CoreHandle::test_query_port();
             let (mut peer, mut stream) = socket_pair();
@@ -730,7 +743,7 @@ fn state_watch_coalesces_notifications_and_releases_on_connection_exit() {
             assert!(waiting.as_mut().now_or_never().is_none());
             assert_eq!(handle.test_revision_subscriptions(), (1, 1));
             match exit {
-                0 => {
+                Exit::Revision => {
                     handle.test_advance_revision(true);
                     let current = handle.test_advance_revision(true);
                     assert!(matches!(
@@ -738,9 +751,9 @@ fn state_watch_coalesces_notifications_and_releases_on_connection_exit() {
                         Some(state) if state.revisions == current && state.sections().library
                     ));
                 }
-                1 | 4 => {
+                Exit::ConcurrentRead | Exit::MalformedCancel => {
                     let mut encoded = Vec::new();
-                    if exit == 1 {
+                    if matches!(exit, Exit::ConcurrentRead) {
                         encode_request_frame_into(
                             &WireRequest::ReadState(StateSections::ALL.into()),
                             &mut encoded,
@@ -771,7 +784,7 @@ fn state_watch_coalesces_notifications_and_releases_on_connection_exit() {
                         WireResponse::Error(message) if message.contains("Concurrent IPC requests")
                     ));
                 }
-                2 => {
+                Exit::Shutdown => {
                     stop.close();
                     assert!(
                         timeout(Duration::from_secs(2), waiting)
@@ -781,7 +794,7 @@ fn state_watch_coalesces_notifications_and_releases_on_connection_exit() {
                             .is_none()
                     );
                 }
-                _ => {
+                Exit::Disconnect => {
                     drop(peer);
                     assert!(
                         timeout(Duration::from_secs(2), waiting)

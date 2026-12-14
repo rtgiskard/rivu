@@ -82,6 +82,15 @@ fn queue_request(
     }
 }
 
+fn request_queue_page(
+    worker: &mut QueryWorker,
+    tracker: &mut QueryTracker,
+    offset: usize,
+) -> anyhow::Result<()> {
+    let request = queue_request(tracker, offset, QueryRevisions::default());
+    worker.request(request, tracker.ticket())
+}
+
 fn injected_watcher(update: Option<WatchedSnapshot>) -> (Watcher, Sender<()>) {
     let (sender, receiver) = bounded(1);
     let watcher = Watcher {
@@ -123,7 +132,7 @@ fn shutdown_snapshot_exits_loading_before_input_or_worker_dispatch() {
 
 #[test]
 fn shutdown_snapshot_exits_existing_projection_and_cancels_pending_query() {
-    use ipc::{complete_test_handshake, read_test_query};
+    use ipc::read_test_query;
     use ratatui::{Terminal, backend::TestBackend};
 
     if rivu_utils::test_support::run_in_subprocess(Duration::from_secs(15)) {
@@ -132,8 +141,7 @@ fn shutdown_snapshot_exits_existing_projection_and_cancels_pending_query() {
     let (directory, listener) = fake_core();
     let (started, active) = bounded(1);
     let server = std::thread::spawn(move || {
-        let mut stream = listener.accept().unwrap().0;
-        complete_test_handshake(&mut stream);
+        let mut stream = ipc::accept_test_session(&listener);
         assert!(matches!(
             read_test_query(&mut stream),
             Query::QueuePage { .. }
@@ -499,8 +507,7 @@ fn replacing_queries_keeps_one_stalled_socket_until_worker_shutdown() {
     let (directory, listener) = fake_core();
     let mut worker = spawn_query_worker(directory.path(), 1).unwrap();
     let mut tracker = QueryTracker::default();
-    let request = queue_request(&mut tracker, 0, QueryRevisions::default());
-    worker.request(request, tracker.ticket()).unwrap();
+    request_queue_page(&mut worker, &mut tracker, 0).unwrap();
     let mut stream = listener.accept().unwrap().0;
     // The peer deliberately stalls Hello. Replacements must not abandon
     // the active connection and start more server work behind it.
@@ -509,12 +516,7 @@ fn replacing_queries_keeps_one_stalled_socket_until_worker_shutdown() {
         WireRequest::Hello(_)
     ));
     for offset in 1..100 {
-        worker
-            .request(
-                queue_request(&mut tracker, offset, QueryRevisions::default()),
-                tracker.ticket(),
-            )
-            .unwrap();
+        request_queue_page(&mut worker, &mut tracker, offset).unwrap();
     }
     assert!(worker.take_result().unwrap().is_none());
     // Shutdown joins the worker, so any connection it ever opened is queued now.
@@ -533,7 +535,7 @@ fn replacing_queries_keeps_one_stalled_socket_until_worker_shutdown() {
 
 #[test]
 fn replaced_bitrate_queries_drain_then_send_only_latest_on_the_same_session() {
-    use ipc::{complete_test_handshake, read_test_query, read_test_request, reply_test_query};
+    use ipc::{read_test_query, read_test_request, reply_test_query};
     use rivu_protocol::wire::{WireQuery, WireRequest};
 
     if rivu_utils::test_support::run_in_subprocess(Duration::from_secs(15)) {
@@ -544,8 +546,7 @@ fn replaced_bitrate_queries_drain_then_send_only_latest_on_the_same_session() {
     let (release, resume) = bounded(1);
     let (cancel_seen, cancellation) = bounded(1);
     let server = std::thread::spawn(move || {
-        let mut stream = listener.accept().unwrap().0;
-        complete_test_handshake(&mut stream);
+        let mut stream = ipc::accept_test_session(&listener);
         let WireRequest::Query(query) = read_test_request(&mut stream) else {
             panic!("expected retained query");
         };
@@ -580,8 +581,7 @@ fn replaced_bitrate_queries_drain_then_send_only_latest_on_the_same_session() {
     });
     let mut worker = spawn_query_worker(directory.path(), 1).unwrap();
     let mut tracker = QueryTracker::default();
-    let request = queue_request(&mut tracker, 0, QueryRevisions::default());
-    worker.request(request.clone(), tracker.ticket()).unwrap();
+    request_queue_page(&mut worker, &mut tracker, 0).unwrap();
     active.recv_timeout(Duration::from_secs(5)).unwrap();
     for offset in 1..100 {
         worker
@@ -612,7 +612,7 @@ fn replaced_bitrate_queries_drain_then_send_only_latest_on_the_same_session() {
 
 #[test]
 fn query_worker_shutdown_cancels_active_exchange_and_discards_pending_job() {
-    use ipc::{complete_test_handshake, read_test_query};
+    use ipc::read_test_query;
 
     if rivu_utils::test_support::run_in_subprocess(Duration::from_secs(15)) {
         return;
@@ -620,8 +620,7 @@ fn query_worker_shutdown_cancels_active_exchange_and_discards_pending_job() {
     let (directory, listener) = fake_core();
     let (started, active) = bounded(1);
     let server = std::thread::spawn(move || {
-        let mut stream = listener.accept().unwrap().0;
-        complete_test_handshake(&mut stream);
+        let mut stream = ipc::accept_test_session(&listener);
         assert!(matches!(
             read_test_query(&mut stream),
             Query::QueuePage { offset: 0, .. }
@@ -630,15 +629,9 @@ fn query_worker_shutdown_cancels_active_exchange_and_discards_pending_job() {
     });
     let mut worker = spawn_query_worker(directory.path(), 1).unwrap();
     let mut tracker = QueryTracker::default();
-    let request = queue_request(&mut tracker, 0, QueryRevisions::default());
-    worker.request(request.clone(), tracker.ticket()).unwrap();
+    request_queue_page(&mut worker, &mut tracker, 0).unwrap();
     let stream = active.recv_timeout(Duration::from_secs(5)).unwrap();
-    worker
-        .request(
-            queue_request(&mut tracker, 99, QueryRevisions::default()),
-            tracker.ticket(),
-        )
-        .unwrap();
+    request_queue_page(&mut worker, &mut tracker, 99).unwrap();
     let pending = Arc::clone(&worker.pending);
     let results = Arc::clone(&worker.latest);
     drop(worker);
@@ -662,8 +655,7 @@ fn command_worker_reports_ambiguous_failure_without_replaying_the_mutation() {
     for replacement in [false, true] {
         let (directory, listener) = fake_core();
         let server = std::thread::spawn(move || {
-            let mut stream = listener.accept().unwrap().0;
-            complete_test_handshake(&mut stream);
+            let mut stream = ipc::accept_test_session(&listener);
             assert!(
                 matches!(read_test_command(&mut stream), Command::CreatePlaylist { name } if name == "first")
             );
@@ -717,7 +709,7 @@ fn command_worker_reports_ambiguous_failure_without_replaying_the_mutation() {
 
 #[test]
 fn command_worker_shutdown_closes_pending_exchange_and_drops_queued_commands() {
-    use ipc::{complete_test_handshake, read_test_command};
+    use ipc::read_test_command;
     use std::io::Read;
 
     if rivu_utils::test_support::run_in_subprocess(Duration::from_secs(15)) {
@@ -726,8 +718,7 @@ fn command_worker_shutdown_closes_pending_exchange_and_drops_queued_commands() {
     let (directory, listener) = fake_core();
     let (started, active) = bounded(1);
     let server = std::thread::spawn(move || {
-        let mut stream = listener.accept().unwrap().0;
-        complete_test_handshake(&mut stream);
+        let mut stream = ipc::accept_test_session(&listener);
         assert!(
             matches!(read_test_command(&mut stream), Command::CreatePlaylist { name } if name == "first")
         );
@@ -752,7 +743,7 @@ fn command_worker_shutdown_closes_pending_exchange_and_drops_queued_commands() {
 
 #[test]
 fn watcher_identity_binds_delayed_command_and_query_workers() {
-    use ipc::{complete_test_handshake, complete_test_handshake_for_instance};
+    use ipc::complete_test_handshake_for_instance;
     use std::io::Read;
 
     if rivu_utils::test_support::run_in_subprocess(Duration::from_secs(15)) {
@@ -760,8 +751,7 @@ fn watcher_identity_binds_delayed_command_and_query_workers() {
     }
     let (directory, listener) = fake_core();
     let server = std::thread::spawn(move || {
-        let mut watch = listener.accept().unwrap().0;
-        complete_test_handshake(&mut watch);
+        let _watch = ipc::accept_test_session(&listener);
         // Keep A's watch alive while lazy workers encounter B. Identical
         // state revision tokens must not authorize this different instance.
         for _ in 0..2 {
@@ -792,8 +782,7 @@ fn watcher_identity_binds_delayed_command_and_query_workers() {
     assert!(error.is::<QueryError>());
     let mut queries = spawn_query_worker(directory.path(), instance_id).unwrap();
     let mut tracker = QueryTracker::default();
-    let request = queue_request(&mut tracker, 0, QueryRevisions::default());
-    queries.request(request, tracker.ticket()).unwrap();
+    request_queue_page(&mut queries, &mut tracker, 0).unwrap();
     queries.sender.take();
     queries.worker.take().unwrap().join().unwrap();
     let (_, result) = queries.latest.lock().take().unwrap();
@@ -826,22 +815,12 @@ fn superseded_query_still_reports_replacement_instance_as_fatal() {
     });
     let mut worker = spawn_query_worker(directory.path(), 1).unwrap();
     let mut tracker = QueryTracker::default();
-    worker
-        .request(
-            queue_request(&mut tracker, 0, QueryRevisions::default()),
-            tracker.ticket(),
-        )
-        .unwrap();
+    request_queue_page(&mut worker, &mut tracker, 0).unwrap();
     connected.recv_timeout(Duration::from_secs(5)).unwrap();
     tracker.cancel();
     release.send(()).unwrap();
     worker.worker.take().unwrap().join().unwrap();
-    let error = worker
-        .request(
-            queue_request(&mut tracker, 1, QueryRevisions::default()),
-            tracker.ticket(),
-        )
-        .unwrap_err();
+    let error = request_queue_page(&mut worker, &mut tracker, 1).unwrap_err();
     assert!(error.is::<QueryError>());
     // Even after its publisher has exited and demand was withdrawn, identity
     // invalidation wins over the liveness failure and reaches the owner.
@@ -854,7 +833,7 @@ fn superseded_query_still_reports_replacement_instance_as_fatal() {
 
 #[test]
 fn query_worker_reconnection_rejects_replacement_before_accepting_results() {
-    use ipc::{complete_test_handshake, complete_test_handshake_for_instance, read_test_query};
+    use ipc::{complete_test_handshake_for_instance, read_test_query};
     use std::io::Read;
 
     if rivu_utils::test_support::run_in_subprocess(Duration::from_secs(15)) {
@@ -864,8 +843,7 @@ fn query_worker_reconnection_rejects_replacement_before_accepting_results() {
     let (started, active) = bounded(1);
     let (release, resume) = bounded(1);
     let server = std::thread::spawn(move || {
-        let mut stream = listener.accept().unwrap().0;
-        complete_test_handshake(&mut stream);
+        let mut stream = ipc::accept_test_session(&listener);
         assert!(matches!(
             read_test_query(&mut stream),
             Query::QueuePage { offset: 0, .. }
@@ -883,15 +861,9 @@ fn query_worker_reconnection_rejects_replacement_before_accepting_results() {
     });
     let mut worker = spawn_query_worker(directory.path(), 1).unwrap();
     let mut tracker = QueryTracker::default();
-    let request = queue_request(&mut tracker, 0, QueryRevisions::default());
-    worker.request(request.clone(), tracker.ticket()).unwrap();
+    request_queue_page(&mut worker, &mut tracker, 0).unwrap();
     active.recv_timeout(Duration::from_secs(5)).unwrap();
-    worker
-        .request(
-            queue_request(&mut tracker, 20, QueryRevisions::default()),
-            tracker.ticket(),
-        )
-        .unwrap();
+    request_queue_page(&mut worker, &mut tracker, 20).unwrap();
     release.send(()).unwrap();
     worker.sender.take();
     worker.worker.take().unwrap().join().unwrap();
@@ -955,7 +927,7 @@ fn command_shutdown_stops_real_core_and_publishes_terminal_watch_state() {
 
 #[test]
 fn rejected_shutdown_remains_usable_and_disconnected_shutdown_is_not_retried() {
-    use ipc::{complete_test_handshake, read_test_request, reply_test_command};
+    use ipc::{read_test_request, reply_test_command};
     use rivu_protocol::wire::{WireCommand, WireRequest};
 
     if rivu_utils::test_support::run_in_subprocess(Duration::from_secs(15)) {
@@ -963,8 +935,7 @@ fn rejected_shutdown_remains_usable_and_disconnected_shutdown_is_not_retried() {
     }
     let (directory, listener) = fake_core();
     let server = std::thread::spawn(move || {
-        let mut stream = listener.accept().unwrap().0;
-        complete_test_handshake(&mut stream);
+        let mut stream = ipc::accept_test_session(&listener);
         for rejected in [true, false] {
             assert!(matches!(
                 read_test_request(&mut stream),
@@ -1094,7 +1065,7 @@ fn borrowed_read_specs_preserve_absent_and_present_filters_and_stamp_actual_quer
 
 #[test]
 fn repeated_withdrawal_discards_pending_but_retains_active_until_reply() {
-    use ipc::{complete_test_handshake, read_test_query, read_test_request, reply_test_query};
+    use ipc::{read_test_query, read_test_request, reply_test_query};
     use rivu_protocol::wire::WireRequest;
 
     if rivu_utils::test_support::run_in_subprocess(Duration::from_secs(15)) {
@@ -1105,8 +1076,7 @@ fn repeated_withdrawal_discards_pending_but_retains_active_until_reply() {
     let (cancel_seen, cancelled) = bounded(1);
     let (release, resume) = bounded(1);
     let server = std::thread::spawn(move || {
-        let mut stream = listener.accept().unwrap().0;
-        complete_test_handshake(&mut stream);
+        let mut stream = ipc::accept_test_session(&listener);
         let WireRequest::Query(query) = read_test_request(&mut stream) else {
             panic!("expected retained query");
         };
@@ -1138,29 +1108,14 @@ fn repeated_withdrawal_discards_pending_but_retains_active_until_reply() {
     // Retiring idle demand must leave its next real submission usable.
     tracker.cancel();
     tracker.cancel();
-    worker
-        .request(
-            queue_request(&mut tracker, 0, QueryRevisions::default()),
-            tracker.ticket(),
-        )
-        .unwrap();
+    request_queue_page(&mut worker, &mut tracker, 0).unwrap();
     active.recv_timeout(Duration::from_secs(5)).unwrap();
-    worker
-        .request(
-            queue_request(&mut tracker, 1, QueryRevisions::default()),
-            tracker.ticket(),
-        )
-        .unwrap();
+    request_queue_page(&mut worker, &mut tracker, 1).unwrap();
     tracker.cancel();
     tracker.cancel();
     cancelled.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(worker.take_result().unwrap().is_none());
-    worker
-        .request(
-            queue_request(&mut tracker, 2, QueryRevisions::default()),
-            tracker.ticket(),
-        )
-        .unwrap();
+    request_queue_page(&mut worker, &mut tracker, 2).unwrap();
     release.send(()).unwrap();
     worker.sender.take();
     worker.worker.take().unwrap().join().unwrap();

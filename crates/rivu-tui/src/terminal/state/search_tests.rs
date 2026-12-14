@@ -1,4 +1,6 @@
-use super::tests::{playlist_view, query_snapshot, queue_row, response, result, track};
+use super::tests::{
+    playlist_view, query_snapshot, queue_row, recent_tracks, response, result, track, tui_state,
+};
 use super::*;
 use rivu_protocol::model::{
     LibraryLocateResult, LibraryLocation, LibrarySort, Page, PlaylistEntryLocationBatch,
@@ -152,7 +154,7 @@ fn filtered_queue_actions_use_occurrences_and_refresh_uses_filtered_offsets() {
     let mut state = query_snapshot();
     Arc::make_mut(&mut state.configuration).query_batch_size = 1;
     state.queue.total = 20;
-    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
+    let mut tui = tui_state(&state);
     submit(&mut tui.ui, &state, "duplicate");
     let first = tui.ui.query_request(&state).unwrap();
     assert!(
@@ -244,7 +246,7 @@ fn filtered_queue_actions_use_occurrences_and_refresh_uses_filtered_offsets() {
 #[test]
 fn playlist_query_and_occurrence_lookup_keep_playlist_scope_and_filtered_offset() {
     let state = query_snapshot();
-    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
+    let mut tui = tui_state(&state);
     tui.ui.view = playlist_view(1);
     submit(&mut tui.ui, &state, "song");
     let first = tui.ui.query_request(&state).unwrap();
@@ -335,7 +337,7 @@ fn directory_search_keeps_directory_semantics_and_clears_on_opening_target() {
 #[test]
 fn directory_refresh_locates_selected_track_with_same_query() {
     let state = query_snapshot();
-    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
+    let mut tui = tui_state(&state);
     tui.ui.view = View::Tree(LibraryTree {
         directory: "/music".into(),
         ..LibraryTree::default()
@@ -423,21 +425,17 @@ fn recent_filters_only_titles_locally_and_preserves_same_query_selection() {
             favorite: false,
         },
     ]);
-    let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
+    let mut tui = tui_state(&state);
     let mut recent = RecentTracks::default();
     recent.sync(&state, "");
     tui.ui.view = View::Recent(recent);
     tui.ui.open_search();
     tui.ui.search.query = "NEEDLE".into();
     assert!(tui.ui.query_request(&state).is_none());
-    let View::Recent(recent) = &tui.ui.view else {
-        panic!("recent");
-    };
+    let recent = recent_tracks(&tui.ui);
     assert_eq!(recent.entries.total, 3);
     key(&mut tui.ui, &state, KeyCode::Enter);
-    let View::Recent(recent) = &tui.ui.view else {
-        panic!("recent");
-    };
+    let recent = recent_tracks(&tui.ui);
     assert_eq!(recent.entries.total, 2);
     key(&mut tui.ui, &state, KeyCode::Down);
     tui.ui.open_search();
@@ -445,16 +443,12 @@ fn recent_filters_only_titles_locally_and_preserves_same_query_selection() {
         key(&mut tui.ui, &state, KeyCode::Enter),
         KeyAction::Ignored
     ));
-    let View::Recent(recent) = &tui.ui.view else {
-        panic!("recent");
-    };
+    let recent = recent_tracks(&tui.ui);
     assert_eq!(recent.selected().unwrap().track_id, 1);
     let mut next = state.clone();
     Arc::make_mut(&mut next.library.history)[0].played_at = 10;
     tui.apply_snapshot(next.clone());
-    let View::Recent(recent) = &tui.ui.view else {
-        panic!("recent");
-    };
+    let recent = recent_tracks(&tui.ui);
     assert_eq!(recent.selected().unwrap().track_id, 1);
     assert_eq!(recent.entries.selection.selected(), Some(0));
     assert!(matches!(
@@ -465,24 +459,18 @@ fn recent_filters_only_titles_locally_and_preserves_same_query_selection() {
     tui.ui.open_search();
     tui.ui.search.query = "e".into();
     key(&mut tui.ui, &next, KeyCode::Enter);
-    let View::Recent(recent) = &tui.ui.view else {
-        panic!("recent");
-    };
+    let recent = recent_tracks(&tui.ui);
     assert_eq!(recent.selected().unwrap().track_id, 3);
     key(&mut tui.ui, &next, KeyCode::Down);
     key(&mut tui.ui, &next, KeyCode::Esc);
-    let View::Recent(recent) = &tui.ui.view else {
-        panic!("recent");
-    };
+    let recent = recent_tracks(&tui.ui);
     assert_eq!(recent.entries.total, 3);
     assert_eq!(recent.selected().unwrap().track_id, 3);
     assert_eq!(recent.entries.selection.selected(), Some(2));
     key(&mut tui.ui, &next, KeyCode::Down);
     tui.ui.open_search();
     key(&mut tui.ui, &next, KeyCode::Esc);
-    let View::Recent(recent) = &tui.ui.view else {
-        panic!("recent");
-    };
+    let recent = recent_tracks(&tui.ui);
     assert_eq!(recent.selected().unwrap().track_id, 3);
     assert_eq!(recent.entries.selection.selected(), Some(2));
     assert_eq!(recent.entries.selection.offset(), 2);
@@ -589,7 +577,7 @@ fn empty_queue_search_never_leaves_an_unloadable_result_page() {
 fn playlist_metadata_filter_changes_relocate_the_selected_occurrence_before_refilling() {
     for navigate_after_locate in [false, true] {
         let state = query_snapshot();
-        let mut tui = TuiState::new(state.clone(), Arc::new(Localizer::for_terminal("en")));
+        let mut tui = tui_state(&state);
         tui.ui.view = playlist_view(1);
         submit(&mut tui.ui, &state, "song");
         let first = tui.ui.query_request(&state).unwrap();
@@ -683,6 +671,70 @@ fn playlist_metadata_filter_changes_relocate_the_selected_occurrence_before_refi
     }
 }
 
+#[derive(Debug)]
+enum SearchSource {
+    Queue,
+    Roots,
+    Directory,
+    Other,
+    Playlist,
+}
+
+impl SearchSource {
+    const ALL: [Self; 5] = [
+        Self::Queue,
+        Self::Roots,
+        Self::Directory,
+        Self::Other,
+        Self::Playlist,
+    ];
+
+    fn view(&self, state: &TuiSnapshot) -> View {
+        match self {
+            Self::Queue => View::Queue,
+            Self::Roots => View::Tree(LibraryTree::new(&state.configuration.library_roots)),
+            Self::Directory => View::Tree(LibraryTree {
+                directory: "/music".into(),
+                ..Default::default()
+            }),
+            Self::Other => View::Tree(LibraryTree {
+                other_tracks: true,
+                ..Default::default()
+            }),
+            Self::Playlist => playlist_view(1),
+        }
+    }
+}
+
+#[track_caller]
+fn locate_after_search_change(ui: &mut UiState, state: &TuiSnapshot, total: usize) -> QueryRequest {
+    replace_query(ui, state, "first");
+    let initial = ui.query_request(state).unwrap();
+    assert!(ui.apply_query(state, &initial, Ok(response(&initial, total))));
+    key(ui, state, KeyCode::Down);
+    replace_query(ui, state, "second");
+    ui.query_request(state).unwrap()
+}
+
+fn selected_offset(ui: &UiState) -> Option<usize> {
+    match &ui.view {
+        View::Queue => ui.queue.selection.selected(),
+        View::LibraryResults(rows) => rows.selection.selected(),
+        View::Tree(tree) => tree.entries.selection.selected(),
+        View::PlaylistDetail { detail, .. } => detail.entries.selection.selected(),
+        _ => unreachable!(),
+    }
+}
+
+fn refresh_catalog(tui: &mut TuiState) -> TuiSnapshot {
+    let mut next = tui.snapshot.clone();
+    next.library.revision += 1;
+    next.library.structure_revision += 1;
+    next.library.playlist_revision += 1;
+    tui.apply_snapshot(next.clone());
+    next
+}
+
 fn replace_query(ui: &mut UiState, state: &TuiSnapshot, query: &str) {
     ui.open_search();
     ui.search.query = query.into();
@@ -691,33 +743,32 @@ fn replace_query(ui: &mut UiState, state: &TuiSnapshot, query: &str) {
 
 #[test]
 fn track_search_changes_locate_unloaded_identity_and_same_query_keeps_pages() {
-    for kind in 0..3 {
+    for source in [
+        SearchSource::Roots,
+        SearchSource::Directory,
+        SearchSource::Other,
+    ] {
         let mut state = query_snapshot();
         Arc::make_mut(&mut state.configuration).query_batch_size = 2;
         let mut ui = UiState {
-            view: match kind {
-                0 => View::Tree(LibraryTree::new(&state.configuration.library_roots)),
-                1 => View::Tree(LibraryTree {
-                    directory: "/music".into(),
-                    ..LibraryTree::default()
-                }),
-                _ => View::Tree(LibraryTree {
-                    other_tracks: true,
-                    ..LibraryTree::default()
-                }),
-            },
+            view: source.view(&state),
             ..UiState::default()
         };
-        replace_query(&mut ui, &state, "first");
-        let initial = ui.query_request(&state).unwrap();
-        assert!(ui.apply_query(&state, &initial, Ok(response(&initial, 12))));
-        key(&mut ui, &state, KeyCode::Down);
-        replace_query(&mut ui, &state, "second");
-        let lookup = ui.query_request(&state).unwrap();
-        assert!(matches!(
-            lookup.demand.query(),
-            Query::LibraryLocate { track_id: 1, .. } | Query::OtherTracksLocate { track_id: 1, .. }
-        ));
+        let lookup = locate_after_search_change(&mut ui, &state, 12);
+        assert!(
+            matches!(
+                (&source, lookup.demand.query()),
+                (
+                    SearchSource::Roots | SearchSource::Directory,
+                    Query::LibraryLocate { track_id: 1, .. }
+                ) | (
+                    SearchSource::Other,
+                    Query::OtherTracksLocate { track_id: 1, .. }
+                )
+            ),
+            "{source:?}: {:?}",
+            lookup.demand
+        );
         let located = result(&lookup, located_track(7, 12));
         assert!(ui.apply_query(&state, &lookup, Ok(located)));
         let page = ui.query_request(&state).unwrap();
@@ -755,21 +806,31 @@ fn track_search_changes_locate_unloaded_identity_and_same_query_keeps_pages() {
             }
             _ => unreachable!(),
         }
-        if kind != 0 {
+        if !matches!(source, SearchSource::Roots) {
             key(&mut ui, &state, KeyCode::Esc);
             let clear = ui.query_request(&state).unwrap();
-            assert!(matches!(
-                clear.demand.query(),
-                Query::LibraryLocate {
-                    track_id: 1,
-                    query: None,
-                    ..
-                } | Query::OtherTracksLocate {
-                    track_id: 1,
-                    query: None,
-                    ..
-                }
-            ));
+            assert!(
+                matches!(
+                    (&source, clear.demand.query()),
+                    (
+                        SearchSource::Directory,
+                        Query::LibraryLocate {
+                            track_id: 1,
+                            query: None,
+                            ..
+                        }
+                    ) | (
+                        SearchSource::Other,
+                        Query::OtherTracksLocate {
+                            track_id: 1,
+                            query: None,
+                            ..
+                        }
+                    )
+                ),
+                "{source:?}: {:?}",
+                clear.demand
+            );
         }
     }
 }
@@ -903,43 +964,23 @@ fn playlist_search_changes_and_tab_clear_preserve_duplicate_entry() {
 
 #[test]
 fn missing_search_identity_falls_back_once_without_ghost_targets() {
-    for kind in 0..5 {
+    for source in SearchSource::ALL {
         for total in [0, 2] {
             let mut state = query_snapshot();
             state.queue.total = 20;
             Arc::make_mut(&mut state.configuration).query_batch_size = 2;
             let ui = UiState {
-                view: match kind {
-                    0 => View::Queue,
-                    1 => View::Tree(LibraryTree::new(&state.configuration.library_roots)),
-                    2 => View::Tree(LibraryTree {
-                        directory: "/music".into(),
-                        ..LibraryTree::default()
-                    }),
-                    3 => View::Tree(LibraryTree {
-                        other_tracks: true,
-                        ..LibraryTree::default()
-                    }),
-                    _ => playlist_view(1),
-                },
+                view: source.view(&state),
                 ..UiState::default()
             };
             let mut tui = TuiState {
                 snapshot: state.clone(),
                 ui,
             };
-            replace_query(&mut tui.ui, &state, "first");
-            let initial = tui.ui.query_request(&state).unwrap();
-            assert!(
-                tui.ui
-                    .apply_query(&state, &initial, Ok(response(&initial, 4)))
-            );
-            key(&mut tui.ui, &state, KeyCode::Down);
-            replace_query(&mut tui.ui, &state, "second");
-            let lookup = tui.ui.query_request(&state).unwrap();
-            let missing = match kind {
-                0 => ViewResponse::QueueEntryLocations(vec![]),
-                4 => ViewResponse::PlaylistEntryLocations(None),
+            let lookup = locate_after_search_change(&mut tui.ui, &state, 4);
+            let missing = match source {
+                SearchSource::Queue => ViewResponse::QueueEntryLocations(vec![]),
+                SearchSource::Playlist => ViewResponse::PlaylistEntryLocations(None),
                 _ => ViewResponse::LibraryLocate(LibraryLocateResult::Filtered),
             };
             assert!(
@@ -958,26 +999,24 @@ fn missing_search_identity_falls_back_once_without_ghost_targets() {
                 .unwrap() += 1;
             tui.apply_snapshot(state.clone());
             let fresh = tui.ui.query_request(&state).unwrap();
-            assert!(matches!(
-                fresh.demand.query(),
-                Query::QueuePage { .. }
-                    | Query::LibraryPage { .. }
-                    | Query::DirectoryPage { .. }
-                    | Query::OtherTracksPage { .. }
-                    | Query::PlaylistEntries { .. }
-            ));
+            assert!(
+                matches!(
+                    (&source, fresh.demand.query()),
+                    (SearchSource::Queue, Query::QueuePage { .. })
+                        | (SearchSource::Roots, Query::LibraryPage { .. })
+                        | (SearchSource::Directory, Query::DirectoryPage { .. })
+                        | (SearchSource::Other, Query::OtherTracksPage { .. })
+                        | (SearchSource::Playlist, Query::PlaylistEntries { .. })
+                ),
+                "{source:?}: {:?}",
+                fresh.demand
+            );
             assert_eq!(fresh.demand.offset, 0);
             assert!(
                 tui.ui
                     .apply_query(&state, &fresh, Ok(response(&fresh, total)))
             );
-            let selected = match &tui.ui.view {
-                View::Queue => tui.ui.queue.selection.selected(),
-                View::LibraryResults(rows) => rows.selection.selected(),
-                View::Tree(tree) => tree.entries.selection.selected(),
-                View::PlaylistDetail { detail, .. } => detail.entries.selection.selected(),
-                _ => unreachable!(),
-            };
+            let selected = selected_offset(&tui.ui);
             assert_eq!(selected, (total != 0).then_some(0));
         }
     }
@@ -1100,11 +1139,7 @@ fn container_revision_refresh_preserves_identity_and_activation_in_visible_and_h
                 }
             }
             let mut tui = TuiState { snapshot, ui };
-            let mut next = tui.snapshot.clone();
-            next.library.revision += 1;
-            next.library.structure_revision += 1;
-            next.library.playlist_revision += 1;
-            tui.apply_snapshot(next.clone());
+            let next = refresh_catalog(&mut tui);
             if hidden {
                 tui.ui.view = if catalog {
                     tui.ui.cached_playlists.take().unwrap()
@@ -1189,11 +1224,7 @@ fn container_revision_refresh_restarts_pending_identity_scan() {
         let obsolete = ui.query_request(&snapshot).unwrap();
         assert_eq!(obsolete.demand.offset, 2);
         let mut tui = TuiState { snapshot, ui };
-        let mut next = tui.snapshot.clone();
-        next.library.revision += 1;
-        next.library.structure_revision += 1;
-        next.library.playlist_revision += 1;
-        tui.apply_snapshot(next.clone());
+        let next = refresh_catalog(&mut tui);
         assert!(!tui.ui.apply_query(
             &next,
             &obsolete,
@@ -1358,11 +1389,7 @@ fn container_search_scans_bounded_pages_and_finishes_found_missing_or_empty() {
                 ui,
             };
             for _ in 0..2 {
-                let mut next = tui.snapshot.clone();
-                next.library.revision += 1;
-                next.library.structure_revision += 1;
-                next.library.playlist_revision += 1;
-                tui.apply_snapshot(next.clone());
+                let next = refresh_catalog(&mut tui);
                 for _ in 0..2 {
                     let page = tui.ui.query_request(&next).unwrap();
                     assert!(tui.ui.apply_query(
@@ -1492,61 +1519,40 @@ fn root_global_search_and_clear_never_restore_an_unreachable_container() {
 
 #[test]
 fn navigation_cancels_pending_track_and_occurrence_search_locates() {
-    for kind in 0..5 {
+    for source in SearchSource::ALL {
         let mut state = query_snapshot();
         Arc::make_mut(&mut state.configuration).query_batch_size = 2;
         let mut ui = UiState {
-            view: match kind {
-                0 => View::Queue,
-                1 => View::Tree(LibraryTree::new(&state.configuration.library_roots)),
-                2 => View::Tree(LibraryTree {
-                    directory: "/music".into(),
-                    ..LibraryTree::default()
-                }),
-                3 => View::Tree(LibraryTree {
-                    other_tracks: true,
-                    ..LibraryTree::default()
-                }),
-                _ => playlist_view(1),
-            },
+            view: source.view(&state),
             ..UiState::default()
         };
-        replace_query(&mut ui, &state, "first");
-        let initial = ui.query_request(&state).unwrap();
-        assert!(ui.apply_query(&state, &initial, Ok(response(&initial, 4))));
-        key(&mut ui, &state, KeyCode::Down);
-        replace_query(&mut ui, &state, "second");
-        let obsolete = ui.query_request(&state).unwrap();
+        let obsolete = locate_after_search_change(&mut ui, &state, 4);
         key(&mut ui, &state, KeyCode::Down);
         let fresh = ui.query_request(&state).unwrap();
-        let late = match kind {
-            0 => {
+        let late = match source {
+            SearchSource::Queue => {
                 let mut row = queue_row(7, 1001);
                 row.offset = 7;
                 ViewResponse::QueueEntryLocations(vec![QueueIdentity::from(&row)])
             }
-            4 => ViewResponse::PlaylistEntryLocations(Some(PlaylistEntryLocationBatch {
-                playlist_id: 1,
-                total: 8,
-                rows: vec![PlaylistEntryLocationRow {
-                    id: 1,
-                    track_id: 7,
-                    position: 7,
-                    offset: 7,
-                }],
-            })),
+            SearchSource::Playlist => {
+                ViewResponse::PlaylistEntryLocations(Some(PlaylistEntryLocationBatch {
+                    playlist_id: 1,
+                    total: 8,
+                    rows: vec![PlaylistEntryLocationRow {
+                        id: 1,
+                        track_id: 7,
+                        position: 7,
+                        offset: 7,
+                    }],
+                }))
+            }
             _ => located_track(7, 8),
         };
         assert!(!ui.apply_query(&state, &obsolete, Ok(result(&obsolete, late))));
         assert_eq!(fresh.demand.offset, 0);
         assert!(ui.apply_query(&state, &fresh, Ok(response(&fresh, 4))));
-        let selection = match &ui.view {
-            View::Queue => ui.queue.selection.selected(),
-            View::LibraryResults(rows) => rows.selection.selected(),
-            View::Tree(tree) => tree.entries.selection.selected(),
-            View::PlaylistDetail { detail, .. } => detail.entries.selection.selected(),
-            _ => unreachable!(),
-        };
+        let selection = selected_offset(&ui);
         assert_eq!(selection, Some(0));
     }
 }

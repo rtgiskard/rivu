@@ -1,7 +1,7 @@
 //! Fixtures for tests of protocol consumers.
 
 use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -88,6 +88,12 @@ pub fn test_state(sections: StateSections) -> StateResponse {
         processing: sections.processing.then(Default::default),
         revisions: Default::default(),
     }
+}
+
+pub fn accept_test_session(listener: &UnixListener) -> UnixStream {
+    let mut stream = listener.accept().unwrap().0;
+    complete_test_handshake(&mut stream);
+    stream
 }
 
 pub fn complete_test_handshake(stream: &mut UnixStream) {

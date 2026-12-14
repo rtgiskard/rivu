@@ -1,7 +1,10 @@
 use super::*;
-use rivu_protocol::test_support::{read_test_query, reply_test_query};
+use rivu_protocol::test_support::{
+    complete_test_handshake, complete_test_handshake_for_instance, read_test_query,
+    reply_test_query,
+};
 use rivu_protocol::wire::PROTOCOL_VERSION;
-use std::future::pending;
+use std::{future::pending, io::Write};
 
 fn playlist_test_response(total: usize) -> QueryResponse {
     QueryResponse {
@@ -21,14 +24,9 @@ fn client_session_reuses_connection_after_command_and_request_rejections() {
         return;
     }
 
-    use std::os::unix::net::UnixListener;
-
-    let directory = socket_test_directory();
-    let listener =
-        UnixListener::bind_addr(&rivu_protocol::wire::address(directory.path()).unwrap()).unwrap();
+    let (directory, listener) = fake_core();
     let server = std::thread::spawn(move || {
-        let mut stream = listener.accept().unwrap().0;
-        complete_test_handshake(&mut stream);
+        let mut stream = accept_test_session(&listener);
         assert!(matches!(
             read_test_query(&mut stream),
             Query::PlaylistSummaries { offset: 0, .. }
@@ -97,14 +95,9 @@ fn client_session_discards_partial_failed_response_before_next_explicit_request(
         return;
     }
 
-    use std::{io::Write, os::unix::net::UnixListener};
-
-    let directory = socket_test_directory();
-    let listener =
-        UnixListener::bind_addr(&rivu_protocol::wire::address(directory.path()).unwrap()).unwrap();
+    let (directory, listener) = fake_core();
     let server = std::thread::spawn(move || {
-        let mut stream = listener.accept().unwrap().0;
-        complete_test_handshake(&mut stream);
+        let mut stream = accept_test_session(&listener);
         assert!(
             matches!(read_test_command(&mut stream), Command::CreatePlaylist { name } if name == "first")
         );
@@ -116,8 +109,7 @@ fn client_session_discards_partial_failed_response_before_next_explicit_request(
         .unwrap();
         stream.write_all(&frame[..5]).unwrap();
         drop(stream);
-        let mut stream = listener.accept().unwrap().0;
-        complete_test_handshake(&mut stream);
+        let mut stream = accept_test_session(&listener);
         // The first mutation may have executed. The new request, not a replay,
         // must be the next operation after the replacement handshake.
         assert!(
@@ -152,14 +144,7 @@ fn cancelling_client_session_closes_pending_watch_with_partial_response_offered(
         return;
     }
 
-    use std::{
-        io::{Read, Write},
-        os::unix::net::UnixListener,
-    };
-
-    let directory = socket_test_directory();
-    let listener =
-        UnixListener::bind_addr(&rivu_protocol::wire::address(directory.path()).unwrap()).unwrap();
+    let (directory, listener) = fake_core();
     let mut session = client_session(directory.path());
     let stop = session.cancellation();
     let client = std::thread::spawn(move || {
@@ -169,8 +154,7 @@ fn cancelling_client_session_closes_pending_watch_with_partial_response_offered(
             .unwrap();
         session.wait_state_until(StateRevisions::default().into())
     });
-    let mut stream = listener.accept().unwrap().0;
-    complete_test_handshake(&mut stream);
+    let mut stream = accept_test_session(&listener);
     assert!(matches!(
         read_test_request(&mut stream),
         WireRequest::WaitState(_)
@@ -195,10 +179,7 @@ fn pinned_session_rejects_initial_replacement_before_commands_queries_or_state()
         return;
     }
 
-    use std::{io::Read, os::unix::net::UnixListener};
-    let directory = socket_test_directory();
-    let listener =
-        UnixListener::bind_addr(&rivu_protocol::wire::address(directory.path()).unwrap()).unwrap();
+    let (directory, listener) = fake_core();
     let server = std::thread::spawn(move || {
         for _ in 0..4 {
             let mut stream = listener.accept().unwrap().0;
@@ -246,16 +227,9 @@ fn pinned_session_rejects_reconnected_instance_without_replaying_failed_mutation
         return;
     }
 
-    use std::{
-        io::{Read, Write},
-        os::unix::net::UnixListener,
-    };
-    let directory = socket_test_directory();
-    let listener =
-        UnixListener::bind_addr(&rivu_protocol::wire::address(directory.path()).unwrap()).unwrap();
+    let (directory, listener) = fake_core();
     let server = std::thread::spawn(move || {
-        let mut stream = listener.accept().unwrap().0;
-        complete_test_handshake(&mut stream);
+        let mut stream = accept_test_session(&listener);
         assert!(
             matches!(read_test_command(&mut stream), Command::CreatePlaylist { name } if name == "first")
         );
@@ -289,13 +263,9 @@ fn independent_cli_session_can_explicitly_reconnect_to_a_new_instance() {
         return;
     }
 
-    use std::os::unix::net::UnixListener;
-    let directory = socket_test_directory();
-    let listener =
-        UnixListener::bind_addr(&rivu_protocol::wire::address(directory.path()).unwrap()).unwrap();
+    let (directory, listener) = fake_core();
     let server = std::thread::spawn(move || {
-        let mut stream = listener.accept().unwrap().0;
-        complete_test_handshake(&mut stream);
+        let mut stream = accept_test_session(&listener);
         read_test_command(&mut stream);
         drop(stream);
         let mut stream = listener.accept().unwrap().0;
@@ -332,16 +302,12 @@ fn bounded_query_timeout_disconnects_before_the_next_query() {
         return;
     }
 
-    use std::{io::Read, os::unix::net::UnixListener};
-    let directory = socket_test_directory();
-    let listener =
-        UnixListener::bind_addr(&rivu_protocol::wire::address(directory.path()).unwrap()).unwrap();
+    let (directory, listener) = fake_core();
     let mut session = client_session(directory.path());
     let clock = Arc::new(ResponseClock::default());
     session.response_clock = Some(clock.clone());
     let server = std::thread::spawn(move || {
-        let mut abandoned = listener.accept().unwrap().0;
-        complete_test_handshake(&mut abandoned);
+        let mut abandoned = accept_test_session(&listener);
         assert_eq!(
             read_test_query(&mut abandoned),
             Query::Track { track_id: 1 }
@@ -352,8 +318,7 @@ fn bounded_query_timeout_disconnects_before_the_next_query() {
         );
         assert_eq!(abandoned.read(&mut [0; 1]).unwrap(), 0);
 
-        let mut next = listener.accept().unwrap().0;
-        complete_test_handshake(&mut next);
+        let mut next = accept_test_session(&listener);
         assert_eq!(read_test_query(&mut next), Query::Track { track_id: 2 });
         reply_test_query(
             &mut next,
@@ -383,16 +348,9 @@ fn retained_query_uses_physical_request_and_returns_actual_reply() {
         return;
     }
 
-    use std::os::unix::net::UnixListener;
-    let directory = socket_test_directory();
-    let listener =
-        UnixListener::bind_addr(&rivu_protocol::wire::address(directory.path()).unwrap()).unwrap();
+    let (directory, listener) = fake_core();
     let server = std::thread::spawn(move || {
-        let mut stream = listener.accept().unwrap().0;
-        stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        complete_test_handshake(&mut stream);
+        let mut stream = accept_test_session(&listener);
         let WireRequest::Query(query) = read_test_request(&mut stream) else {
             panic!("expected physical retained query");
         };
@@ -423,17 +381,12 @@ fn cancelling_retained_query_disconnects_its_physical_session() {
         return;
     }
 
-    use std::io::Read;
-    use std::os::unix::net::UnixListener;
-    let directory = socket_test_directory();
-    let listener =
-        UnixListener::bind_addr(&rivu_protocol::wire::address(directory.path()).unwrap()).unwrap();
+    let (directory, listener) = fake_core();
     let mut session = client_session(directory.path());
     let stop = session.cancellation();
     let client =
         std::thread::spawn(move || session.query_retained_until(Query::LibraryStats, pending()));
-    let mut stream = listener.accept().unwrap().0;
-    complete_test_handshake(&mut stream);
+    let mut stream = accept_test_session(&listener);
     assert!(matches!(
         read_test_request(&mut stream),
         WireRequest::Query(_)
@@ -456,11 +409,8 @@ fn owner_cancel_during_handshake_skips_unsent_query_and_reuses_session() {
         query_tracking::QueryEpoch,
         response::{QueryError, ViewResponse},
     };
-    use std::os::unix::net::UnixListener;
 
-    let directory = socket_test_directory();
-    let listener =
-        UnixListener::bind_addr(&rivu_protocol::wire::address(directory.path()).unwrap()).unwrap();
+    let (directory, listener) = fake_core();
     let mut owner = QueryEpoch::default();
     let ticket = owner.ticket();
     let mut session = client_session(directory.path());
@@ -521,14 +471,9 @@ fn session_shutdown_disconnects_even_when_retained_query_owner_is_cancelled() {
         return;
     }
 
-    use std::{io::Read, os::unix::net::UnixListener};
-
-    let directory = socket_test_directory();
-    let listener =
-        UnixListener::bind_addr(&rivu_protocol::wire::address(directory.path()).unwrap()).unwrap();
+    let (directory, listener) = fake_core();
     let server = std::thread::spawn(move || {
-        let mut stream = listener.accept().unwrap().0;
-        complete_test_handshake(&mut stream);
+        let mut stream = accept_test_session(&listener);
         assert_eq!(stream.read(&mut [0]).unwrap(), 0);
     });
     let mut session = client_session(directory.path());
@@ -553,7 +498,6 @@ fn owner_cancel_sends_identified_control_and_returns_the_physical_reply_before_t
         query_tracking::QueryEpoch,
         response::{QueryError, QueryRevisions, ViewResponse},
     };
-    use std::os::unix::net::UnixListener;
 
     // The peer accepts a follow-up keyed by its terminal reply. An early local
     // cancellation cannot supply that revision, even if the next request is
@@ -562,16 +506,10 @@ fn owner_cancel_sends_identified_control_and_returns_the_physical_reply_before_t
         library: 7,
         ..Default::default()
     };
-    let directory = socket_test_directory();
-    let listener =
-        UnixListener::bind_addr(&rivu_protocol::wire::address(directory.path()).unwrap()).unwrap();
+    let (directory, listener) = fake_core();
     let (admitted, active) = std::sync::mpsc::sync_channel(1);
     let server = std::thread::spawn(move || {
-        let mut stream = listener.accept().unwrap().0;
-        stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        complete_test_handshake(&mut stream);
+        let mut stream = accept_test_session(&listener);
         let WireRequest::Query(query) = read_test_request(&mut stream) else {
             panic!("expected retained query");
         };
@@ -625,7 +563,6 @@ fn owner_cancel_sends_identified_control_and_returns_the_physical_reply_before_t
 #[test]
 fn malformed_state_payloads_close_the_session_and_require_a_full_hello() {
     use rivu_protocol::test_support::test_state;
-    use std::{io::Read, os::unix::net::UnixListener};
 
     if isolate_socket_test() {
         return;
@@ -664,10 +601,7 @@ fn malformed_state_payloads_close_the_session_and_require_a_full_hello() {
         (wait(), baseline, empty),
         (wait(), changed, StateSections::ALL),
     ] {
-        let directory = socket_test_directory();
-        let listener =
-            UnixListener::bind_addr(&rivu_protocol::wire::address(directory.path()).unwrap())
-                .unwrap();
+        let (directory, listener) = fake_core();
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 let mut stream = listener.accept().unwrap().0;
@@ -704,8 +638,7 @@ fn malformed_state_payloads_close_the_session_and_require_a_full_hello() {
                 };
                 write_test_response(&mut stream, response);
                 assert_eq!(stream.read(&mut [0]).unwrap(), 0);
-                let mut fresh = listener.accept().unwrap().0;
-                complete_test_handshake(&mut fresh);
+                drop(accept_test_session(&listener));
             });
             let mut client = client_session(directory.path());
             if !matches!(request, WireRequest::Hello(_)) {

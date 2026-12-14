@@ -304,13 +304,20 @@ fn app_commands_route_over_ipc_without_changing_business_state() {
     assert!(SocketOwner::acquire(directory.path()).is_ok());
 }
 
+#[track_caller]
+fn assert_concurrent_request_closed(mut stream: std::os::unix::net::UnixStream) {
+    use std::io::Read;
+    assert!(
+        matches!(read_response(&mut stream), WireResponse::Error(message)
+            if message.contains("Concurrent IPC requests"))
+    );
+    assert_eq!(stream.read(&mut [0; 1]).unwrap(), 0);
+}
+
 #[test]
 fn selective_wait_ignores_unselected_revision_and_rejects_concurrent_read() {
     use rivu_protocol::response::StateWatch;
-    use std::{
-        io::{Read, Write},
-        time::Duration,
-    };
+    use std::{io::Write, time::Duration};
 
     let directory = socket_test_directory();
     let config_path = command_config(directory.path());
@@ -344,12 +351,7 @@ fn selective_wait_ignores_unselected_revision_and_rejects_concurrent_read() {
     .unwrap();
     stream.write_all(&encoded).unwrap();
     // Processing did not satisfy the wait, and the next request is not dispatched.
-    assert!(
-        matches!(read_response(&mut stream), WireResponse::Error(message)
-            if message.contains("Concurrent IPC requests"))
-    );
-    assert_eq!(stream.read(&mut [0; 1]).unwrap(), 0);
-    drop(stream);
+    assert_concurrent_request_closed(stream);
     assert!(
         control
             .request_command(AppCommand::Shutdown)
@@ -365,7 +367,7 @@ fn malformed_request_during_state_wait_rejects_and_closes() {
     if rivu_utils::test_support::run_in_subprocess(std::time::Duration::from_secs(15)) {
         return;
     }
-    use std::io::{Read, Write};
+    use std::io::Write;
 
     let directory = socket_test_directory();
     let config_path = command_config(directory.path());
@@ -391,12 +393,7 @@ fn malformed_request_during_state_wait_rejects_and_closes() {
     // only possible interruption before shutdown.
     encoded.extend_from_slice(&[2, 0, 0, 0, PROTOCOL_VERSION, 99]);
     stream.write_all(&encoded).unwrap();
-    assert!(
-        matches!(read_response(&mut stream), WireResponse::Error(message)
-            if message.contains("Concurrent IPC requests"))
-    );
-    assert_eq!(stream.read(&mut [0; 1]).unwrap(), 0);
-    drop(stream);
+    assert_concurrent_request_closed(stream);
     assert!(
         control
             .request_command(AppCommand::Shutdown)
@@ -540,15 +537,19 @@ fn playlist_content_lifetimes_and_batches_are_isolated_from_the_catalog() {
         limit: 2,
     };
     let catalog = session.query(summaries).unwrap();
-    let batch = |playlist_id, expected| Query::PlaylistEntryBatch {
+    let batch = |playlist_id, after, expected| Query::PlaylistEntryBatch {
         query: None,
         playlist_id,
-        after: None,
+        after,
         limit: 1,
         expected,
     };
-    let first = session.query(batch(10, Some(catalog.revisions))).unwrap();
-    let other = session.query(batch(20, Some(catalog.revisions))).unwrap();
+    let first = session
+        .query(batch(10, None, Some(catalog.revisions)))
+        .unwrap();
+    let other = session
+        .query(batch(20, None, Some(catalog.revisions)))
+        .unwrap();
     let ViewResponse::PlaylistEntryBatch(first_page) = first.result.as_ref().unwrap() else {
         panic!("expected first playlist batch")
     };
@@ -566,58 +567,50 @@ fn playlist_content_lifetimes_and_batches_are_isolated_from_the_catalog() {
     let before = session.get_state(sections).unwrap();
     let initial = before.library.as_ref().unwrap();
     assert_eq!(initial.playlist_entry_revisions.len(), 2);
+    let first_token = first.revisions.playlist_entries.unwrap().revision;
     assert_eq!(
         initial.playlist_entry_revisions.get(&10),
-        Some(&first.revisions.playlist_entries.unwrap().revision)
+        Some(&first_token)
     );
+    let other_token = other.revisions.playlist_entries.unwrap().revision;
     assert_eq!(
         initial.playlist_entry_revisions.get(&20),
-        Some(&other.revisions.playlist_entries.unwrap().revision)
+        Some(&other_token)
     );
-    assert_ne!(
-        first.revisions.playlist_entries.unwrap().revision,
-        other.revisions.playlist_entries.unwrap().revision
-    );
+    assert_ne!(first_token, other_token);
     // A catalog baseline can start a traversal, never continue one without E.
     assert_eq!(
         session
-            .query(Query::PlaylistEntryBatch {
-                query: None,
-                playlist_id: 10,
-                after: Some(first_cursor),
-                limit: 1,
-                expected: Some(catalog.revisions),
-            })
+            .query(batch(10, Some(first_cursor), Some(catalog.revisions)))
             .unwrap()
             .result
             .unwrap_err(),
         QueryError::RevisionChanged
     );
-    assert_ack(
-        &mut session,
-        Command::MovePlaylistEntries {
-            playlist_id: 10,
-            entry_ids: vec![101],
-            before_entry_id: None,
-            after: false,
-            expected_revision: first.revisions.playlist_entries.unwrap().revision,
-        },
-        true,
-    );
+    let move_to_end = |playlist_id, entry_ids, expected_revision| Command::MovePlaylistEntries {
+        playlist_id,
+        entry_ids,
+        before_entry_id: None,
+        after: false,
+        expected_revision,
+    };
+    let remove = |playlist_id, entry_ids, expected_revision| Command::RemovePlaylistEntries {
+        playlist_id,
+        entry_ids,
+        expected_revision,
+    };
+    assert_ack(&mut session, move_to_end(10, vec![101], first_token), true);
     let after = session.get_state(sections).unwrap();
     assert_ne!(before.revisions.library, after.revisions.library);
     let library = after.library.unwrap();
     assert_eq!(library.playlist_revision, catalog.revisions.playlist);
     assert_eq!(library.revision, catalog.revisions.library);
     let moved_token = *library.playlist_entry_revisions.get(&10).unwrap();
-    assert_ne!(
-        moved_token,
-        first.revisions.playlist_entries.unwrap().revision
-    );
+    assert_ne!(moved_token, first_token);
     assert_eq!(library.playlist_entry_revisions.len(), 2);
     assert_eq!(
         library.playlist_entry_revisions.get(&20),
-        Some(&other.revisions.playlist_entries.unwrap().revision)
+        Some(&other_token)
     );
     assert_eq!(
         library.duplicate_members_revision,
@@ -625,7 +618,7 @@ fn playlist_content_lifetimes_and_batches_are_isolated_from_the_catalog() {
     );
     assert_eq!(
         session
-            .query(batch(10, Some(first.revisions)))
+            .query(batch(10, None, Some(first.revisions)))
             .unwrap()
             .result
             .unwrap_err(),
@@ -633,7 +626,7 @@ fn playlist_content_lifetimes_and_batches_are_isolated_from_the_catalog() {
     );
     assert!(
         session
-            .query(batch(20, Some(other.revisions)))
+            .query(batch(20, None, Some(other.revisions)))
             .unwrap()
             .result
             .is_ok()
@@ -665,24 +658,8 @@ fn playlist_content_lifetimes_and_batches_are_isolated_from_the_catalog() {
     assert!(
         matches!(locations.result, Ok(ViewResponse::PlaylistEntryLocations(Some(batch))) if batch.rows.len() == 1 && batch.rows[0].id == 101 && batch.rows[0].position == 1)
     );
-    assert_ack(
-        &mut session,
-        Command::RemovePlaylistEntries {
-            playlist_id: 10,
-            entry_ids: vec![101],
-            expected_revision: first.revisions.playlist_entries.unwrap().revision,
-        },
-        false,
-    );
-    assert_ack(
-        &mut session,
-        Command::RemovePlaylistEntries {
-            playlist_id: 10,
-            entry_ids: vec![101],
-            expected_revision: moved_token,
-        },
-        true,
-    );
+    assert_ack(&mut session, remove(10, vec![101], first_token), false);
+    assert_ack(&mut session, remove(10, vec![101], moved_token), true);
     let removed = session
         .query(Query::PlaylistEntryLocations {
             query: None,
@@ -720,7 +697,7 @@ fn playlist_content_lifetimes_and_batches_are_isolated_from_the_catalog() {
     );
     assert!(
         session
-            .query(batch(10, Some(expected)))
+            .query(batch(10, None, Some(expected)))
             .unwrap()
             .result
             .is_ok()
@@ -742,7 +719,7 @@ fn playlist_content_lifetimes_and_batches_are_isolated_from_the_catalog() {
         },
         true,
     );
-    let member_change = session.query(batch(10, None)).unwrap();
+    let member_change = session.query(batch(10, None, None)).unwrap();
     assert_ne!(
         member_change.revisions.playlist_entries,
         expected.playlist_entries
@@ -752,21 +729,11 @@ fn playlist_content_lifetimes_and_batches_are_isolated_from_the_catalog() {
     assert!(member_change.result.is_ok());
     assert_ack(
         &mut session,
-        Command::RemovePlaylistEntries {
-            playlist_id: 10,
-            entry_ids: vec![],
-            expected_revision: expected.playlist_entries.unwrap().revision,
-        },
+        remove(10, vec![], expected.playlist_entries.unwrap().revision),
         false,
     );
     let continuation = session
-        .query(Query::PlaylistEntryBatch {
-            query: None,
-            playlist_id: 20,
-            after: Some(other_cursor),
-            limit: 1,
-            expected: Some(other.revisions),
-        })
+        .query(batch(20, Some(other_cursor), Some(other.revisions)))
         .unwrap();
     assert!(matches!(continuation.result,
         Ok(ViewResponse::PlaylistEntryBatch(page)) if page.rows.len() == 1
@@ -787,7 +754,7 @@ fn playlist_content_lifetimes_and_batches_are_isolated_from_the_catalog() {
     // P is irrelevant even when an unscoped baseline starts after catalog changes.
     assert!(
         session
-            .query(batch(20, Some(catalog.revisions)))
+            .query(batch(20, None, Some(catalog.revisions)))
             .unwrap()
             .result
             .is_ok()
@@ -796,52 +763,28 @@ fn playlist_content_lifetimes_and_batches_are_isolated_from_the_catalog() {
     stale_library.library = stale_library.library.wrapping_add(1);
     assert_eq!(
         session
-            .query(batch(20, Some(stale_library)))
+            .query(batch(20, None, Some(stale_library)))
             .unwrap()
             .result
             .unwrap_err(),
         QueryError::RevisionChanged
     );
     // The current scalar token stays usable across every catalog-only change.
-    assert_ack(
-        &mut session,
-        Command::MovePlaylistEntries {
-            playlist_id: 20,
-            entry_ids: vec![201],
-            before_entry_id: None,
-            after: false,
-            expected_revision: other.revisions.playlist_entries.unwrap().revision,
-        },
-        true,
-    );
-    let current = session.query(batch(20, None)).unwrap();
+    assert_ack(&mut session, move_to_end(20, vec![201], other_token), true);
+    let current = session.query(batch(20, None, None)).unwrap();
     assert_ne!(
         current.revisions.playlist_entries,
         other.revisions.playlist_entries
     );
     assert_eq!(
         session
-            .query(Query::PlaylistEntryBatch {
-                query: None,
-                playlist_id: 20,
-                after: Some(other_cursor),
-                limit: 1,
-                expected: Some(other.revisions),
-            })
+            .query(batch(20, Some(other_cursor), Some(other.revisions)))
             .unwrap()
             .result
             .unwrap_err(),
         QueryError::RevisionChanged
     );
-    assert_ack(
-        &mut session,
-        Command::RemovePlaylistEntries {
-            playlist_id: 20,
-            entry_ids: vec![201],
-            expected_revision: other.revisions.playlist_entries.unwrap().revision,
-        },
-        false,
-    );
+    assert_ack(&mut session, remove(20, vec![201], other_token), false);
     let before_noop = session.get_state(sections).unwrap().library.unwrap();
     assert_ack(
         &mut session,
@@ -851,15 +794,10 @@ fn playlist_content_lifetimes_and_batches_are_isolated_from_the_catalog() {
         },
         true,
     );
+    let current_token = current.revisions.playlist_entries.unwrap().revision;
     assert_ack(
         &mut session,
-        Command::MovePlaylistEntries {
-            playlist_id: 20,
-            entry_ids: vec![201],
-            before_entry_id: None,
-            after: false,
-            expected_revision: current.revisions.playlist_entries.unwrap().revision,
-        },
+        move_to_end(20, vec![201], current_token),
         true,
     );
     let after_noop = session.get_state(sections).unwrap().library.unwrap();
@@ -887,34 +825,24 @@ fn playlist_content_lifetimes_and_batches_are_isolated_from_the_catalog() {
     );
     assert_eq!(
         session
-            .query(batch(20, Some(current.revisions)))
+            .query(batch(20, None, Some(current.revisions)))
             .unwrap()
             .result
             .unwrap_err(),
         QueryError::RevisionChanged
     );
-    let missing = session.query(batch(20, None)).unwrap();
+    let missing = session.query(batch(20, None, None)).unwrap();
     assert!(missing.result.is_err());
     assert!(missing.revisions.playlist_entries.is_none());
     for playlist_id in [20, i64::MAX] {
         assert_ack(
             &mut session,
-            Command::RemovePlaylistEntries {
-                playlist_id,
-                entry_ids: vec![],
-                expected_revision: current.revisions.playlist_entries.unwrap().revision,
-            },
+            remove(playlist_id, vec![], current_token),
             false,
         );
         assert_ack(
             &mut session,
-            Command::MovePlaylistEntries {
-                playlist_id,
-                entry_ids: vec![],
-                before_entry_id: None,
-                after: false,
-                expected_revision: current.revisions.playlist_entries.unwrap().revision,
-            },
+            move_to_end(playlist_id, vec![], current_token),
             false,
         );
     }
@@ -936,32 +864,10 @@ fn playlist_content_lifetimes_and_batches_are_isolated_from_the_catalog() {
         .iter()
         .find(|(id, _)| **id != 10)
         .unwrap();
-    assert_ne!(
-        new_revision,
-        current.revisions.playlist_entries.unwrap().revision
-    );
-    assert_ne!(
-        new_revision,
-        first.revisions.playlist_entries.unwrap().revision
-    );
-    assert_ack(
-        &mut session,
-        Command::RemovePlaylistEntries {
-            playlist_id: new_id,
-            entry_ids: vec![],
-            expected_revision: current.revisions.playlist_entries.unwrap().revision,
-        },
-        false,
-    );
-    assert_ack(
-        &mut session,
-        Command::RemovePlaylistEntries {
-            playlist_id: new_id,
-            entry_ids: vec![],
-            expected_revision: new_revision,
-        },
-        true,
-    );
+    assert_ne!(new_revision, current_token);
+    assert_ne!(new_revision, first_token);
+    assert_ack(&mut session, remove(new_id, vec![], current_token), false);
+    assert_ack(&mut session, remove(new_id, vec![], new_revision), true);
     assert_ack(
         &mut session,
         Command::AddPlaylist {
@@ -970,7 +876,7 @@ fn playlist_content_lifetimes_and_batches_are_isolated_from_the_catalog() {
         },
         true,
     );
-    let populated = session.query(batch(new_id, None)).unwrap();
+    let populated = session.query(batch(new_id, None, None)).unwrap();
     let ViewResponse::PlaylistEntryBatch(page) = populated.result.unwrap() else {
         panic!("expected populated playlist batch")
     };
@@ -981,7 +887,7 @@ fn playlist_content_lifetimes_and_batches_are_isolated_from_the_catalog() {
         },
         true,
     );
-    let emptied = session.query(batch(new_id, None)).unwrap();
+    let emptied = session.query(batch(new_id, None, None)).unwrap();
     assert_ne!(
         emptied.revisions.playlist_entries,
         populated.revisions.playlist_entries
