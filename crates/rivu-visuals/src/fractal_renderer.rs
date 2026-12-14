@@ -1,10 +1,8 @@
 //! Shared generative light views with accepted targets and display-clocked simulation.
 use super::{fractal_beams, fractal_flow, spectral_waves};
-use crate::VisualLabels;
-use crate::VisualParameters;
+use crate::{VisualParameters, labels::paint_guide_label};
 use gpui::{
-    AnyElement, App, Bounds, Pixels, TextAlign, Window, canvas, div, fill, point, prelude::*, px,
-    rgb, size,
+    AnyElement, App, Bounds, Pixels, Window, canvas, div, fill, point, prelude::*, px, rgb, size,
 };
 use rivu_analysis::{AnalysisFrame, AnalysisSettings};
 use rivu_format::config::{AudioVisualizerOptions, AudioVisualizerStyle};
@@ -87,7 +85,6 @@ struct FractalState {
     // Each visible Flow canvas owns its extent. Cached panels keep their
     // measurement and removed panels expire with GPUI's keyed state.
     flow_views: Vec<Weak<Cell<[f32; 2]>>>,
-    guide_labels: Option<[gpui::SharedString; 7]>,
     style: AudioVisualizerStyle,
     visible: bool,
     background: u32,
@@ -115,7 +112,6 @@ impl FractalRenderer {
         let config = VisualParameters::default();
         Self {
             data: Rc::new(RefCell::new(FractalState {
-                guide_labels: None,
                 flow_views: Vec::new(),
                 style,
                 visible: true,
@@ -202,31 +198,8 @@ impl FractalRenderer {
         self.data.borrow_mut().animate(presentation_time)
     }
 
-    pub(super) fn view(
-        &self,
-        i18n: &Arc<VisualLabels>,
-        panel_id: u64,
-        options: AudioVisualizerOptions,
-    ) -> AnyElement {
+    pub(super) fn view(&self, panel_id: u64, options: AudioVisualizerOptions) -> AnyElement {
         let data = Rc::clone(&self.data);
-        {
-            let mut data = self.data.borrow_mut();
-            if data
-                .guide_labels
-                .as_ref()
-                .is_none_or(|labels| labels[0] != i18n.scene)
-            {
-                data.guide_labels = Some([
-                    i18n.scene.clone(),
-                    "x −1".into(),
-                    "x 0".into(),
-                    "x +1".into(),
-                    "y −1".into(),
-                    "y 0".into(),
-                    "y +1".into(),
-                ]);
-            }
-        }
         div()
             .id(("fractal-visualizer", panel_id))
             .size_full()
@@ -543,7 +516,7 @@ impl FractalState {
             }
         }
         paint_scene_guides(
-            self.guide_labels.as_ref().expect("localized guide labels"),
+            bounds,
             scene_bounds,
             aspect,
             options,
@@ -564,8 +537,8 @@ fn flow_aspect([w, h]: [f32; 2]) -> [f32; 2] {
 // All scenes use centered scene coordinates with +y down. These fixed
 // spatial references describe the drawing, never audio level or frequency.
 fn paint_scene_guides(
-    labels: &[gpui::SharedString; 7],
-    bounds: Bounds<Pixels>,
+    panel_bounds: Bounds<Pixels>,
+    scene_bounds: Bounds<Pixels>,
     aspect: [f32; 2],
     options: AudioVisualizerOptions,
     background: u32,
@@ -575,16 +548,16 @@ fn paint_scene_guides(
     if !options.reference_lines && !options.labels {
         return;
     }
-    let side = (bounds.size.width / px(1.0)).min(bounds.size.height / px(1.0));
+    let side = (scene_bounds.size.width / px(1.0)).min(scene_bounds.size.height / px(1.0));
     if side < 24.0 {
         return;
     }
     let center = point(
-        bounds.left() + bounds.size.width * 0.5,
-        bounds.top() + bounds.size.height * 0.5,
+        scene_bounds.left() + scene_bounds.size.width * 0.5,
+        scene_bounds.top() + scene_bounds.size.height * 0.5,
     );
-    let half_width = bounds.size.width * 0.47;
-    let half_height = bounds.size.height * 0.47;
+    let half_width = scene_bounds.size.width * 0.47;
+    let half_height = scene_bounds.size.height * 0.47;
     let scale_x = half_width / aspect[0];
     let scale_y = half_height / aspect[1];
     if options.reference_lines {
@@ -609,48 +582,38 @@ fn paint_scene_guides(
     if !options.labels || side < 180.0 {
         return;
     }
-    // Static text and the exact same transform as the scene; no per-frame format.
-    for (text, x, y, align) in [
-        (labels[0].clone(), 0.0_f32, -1.0_f32, 0.5),
-        (labels[1].clone(), -1.0, 0.0, 0.0),
-        (labels[2].clone(), 0.0, 0.0, 0.5),
-        (labels[3].clone(), 1.0, 0.0, 1.0),
-        (labels[4].clone(), -1.0, -1.0, 0.0),
-        (labels[5].clone(), -1.0, 0.0, 0.0),
-        (labels[6].clone(), -1.0, 1.0, 0.0),
+    let y_max = if aspect[0] >= 1. && center.x - scale_x < panel_bounds.left() + px(50.) {
+        panel_bounds.bottom() - px(34.)
+    } else {
+        panel_bounds.bottom() - px(18.)
+    };
+    for (tick, x_label, y_label) in [
+        (-1.0_f32, "x −1", "y −1"),
+        (0., "x 0", "y 0"),
+        (1., "x +1", "y +1"),
     ] {
-        if x.abs() > aspect[0] || y.abs() > aspect[1] {
-            continue;
+        if tick.abs() <= aspect[0] {
+            paint_guide_label(
+                x_label,
+                point(center.x + scale_x * tick, panel_bounds.bottom() - px(18.)),
+                0.5,
+                panel_bounds,
+                background,
+                window,
+                cx,
+            );
         }
-        let mut style = window.text_style();
-        style.color = rgb(0xb1bbc5).into();
-        let run = style.to_run(text.len());
-        let line = window
-            .text_system()
-            .shape_line(text.clone(), px(10.0), &[run], None);
-        let label_y = if text.starts_with('x') {
-            center.y + px(3.0)
-        } else if text.starts_with('y') {
-            (center.y + scale_y * y - px(15.0)).max(bounds.top() + px(18.0))
-        } else {
-            center.y - scale_y
-        };
-        let origin = point(center.x + scale_x * x - line.width() * align, label_y);
-        if origin.x < bounds.left() + px(2.0)
-            || origin.x + line.width() > bounds.right() - px(2.0)
-            || origin.y + px(14.0) > bounds.bottom() - px(2.0)
-        {
-            continue;
-        }
-        window.paint_quad(fill(
-            Bounds::new(
-                point(origin.x - px(2.0), origin.y),
-                size(line.width() + px(4.0), px(14.0)),
-            ),
-            rgb(background).alpha(0.85),
-        ));
-        if let Err(error) = line.paint(origin, px(14.0), TextAlign::Left, None, window, cx) {
-            eprintln!("rivu scene coordinate label: {error}");
+        if tick.abs() <= aspect[1] {
+            let y = (center.y + scale_y * tick - px(7.)).clamp(panel_bounds.top() + px(3.), y_max);
+            paint_guide_label(
+                y_label,
+                point(panel_bounds.left() + px(5.), y),
+                0.,
+                panel_bounds,
+                background,
+                window,
+                cx,
+            );
         }
     }
 }

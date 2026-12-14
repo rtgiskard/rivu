@@ -339,9 +339,10 @@ Instance choices move with the panel and persist through link:05_layout.adoc#lay
 (both default `false`) seed new panels only.
 
 Reference lines and labels are independently optional. Radial guides show
-normalized bar levels; analysis views use their measured axes; generative light guides
-show normalized scene coordinates, not audio measurements. Small views omit
-labels that would overlap. Available styles include
+normalized bar levels (0%, 50%, 100%); decorative rings move independently.
+Analysis views use their measured axes; generative light guides show normalized
+scene coordinates, not audio measurements. Small views omit labels that would
+overlap. Available styles include
 
 * `spectrum`, `spectrogram`, and `waveform` use the views described above, with
   the same instance-local overlay choices as the other styles.

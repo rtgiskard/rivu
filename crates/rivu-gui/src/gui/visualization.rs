@@ -52,10 +52,6 @@ pub(super) fn visual_labels(i18n: &Localizer) -> Arc<VisualLabels> {
         spatial_title: text("visual-spatial-title"),
         mid: text("visual-mid"),
         side: text("visual-side"),
-        level_zero: text("visual-level-zero"),
-        level_half: text("visual-level-half"),
-        level_full: text("visual-level-full"),
-        scene: text("visual-scene"),
         oscilloscope_scale: i18n
             .format(
                 "visual-oscilloscope-scale",

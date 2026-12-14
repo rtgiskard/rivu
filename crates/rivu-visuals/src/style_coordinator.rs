@@ -224,9 +224,9 @@ impl StyleCoordinator {
         background_alpha: f32,
     ) -> AnyElement {
         match Renderer::for_style(options.style) {
-            Some(Renderer::Radial) => self.radial.view(i18n, panel_id, status, options),
+            Some(Renderer::Radial) => self.radial.view(panel_id, status, options),
             Some(Renderer::Stereo(index)) => self.stereo[index].view(i18n, panel_id, options),
-            Some(Renderer::Fractal(index)) => self.fractal[index].view(i18n, panel_id, options),
+            Some(Renderer::Fractal(index)) => self.fractal[index].view(panel_id, options),
             Some(Renderer::Oscilloscope) => {
                 self.oscilloscope
                     .view(i18n, panel_id, options, background_alpha)

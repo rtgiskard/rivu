@@ -1,11 +1,9 @@
 //! Renders radial bars and rings with shared, bounded analysis state.
-use crate::VisualLabels;
-use crate::VisualParameters;
+use crate::{VisualParameters, labels::paint_guide_label};
 mod gpu;
 
 use gpui::{
-    AnyElement, App, Bounds, PathBuilder, Rgba, TextAlign, Window, canvas, div, point, prelude::*,
-    px, rgb,
+    AnyElement, App, Bounds, PathBuilder, Rgba, Window, canvas, div, point, prelude::*, px, rgb,
 };
 use rivu_analysis::{AnalysisFrame, AnalysisSettings};
 use rivu_format::config::{AnalysisWindow, AudioVisualizerOptions, VisualizationSignal};
@@ -15,7 +13,6 @@ use std::{
     f32::consts::PI,
     ops::Range,
     rc::Rc,
-    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -100,7 +97,6 @@ pub(super) struct RadialRenderer {
 }
 
 struct RadialState {
-    guide_labels: Option<[gpui::SharedString; 3]>,
     background: u32,
     sensitivity: f32,
     rotation_speed: f32,
@@ -139,7 +135,6 @@ impl RadialRenderer {
         let config = VisualParameters::default();
         Self {
             data: Rc::new(RefCell::new(RadialState {
-                guide_labels: None,
                 background: config.visualization_background.rgb(),
                 sensitivity: config.reactive_sensitivity,
                 rotation_speed: config.radial_rotation_speed,
@@ -441,26 +436,11 @@ impl RadialRenderer {
 
     pub(super) fn view(
         &self,
-        i18n: &Arc<VisualLabels>,
         panel_id: u64,
         status: PlaybackStatus,
         options: AudioVisualizerOptions,
     ) -> AnyElement {
         let data = Rc::clone(&self.data);
-        {
-            let mut data = self.data.borrow_mut();
-            if data.guide_labels.as_ref().is_none_or(|labels| {
-                labels[0] != i18n.level_zero
-                    || labels[1] != i18n.level_half
-                    || labels[2] != i18n.level_full
-            }) {
-                data.guide_labels = Some([
-                    i18n.level_zero.clone(),
-                    i18n.level_half.clone(),
-                    i18n.level_full.clone(),
-                ]);
-            }
-        }
         div()
             .id(("audio-visualizer", panel_id))
             .size_full()
@@ -487,14 +467,7 @@ impl RadialRenderer {
                                 ));
                             }
                         }
-                        paint_guides(
-                            data.guide_labels.as_ref().expect("localized guide labels"),
-                            bounds,
-                            options,
-                            data.background,
-                            window,
-                            cx,
-                        );
+                        paint_guides(bounds, options, data.background, window, cx);
                     },
                 )
                 .size_full(),
@@ -524,7 +497,6 @@ fn bar_level_radius(scale: f32, level: f32) -> f32 {
 }
 
 fn paint_guides(
-    labels: &[gpui::SharedString; 3],
     bounds: Bounds<gpui::Pixels>,
     options: AudioVisualizerOptions,
     background: u32,
@@ -543,11 +515,7 @@ fn paint_guides(
         bounds.top() + bounds.size.height * 0.5,
     );
     let scale = side * 0.5;
-    for (level, label) in [
-        (0.0, labels[0].clone()),
-        (0.5, labels[1].clone()),
-        (1.0, labels[2].clone()),
-    ] {
+    for (level, label) in [(0., "0%"), (0.5, "50%"), (1., "100%")] {
         let radius = bar_level_radius(scale, level);
         if options.reference_lines {
             paint_arc(
@@ -564,27 +532,16 @@ fn paint_guides(
         if !options.labels || side < 144.0 {
             continue;
         }
-        let mut style = window.text_style();
-        style.color = rgb(0xb1bbc5).into();
-        let run = style.to_run(label.len());
-        let line = window
-            .text_system()
-            .shape_line(label, px(10.0), &[run], None);
-        let origin = point(center.x - line.width() * 0.5, center.y - px(radius + 7.0));
-        if origin.x < bounds.left() + px(2.0) || origin.x + line.width() > bounds.right() - px(2.0)
-        {
-            continue;
-        }
-        window.paint_quad(gpui::fill(
-            Bounds::new(
-                point(origin.x - px(2.0), origin.y),
-                gpui::size(line.width() + px(4.0), px(14.0)),
-            ),
-            rgb(background).alpha(0.85),
-        ));
-        if let Err(error) = line.paint(origin, px(14.0), TextAlign::Left, None, window, cx) {
-            eprintln!("rivu visualization label: {error}");
-        }
+        // Align each tick with the top of its reference circle.
+        paint_guide_label(
+            label,
+            point(bounds.left() + px(5.), center.y - px(radius + 7.)),
+            0.,
+            bounds,
+            background,
+            window,
+            cx,
+        );
     }
 }
 
