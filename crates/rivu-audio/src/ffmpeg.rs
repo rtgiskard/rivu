@@ -1274,6 +1274,17 @@ unsafe fn copy_samples<T: Copy>(
 mod tests {
     use super::*;
 
+    #[track_caller]
+    fn open_decoder(file: &tempfile::NamedTempFile) -> Decoder {
+        Decoder::from_file(
+            file.path(),
+            RegularFile::open(file.path()).unwrap(),
+            Tags::default(),
+            None,
+        )
+        .unwrap()
+    }
+
     #[test]
     fn source_status_codes_exclude_resources_backend_bugs_and_unknown_errors() {
         for code in [
@@ -1309,13 +1320,7 @@ mod tests {
             (-libc::ENOMEM, false),
             (-1_234_567, false),
         ] {
-            let mut decoder = Decoder::from_file(
-                file.path(),
-                RegularFile::open(file.path()).unwrap(),
-                Tags::default(),
-                None,
-            )
-            .unwrap();
+            let mut decoder = open_decoder(&file);
             let error = decoder
                 .next_frames_with_reader(&mut Vec::new(), None, &mut 64, |_, _| status)
                 .unwrap_err()
@@ -1391,16 +1396,7 @@ mod tests {
         file.write_all(&data_len.to_le_bytes()).unwrap();
         file.write_all(&data).unwrap();
         file.write_all(&tail).unwrap();
-        let duration = |file: &tempfile::NamedTempFile| {
-            let decoder = Decoder::from_file(
-                file.path(),
-                RegularFile::open(file.path()).unwrap(),
-                Tags::default(),
-                None,
-            )
-            .unwrap();
-            decoder.info.duration.unwrap()
-        };
+        let duration = |file: &tempfile::NamedTempFile| open_decoder(file).info.duration.unwrap();
         assert_eq!(duration(&file), 0.5);
         // A count the data chunk cannot hold falls back to FFmpeg's estimate.
         std::os::unix::fs::FileExt::write_all_at(
@@ -1455,13 +1451,7 @@ mod tests {
     #[test]
     fn complete_ffmpeg_decode_counts_selected_packets_not_pcm_or_other_streams() {
         let file = pcm_file();
-        let mut decoder = Decoder::from_file(
-            file.path(),
-            RegularFile::open(file.path()).unwrap(),
-            Tags::default(),
-            None,
-        )
-        .unwrap();
+        let mut decoder = open_decoder(&file);
         assert_eq!(decoder.completed_bitrate(), None);
         let mut frames = Vec::new();
         let mut injected = false;
@@ -1510,13 +1500,7 @@ mod tests {
     fn ffmpeg_missing_packet_duration_and_corrupt_packet_never_become_exact() {
         let file = pcm_file();
         for corrupt in [false, true] {
-            let mut decoder = Decoder::from_file(
-                file.path(),
-                RegularFile::open(file.path()).unwrap(),
-                Tags::default(),
-                None,
-            )
-            .unwrap();
+            let mut decoder = open_decoder(&file);
             let read = decoder.rt.f.read_frame;
             let mut frames = Vec::new();
             loop {
@@ -1546,13 +1530,7 @@ mod tests {
     #[test]
     fn skipped_ffmpeg_packets_yield_without_cancellation_or_eof() {
         let file = pcm_file();
-        let mut decoder = Decoder::from_file(
-            file.path(),
-            RegularFile::open(file.path()).unwrap(),
-            Tags::default(),
-            None,
-        )
-        .unwrap();
+        let mut decoder = open_decoder(&file);
         decoder.seek(0.0, None).unwrap();
         let mut frames = Vec::new();
         let mut budget = 3;
@@ -1583,13 +1561,7 @@ mod tests {
         use std::sync::atomic::Ordering;
         let file = pcm_file();
         for skip in [false, true] {
-            let mut decoder = Decoder::from_file(
-                file.path(),
-                RegularFile::open(file.path()).unwrap(),
-                Tags::default(),
-                None,
-            )
-            .unwrap();
+            let mut decoder = open_decoder(&file);
             decoder.seek(1.25, None).unwrap();
             let cancelled = AtomicBool::new(false);
             let mut packets = 0;

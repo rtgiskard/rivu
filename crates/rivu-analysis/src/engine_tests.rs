@@ -1,5 +1,6 @@
 use super::*;
 use rivu_format::config::Config;
+use std::iter::repeat_n;
 
 fn setup() -> (AnalysisEngine, AnalysisFrame, PcmState, DisplayDemand) {
     let settings = AnalysisSettings {
@@ -27,6 +28,7 @@ fn setup() -> (AnalysisEngine, AnalysisFrame, PcmState, DisplayDemand) {
     engine.configure(settings, demand, state, 1, &mut frame);
     (engine, frame, state, demand)
 }
+
 fn header(state: PcmState, sequence: u64, start_frame: u64) -> PcmHeader {
     PcmHeader {
         sequence,
@@ -56,7 +58,7 @@ fn rejected_pcm_never_prepares_or_advances_analysis() {
             4 => stale.sample_rate += 1,
             _ => stale.epoch += 1,
         }
-        assert!(!engine.ingest(stale, [[0.5; 2]; 512].into_iter(), &mut frame));
+        assert!(!engine.ingest(stale, repeat_n([0.5; 2], 512), &mut frame));
         assert!(engine.analyzer.is_none());
         assert_eq!(engine.sample_time, Duration::ZERO);
     }
@@ -64,44 +66,28 @@ fn rejected_pcm_never_prepares_or_advances_analysis() {
     assert!(!engine.publish(&mut frame, Instant::now()));
     let pending = PcmState { intent: 1, ..state };
     engine.configure(engine.settings, engine.demand, pending, 2, &mut frame);
-    assert!(!engine.ingest(
-        header(pending, 0, 0),
-        [[0.5; 2]; 512].into_iter(),
-        &mut frame
-    ));
+    assert!(!engine.ingest(header(pending, 0, 0), repeat_n([0.5; 2], 512), &mut frame));
 }
 
 #[test]
 fn growing_logical_block_accepts_only_its_new_contiguous_tail() {
     let (mut engine, mut frame, state, _) = setup();
     let first = header(state, 7, 0);
-    assert!(engine.ingest(first, [[0.25; 2]; 256].into_iter(), &mut frame));
+    assert!(engine.ingest(first, repeat_n([0.25; 2], 256), &mut frame));
     let generation = frame.generation;
     let sample_time = engine.sample_time;
-    assert!(!engine.ingest(first, [[1.0; 2]; 256].into_iter(), &mut frame));
-    assert!(!engine.ingest(
-        header(state, 6, 256),
-        [[1.0; 2]; 256].into_iter(),
-        &mut frame
-    ));
+    assert!(!engine.ingest(first, repeat_n([1.0; 2], 256), &mut frame));
+    assert!(!engine.ingest(header(state, 6, 256), repeat_n([1.0; 2], 256), &mut frame));
     assert_eq!(frame.generation, generation);
     assert_eq!(engine.sample_time, sample_time);
-    assert!(engine.ingest(
-        header(state, 7, 256),
-        [[0.75; 2]; 256].into_iter(),
-        &mut frame
-    ));
+    assert!(engine.ingest(header(state, 7, 256), repeat_n([0.75; 2], 256), &mut frame));
     engine.request_frame();
     assert!(engine.publish(&mut frame, Instant::now()));
     assert!((frame.rms_left - 0.3125_f32.sqrt()).abs() < 1e-6);
     assert_eq!(&frame.visualizer.pcm[..256], &[[0.25; 2]; 256]);
     assert_eq!(&frame.visualizer.pcm[256..], &[[0.75; 2]; 256]);
     assert_eq!(frame.generation, generation);
-    assert!(engine.ingest(
-        header(state, 8, 512),
-        [[0.5; 2]; 512].into_iter(),
-        &mut frame
-    ));
+    assert!(engine.ingest(header(state, 8, 512), repeat_n([0.5; 2], 512), &mut frame));
     assert_eq!(frame.generation, generation);
 }
 
@@ -109,17 +95,13 @@ fn growing_logical_block_accepts_only_its_new_contiguous_tail() {
 fn invalid_sample_observation_revokes_history_without_committing_audio_time() {
     let (mut engine, mut frame, state, _) = setup();
     let now = Instant::now();
-    assert!(engine.ingest(
-        header(state, 1, 0),
-        [[0.25; 2]; 512].into_iter(),
-        &mut frame
-    ));
+    assert!(engine.ingest(header(state, 1, 0), repeat_n([0.25; 2], 512), &mut frame));
     engine.request_frame();
     assert!(engine.publish(&mut frame, now));
     let previous = frame.clone();
     assert!(!engine.ingest_checked(
         header(state, 2, 512),
-        [[1.0, -1.0]; 256].into_iter(),
+        repeat_n([1.0, -1.0], 256),
         || false,
         &mut frame,
     ));
@@ -140,14 +122,14 @@ fn invalid_sample_observation_revokes_history_without_committing_audio_time() {
     // density history may contribute to the clean replacement window.
     assert!(engine.ingest_checked(
         header(state, 2, 512),
-        [[0.75; 2]; 256].into_iter(),
+        repeat_n([0.75; 2], 256),
         || true,
         &mut frame,
     ));
     assert!(!engine.publish(&mut frame, now + Duration::from_secs(1)));
     assert!(engine.ingest_checked(
         header(state, 2, 768),
-        [[0.75; 2]; 256].into_iter(),
+        repeat_n([0.75; 2], 256),
         || true,
         &mut frame,
     ));
@@ -156,7 +138,7 @@ fn invalid_sample_observation_revokes_history_without_committing_audio_time() {
     let (mut reference, mut expected, reference_state, _) = setup();
     assert!(reference.ingest(
         header(reference_state, 2, 512),
-        [[0.75; 2]; 512].into_iter(),
+        repeat_n([0.75; 2], 512),
         &mut expected,
     ));
     reference.request_frame();
@@ -178,11 +160,7 @@ fn invalid_sample_observation_revokes_history_without_committing_audio_time() {
 fn permit_survives_partial_windows_and_fps_only_changes() {
     let (mut engine, mut frame, state, demand) = setup();
     engine.request_frame();
-    engine.ingest(
-        header(state, 0, 0),
-        [[0.5; 2]; 256].iter().copied(),
-        &mut frame,
-    );
+    engine.ingest(header(state, 0, 0), repeat_n([0.5; 2], 256), &mut frame);
     assert_eq!(engine.publication_delay(Instant::now()), None);
     let generation = frame.generation;
     let settings = AnalysisSettings {
@@ -190,11 +168,7 @@ fn permit_survives_partial_windows_and_fps_only_changes() {
         ..engine.settings
     };
     engine.configure(settings, demand, state, 1, &mut frame);
-    engine.ingest(
-        header(state, 1, 256),
-        [[0.5; 2]; 256].iter().copied(),
-        &mut frame,
-    );
+    engine.ingest(header(state, 1, 256), repeat_n([0.5; 2], 256), &mut frame);
     assert!(engine.publish(&mut frame, Instant::now()));
     assert_eq!(frame.generation, generation);
     assert_eq!(frame.rms_left, 0.5);
@@ -205,22 +179,14 @@ fn permit_survives_partial_windows_and_fps_only_changes() {
 fn publication_is_coalesced_capped_and_requires_fresh_input() {
     let (mut engine, mut frame, state, _) = setup();
     let now = Instant::now();
-    engine.ingest(
-        header(state, 0, 0),
-        [[0.5; 2]; 512].iter().copied(),
-        &mut frame,
-    );
+    engine.ingest(header(state, 0, 0), repeat_n([0.5; 2], 512), &mut frame);
     assert!(!engine.publish(&mut frame, now));
     engine.request_frame();
     engine.request_frame();
     assert!(engine.publish(&mut frame, now));
     engine.request_frame();
     assert_eq!(engine.publication_delay(now), None);
-    engine.ingest(
-        header(state, 1, 512),
-        [[0.5; 2]; 512].iter().copied(),
-        &mut frame,
-    );
+    engine.ingest(header(state, 1, 512), repeat_n([0.5; 2], 512), &mut frame);
     assert!(!engine.publish(&mut frame, now));
     assert!(engine.publication_delay(now).unwrap() > Duration::ZERO);
     assert!(engine.publish(&mut frame, now + Duration::from_secs(1)));
@@ -229,11 +195,7 @@ fn publication_is_coalesced_capped_and_requires_fresh_input() {
 #[test]
 fn capture_restart_clears_windows_but_pause_preserves_continuity() {
     let (mut engine, mut frame, state, demand) = setup();
-    engine.ingest(
-        header(state, 0, 0),
-        [[0.5; 2]; 512].iter().copied(),
-        &mut frame,
-    );
+    engine.ingest(header(state, 0, 0), repeat_n([0.5; 2], 512), &mut frame);
     engine.request_frame();
     assert!(engine.publish(&mut frame, Instant::now()));
     let retained = frame.visualizer.pcm.clone();
@@ -253,21 +215,17 @@ fn capture_restart_clears_windows_but_pause_preserves_continuity() {
         ..state
     };
     engine.configure(engine.settings, demand, resumed, 3, &mut frame);
-    assert!(!engine.ingest(
-        header(state, 1, 512),
-        [[1.0; 2]; 512].into_iter(),
-        &mut frame
-    ));
+    assert!(!engine.ingest(header(state, 1, 512), repeat_n([1.0; 2], 512), &mut frame));
     engine.request_frame();
     engine.ingest(
         header(resumed, 2, 1024),
-        [[0.0; 2]; 256].iter().copied(),
+        repeat_n([0.0; 2], 256),
         &mut frame,
     );
     assert!(!engine.publish(&mut frame, Instant::now() + Duration::from_secs(1)));
     engine.ingest(
         header(resumed, 3, 1280),
-        [[0.0; 2]; 256].iter().copied(),
+        repeat_n([0.0; 2], 256),
         &mut frame,
     );
     assert!(engine.publish(&mut frame, Instant::now() + Duration::from_secs(1)));
@@ -288,11 +246,7 @@ fn capture_restart_clears_windows_but_pause_preserves_continuity() {
 fn sequence_start_frame_and_explicit_gaps_require_complete_new_windows() {
     for kind in 0..3 {
         let (mut engine, mut frame, state, _) = setup();
-        engine.ingest(
-            header(state, 0, 0),
-            [[1.0; 2]; 512].iter().copied(),
-            &mut frame,
-        );
+        engine.ingest(header(state, 0, 0), repeat_n([1.0; 2], 512), &mut frame);
         let generation = frame.generation;
         let mut next = header(state, 1, 512);
         match kind {
@@ -301,12 +255,12 @@ fn sequence_start_frame_and_explicit_gaps_require_complete_new_windows() {
             _ => next.gap = true,
         }
         engine.request_frame();
-        engine.ingest(next, [[0.0; 2]; 256].iter().copied(), &mut frame);
+        engine.ingest(next, repeat_n([0.0; 2], 256), &mut frame);
         assert_ne!(frame.generation, generation);
         assert!(frame.settings.is_none());
         assert!(!engine.publish(&mut frame, Instant::now()));
         let next = header(state, next.sequence + 1, next.start_frame + 256);
-        engine.ingest(next, [[0.0; 2]; 256].iter().copied(), &mut frame);
+        engine.ingest(next, repeat_n([0.0; 2], 256), &mut frame);
         assert!(engine.publish(&mut frame, Instant::now()));
         assert_eq!(frame.rms_left, 0.0);
     }
@@ -315,22 +269,14 @@ fn sequence_start_frame_and_explicit_gaps_require_complete_new_windows() {
 #[test]
 fn plot_only_changes_preserve_partial_fft_but_retire_old_publications() {
     let (mut engine, mut frame, state, demand) = setup();
-    engine.ingest(
-        header(state, 0, 0),
-        [[0.5; 2]; 256].iter().copied(),
-        &mut frame,
-    );
+    engine.ingest(header(state, 0, 0), repeat_n([0.5; 2], 256), &mut frame);
     let changed = DisplayDemand {
         visualizer: VisualizerDemand::default(),
         ..demand
     };
     engine.configure(engine.settings, changed, state, 2, &mut frame);
     assert!(frame.settings.is_none());
-    engine.ingest(
-        header(state, 1, 256),
-        [[0.5; 2]; 256].iter().copied(),
-        &mut frame,
-    );
+    engine.ingest(header(state, 1, 256), repeat_n([0.5; 2], 256), &mut frame);
     engine.request_frame();
     assert!(engine.publish(&mut frame, Instant::now()));
     assert_eq!(frame.rms_left, 0.5);
@@ -341,11 +287,7 @@ fn plot_only_changes_preserve_partial_fft_but_retire_old_publications() {
 fn incompatible_configuration_discards_partial_samples() {
     for kind in 0..3 {
         let (mut engine, mut frame, state, demand) = setup();
-        engine.ingest(
-            header(state, 0, 0),
-            [[1.0; 2]; 256].iter().copied(),
-            &mut frame,
-        );
+        engine.ingest(header(state, 0, 0), repeat_n([1.0; 2], 256), &mut frame);
         let mut settings = engine.settings;
         match kind {
             0 => settings.fft_size = 1024,
@@ -363,17 +305,11 @@ fn incompatible_configuration_discards_partial_samples() {
         engine.configure(settings, demand, state, 2, &mut frame);
         assert_ne!(frame.generation, generation);
         engine.request_frame();
-        engine.ingest(
-            header(state, 1, 256),
-            [[0.0; 2]; 256].iter().copied(),
-            &mut frame,
-        );
+        engine.ingest(header(state, 1, 256), repeat_n([0.0; 2], 256), &mut frame);
         assert!(!engine.publish(&mut frame, Instant::now()));
         engine.ingest(
             header(state, 2, 512),
-            vec![[0.0; 2]; settings.fft_size as usize - 256]
-                .iter()
-                .copied(),
+            repeat_n([0.0; 2], settings.fft_size as usize - 256),
             &mut frame,
         );
         assert!(engine.publish(&mut frame, Instant::now()));
@@ -388,7 +324,7 @@ fn density_ingests_the_entire_stream_not_only_latest_fft_tail() {
         let sample = if block == 0 { [0.7, -0.7] } else { [0.0; 2] };
         engine.ingest(
             header(state, block, block * 512),
-            [sample; 512].iter().copied(),
+            repeat_n(sample, 512),
             &mut frame,
         );
     }
@@ -443,11 +379,7 @@ fn time_domain_demand_skips_fft_without_shortening_window_or_cadence() {
         };
         engine.configure(engine.settings, demand, state, 2, &mut frame);
         engine.request_frame();
-        engine.ingest(
-            header(state, 0, 0),
-            [[0.5, -0.25]; 511].into_iter(),
-            &mut frame,
-        );
+        engine.ingest(header(state, 0, 0), repeat_n([0.5, -0.25], 511), &mut frame);
         let analyzer = engine.analyzer.as_ref().unwrap();
         assert!(analyzer.fft.is_none());
         assert_eq!(analyzer.rolling.len(), engine.settings.fft_size as usize);
@@ -577,7 +509,7 @@ fn frequency_demand_transitions_preserve_partial_window_and_restore_outputs() {
         let generation = frame.generation;
         engine.ingest(
             header(state, index as u64 * 2, start),
-            [[0.5, -0.25]; 256].into_iter(),
+            repeat_n([0.5, -0.25], 256),
             &mut frame,
         );
         engine.request_frame();
@@ -591,7 +523,7 @@ fn frequency_demand_transitions_preserve_partial_window_and_restore_outputs() {
         assert!(frame.settings.is_none());
         engine.ingest(
             header(state, index as u64 * 2 + 1, start + 256),
-            [[0.5, -0.25]; 256].into_iter(),
+            repeat_n([0.5, -0.25], 256),
             &mut frame,
         );
         engine.request_frame();
@@ -707,28 +639,20 @@ fn lazy_fft_matches_warm_analysis_across_demand_and_signal_changes() {
         assert_eq!((analyzer.rolling.len(), analyzer.filled), (n, n - 1));
         assert!(analyzer.fft.is_none(), "case {case}");
 
-        for (offset, demand, samples) in [
-            (1, frequency, vec![[0.75, -0.5]]),
-            (2, time_only, vec![[0.375, -0.625]; n]),
-            (3, frequency, vec![[0.5, 0.25]]),
+        for (offset, demand, sample, count) in [
+            (1, frequency, [0.75, -0.5], 1),
+            (2, time_only, [0.375, -0.625], n),
+            (3, frequency, [0.5, 0.25], 1),
         ] {
             cold.configure(settings, demand, state, token + offset, &mut actual);
             warm.configure(settings, frequency, state, token + offset, &mut expected);
             let previous_fft =
                 (!demand.spectrum).then(|| cold.analyzer.as_ref().unwrap().frequency.clone());
-            let count = samples.len() as u64;
-            assert!(cold.ingest(
-                header(state, sequence, start),
-                samples.iter().copied(),
-                &mut actual
-            ));
-            assert!(warm.ingest(
-                header(state, sequence, start),
-                samples.into_iter(),
-                &mut expected
-            ));
+            let packet = header(state, sequence, start);
+            assert!(cold.ingest(packet, repeat_n(sample, count), &mut actual));
+            assert!(warm.ingest(packet, repeat_n(sample, count), &mut expected));
             sequence += 1;
-            start += count;
+            start += count as u64;
             cold.request_frame();
             warm.request_frame();
             let at = now + Duration::from_secs(case as u64 * 4 + offset);

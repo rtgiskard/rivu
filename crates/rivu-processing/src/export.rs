@@ -466,68 +466,49 @@ mod tests {
     fn streaming_failures_remove_unpublished_files() {
         use audio::Channel::{FrontLeft, FrontRight};
 
-        let directory = tempfile::tempdir().unwrap();
-        let destination = directory.path().join("failed.wav");
-        let cancel = AtomicBool::new(false);
-        let layout = [FrontLeft, FrontRight];
-        for samples in [&[0.0][..], &[0.0, f32::NAN], &[f32::INFINITY, 0.0]] {
+        #[track_caller]
+        fn assert_failed(
+            destination: &Path,
+            cancel: &AtomicBool,
+            produce: impl FnOnce(&mut ExportWriter<'_>) -> Result<()>,
+        ) {
             assert!(
                 prepare_streaming_encoded_export(
                     48_000,
-                    &layout,
-                    &request(&destination, 32),
-                    &cancel,
-                    |writer| { writer.write_frames(samples) },
+                    &[FrontLeft, FrontRight],
+                    &request(destination, 32),
+                    cancel,
+                    produce,
                 )
                 .is_err()
             );
-            assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
+            assert_eq!(
+                fs::read_dir(destination.parent().unwrap()).unwrap().count(),
+                0
+            );
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let destination = directory.path().join("failed.wav");
+        let cancel = AtomicBool::new(false);
+        for samples in [&[0.0][..], &[0.0, f32::NAN], &[f32::INFINITY, 0.0]] {
+            assert_failed(&destination, &cancel, |writer| writer.write_frames(samples));
         }
         // A producer cannot accidentally hide a failed write and publish its prefix.
-        assert!(
-            prepare_streaming_encoded_export(
-                48_000,
-                &layout,
-                &request(&destination, 32),
-                &cancel,
-                |writer| {
-                    writer.write_frames(&[0.0, 0.0])?;
-                    assert!(writer.write_frames(&[f32::NAN, 0.0]).is_err());
-                    Ok(())
-                },
-            )
-            .is_err()
-        );
-        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
-        assert!(
-            prepare_streaming_encoded_export(
-                48_000,
-                &layout,
-                &request(&destination, 32),
-                &cancel,
-                |writer| {
-                    writer.write_frames(&[0.0, 0.0])?;
-                    bail!("deterministic producer failure")
-                },
-            )
-            .is_err()
-        );
-        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
-        assert!(
-            prepare_streaming_encoded_export(
-                48_000,
-                &layout,
-                &request(&destination, 32),
-                &cancel,
-                |writer| {
-                    writer.write_frames(&[0.0, 0.0])?;
-                    cancel.store(true, Ordering::Release);
-                    Ok(())
-                },
-            )
-            .is_err()
-        );
-        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
+        assert_failed(&destination, &cancel, |writer| {
+            writer.write_frames(&[0.0, 0.0])?;
+            assert!(writer.write_frames(&[f32::NAN, 0.0]).is_err());
+            Ok(())
+        });
+        assert_failed(&destination, &cancel, |writer| {
+            writer.write_frames(&[0.0, 0.0])?;
+            bail!("deterministic producer failure")
+        });
+        assert_failed(&destination, &cancel, |writer| {
+            writer.write_frames(&[0.0, 0.0])?;
+            cancel.store(true, Ordering::Release);
+            Ok(())
+        });
     }
 
     #[test]

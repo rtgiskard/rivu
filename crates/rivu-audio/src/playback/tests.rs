@@ -166,19 +166,10 @@ fn source_loudness_survives_pause_but_resets_on_seek_and_new_source() {
 
 #[test]
 fn source_loudness_excludes_graph_preroll_tail_and_eof_flush() {
-    use rivu_format::config::processing_graph::GraphPort;
-
     let (file, samples) = loudness_pcm();
     for published in [3_000, 8_000] {
         let (mut playback, render) = test_playback_selected(file.path(), None);
-        let mut graph =
-            GraphRunner::compile(&unity_fir_graph(), GraphPort { node: 2, port: 0 }, 8_000, 1)
-                .unwrap();
-        graph.set_source_context(-32, published).unwrap();
-        playback.graph_skip_frames = graph.latency_frames();
-        playback.before_skip_frames = graph.source_lead_frames();
-        playback.graph_output_remaining = Some(published);
-        playback.graph = Some(graph);
+        attach_guarded_fir(&mut playback, 8_000, -32, published);
         drain_loudness(&mut playback, render);
         assert_eq!(
             playback.output_diagnostics(1.0).source_loudness_lufs,
@@ -189,8 +180,7 @@ fn source_loudness_excludes_graph_preroll_tail_and_eof_flush() {
     // though draining the FIR creates additional output/latency frames.
     let file = pcm_samples(3_000);
     let (mut playback, render) = test_playback_selected(file.path(), None);
-    let graph =
-        GraphRunner::compile(&unity_fir_graph(), GraphPort { node: 2, port: 0 }, 8_000, 1).unwrap();
+    let graph = unity_fir(8_000);
     playback.graph_skip_frames = graph.latency_frames();
     playback.graph = Some(graph);
     drain_loudness(&mut playback, render);
@@ -262,7 +252,6 @@ fn replaygain_audition_preserves_analysis_taps_and_export_pcm() {
 
 #[test]
 fn processed_sources_discard_peak_but_monitor_eq_preserves_replaygain_policy() {
-    use rivu_format::config::processing_graph::GraphPort;
     let file = crate::source::tests::tagged_flac_file("Source peak");
     for processing in 0..4 {
         let (mut playback, _) = test_playback_selected(file.path(), None);
@@ -278,17 +267,7 @@ fn processed_sources_discard_peak_but_monitor_eq_preserves_replaygain_policy() {
                 playback.source_info = Some(playback.source.info().clone());
                 playback.source = Source::from_pcm(builder.finish().unwrap(), 0.0).unwrap();
             }
-            2 => {
-                playback.graph = Some(
-                    GraphRunner::compile(
-                        &unity_fir_graph(),
-                        GraphPort { node: 2, port: 0 },
-                        8_000,
-                        1,
-                    )
-                    .unwrap(),
-                );
-            }
+            2 => playback.graph = Some(unity_fir(8_000)),
             3 => playback
                 .set_equalizer(&EqualizerConfig {
                     enabled: true,
@@ -343,24 +322,12 @@ fn processed_sources_discard_peak_but_monitor_eq_preserves_replaygain_policy() {
 
 #[test]
 fn late_capture_and_pause_resume_restart_capture_coordinates() {
-    use rivu_format::config::processing_graph::GraphPort;
     for processing in 0..3 {
         for signal in [VisualizationSignal::Before, VisualizationSignal::After] {
             let file = pcm_samples(64_000);
             let (mut playback, _) = test_playback_selected(file.path(), None);
             if processing == 2 {
-                let mut graph = GraphRunner::compile(
-                    &unity_fir_graph(),
-                    GraphPort { node: 2, port: 0 },
-                    8_000,
-                    1,
-                )
-                .unwrap();
-                graph.set_source_context(-32, 63_968).unwrap();
-                playback.graph_skip_frames = graph.latency_frames();
-                playback.before_skip_frames = graph.source_lead_frames();
-                playback.graph_output_remaining = Some(63_968);
-                playback.graph = Some(graph);
+                attach_guarded_fir(&mut playback, 8_000, -32, 63_968);
             } else if processing == 1 {
                 playback.equalizer = Equalizer::new(
                     &EqualizerConfig {
@@ -776,19 +743,10 @@ fn large_decoder_packet_publishes_before_its_pending_audio_finishes() {
 
 #[test]
 fn processed_before_and_after_taps_follow_admitted_audio_through_graph_eof() {
-    use rivu_format::config::processing_graph::GraphPort;
-
     let file = pcm_level(149, 8192);
     for signal in [VisualizationSignal::Before, VisualizationSignal::After] {
         let (mut playback, _) = test_playback_selected(file.path(), None);
-        let mut graph =
-            GraphRunner::compile(&unity_fir_graph(), GraphPort { node: 2, port: 0 }, 8_000, 1)
-                .unwrap();
-        graph.set_source_context(-32, 117).unwrap();
-        playback.graph_skip_frames = graph.latency_frames();
-        playback.before_skip_frames = graph.source_lead_frames();
-        playback.graph_output_remaining = Some(117);
-        playback.graph = Some(graph);
+        attach_guarded_fir(&mut playback, 8_000, -32, 117);
         playback.equalizer = Equalizer::new(
             &EqualizerConfig {
                 enabled: true,
@@ -846,19 +804,10 @@ fn processed_before_and_after_taps_follow_admitted_audio_through_graph_eof() {
 
 #[test]
 fn graph_output_limit_retires_staging_without_decoding_an_empty_span() {
-    use rivu_format::config::processing_graph::GraphPort;
-
     let file = pcm_samples(24_000);
     for published in [0, 117] {
         let (mut playback, _) = test_playback_selected(file.path(), None);
-        let mut graph =
-            GraphRunner::compile(&unity_fir_graph(), GraphPort { node: 2, port: 0 }, 8_000, 1)
-                .unwrap();
-        graph.set_source_context(-32, published).unwrap();
-        playback.graph_skip_frames = graph.latency_frames();
-        playback.before_skip_frames = graph.source_lead_frames();
-        playback.graph_output_remaining = Some(published);
-        playback.graph = Some(graph);
+        attach_guarded_fir(&mut playback, 8_000, -32, published);
         let (_worker, mut captured) = attach_capture(&mut playback, VisualizationSignal::Before);
         let mut packets = 0;
         playback.fill_with(|| packets += 1).unwrap();
@@ -946,8 +895,6 @@ fn drain_mono_admissions(
 }
 #[test]
 fn vorbis_timestamp_conventions_preserve_pcm_and_only_real_tap_gaps() {
-    use rivu_format::config::processing_graph::GraphPort;
-
     // Synthetic fixture provenance: 48,000 mono f32 samples at 48 kHz,
     // 0.18*sin(2*pi*440*n/48000), plus a +/-0.45 square transient
     // (sign alternates every seven samples) when n%4800 < 160.
@@ -1023,18 +970,7 @@ fn vorbis_timestamp_conventions_preserve_pcm_and_only_real_tap_gaps() {
             for signal in [VisualizationSignal::Before, VisualizationSignal::After] {
                 let (mut playback, _) = test_playback_selected(&path, None);
                 if processing == 2 {
-                    let mut graph = GraphRunner::compile(
-                        &unity_fir_graph(),
-                        GraphPort { node: 2, port: 0 },
-                        rate,
-                        1,
-                    )
-                    .unwrap();
-                    graph.set_source_context(0, total as u64).unwrap();
-                    playback.before_skip_frames = graph.source_lead_frames();
-                    playback.graph_skip_frames = graph.latency_frames();
-                    playback.graph_output_remaining = Some(total as u64);
-                    playback.graph = Some(graph);
+                    attach_guarded_fir(&mut playback, rate, 0, total as u64);
                 } else if processing == 1 {
                     playback.equalizer = Equalizer::new(
                         &EqualizerConfig {
@@ -1082,8 +1018,6 @@ fn vorbis_timestamp_conventions_preserve_pcm_and_only_real_tap_gaps() {
 #[test]
 fn real_container_gaps_follow_graph_delay_and_preguard_to_output_admission() {
     use crate::test_support::matroska_element as element;
-    use rivu_format::config::processing_graph::GraphPort;
-
     // Matroska PCM carries the discontinuity itself: 64-ms packets at
     // 0, 64 and 400 ms. Do not manufacture a gap in playback's counters.
     let mut header = element(&[0x42, 0x82], b"matroska");
@@ -1154,18 +1088,7 @@ fn real_container_gaps_follow_graph_delay_and_preguard_to_output_admission() {
         for signal in [VisualizationSignal::Before, VisualizationSignal::After] {
             let (mut playback, _) = test_playback_selected(file.path(), None);
             if processing == 2 {
-                let mut graph = GraphRunner::compile(
-                    &unity_fir_graph(),
-                    GraphPort { node: 2, port: 0 },
-                    8_000,
-                    1,
-                )
-                .unwrap();
-                graph.set_source_context(-guard, published).unwrap();
-                playback.before_skip_frames = graph.source_lead_frames();
-                playback.graph_skip_frames = graph.latency_frames();
-                playback.graph_output_remaining = Some(published);
-                playback.graph = Some(graph);
+                attach_guarded_fir(&mut playback, 8_000, -guard, published);
             } else if processing == 1 {
                 playback.equalizer = Equalizer::new(
                     &EqualizerConfig {
@@ -1559,15 +1482,9 @@ fn output_restart_resumes_after_final_audible_frame_without_replaying_pcm() {
                 let (mut playback, _) = test_playback_selected(file.path(), None);
                 if memory {
                     let budget = crate::PcmBudget::new(128 * 1024);
-                    let mut builder = crate::PcmBuilder::new(
-                        8_000,
-                        Arc::from([crate::Channel::FrontCenter]),
-                        budget,
-                    )
-                    .unwrap();
                     let samples: Vec<_> = (0..16_000).map(|frame| frame as f32 / 32768.0).collect();
-                    builder.push(&samples).unwrap();
-                    playback.source = Source::from_pcm(builder.finish().unwrap(), 0.0).unwrap();
+                    let pcm = crate::test_support::mono_pcm_8khz(&samples, budget);
+                    playback.source = Source::from_pcm(pcm, 0.0).unwrap();
                 }
                 let (output, mut old_render) =
                     crate::output::test_backend(8_000, false, playback.source.layout());
@@ -1621,8 +1538,6 @@ fn output_restart_resumes_after_final_audible_frame_without_replaying_pcm() {
 
 #[test]
 fn output_restart_follows_media_time_across_decoder_gaps() {
-    use rivu_format::config::processing_graph::GraphPort;
-
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/vorbis-start-gap.mka");
     let rate = 48_000;
@@ -1640,10 +1555,7 @@ fn output_restart_follows_media_time_across_decoder_gaps() {
     for (speed, processed) in [(1.0, false), (1.0, true), (2.0, false), (0.5, true)] {
         let (mut playback, _) = test_playback_selected(&path, None);
         if processed {
-            playback.graph = Some(
-                GraphRunner::compile(&unity_fir_graph(), GraphPort { node: 2, port: 0 }, rate, 1)
-                    .unwrap(),
-            );
+            playback.graph = Some(unity_fir(rate));
         }
         playback.set_speed(PlaybackSpeed::new(speed).unwrap());
         let (output, mut render) =
@@ -1970,10 +1882,8 @@ fn selected_worker_pcm_matches_nonflat_eq_before_master_volume() {
 
 #[test]
 fn render_snapshot_captures_active_graph_guard_mapping_eq_and_source() {
-    use rivu_format::config::processing_graph::GraphPort;
     let file = pcm_level(149, 8192);
-    let mut graph =
-        GraphRunner::compile(&unity_fir_graph(), GraphPort { node: 2, port: 0 }, 8_000, 1).unwrap();
+    let mut graph = unity_fir(8_000);
     graph.set_source_context(-32, 117).unwrap();
     let source = Source::open(file.path(), 64 * 1024, DecoderHint::Native, false).unwrap();
     let config = Arc::new(EqualizerConfig {
@@ -2097,6 +2007,22 @@ fn equalizer_seek_and_device_restart_discard_filter_history() {
     }
 }
 
+#[track_caller]
+fn unity_fir(rate: u32) -> GraphRunner {
+    use rivu_format::config::processing_graph::GraphPort;
+    GraphRunner::compile(&unity_fir_graph(), GraphPort { node: 2, port: 0 }, rate, 1).unwrap()
+}
+
+#[track_caller]
+fn attach_guarded_fir(playback: &mut Playback, rate: u32, start_frame: i64, published: u64) {
+    let mut graph = unity_fir(rate);
+    graph.set_source_context(start_frame, published).unwrap();
+    playback.graph_skip_frames = graph.latency_frames();
+    playback.before_skip_frames = graph.source_lead_frames();
+    playback.graph_output_remaining = Some(published);
+    playback.graph = Some(graph);
+}
+
 fn unity_fir_graph() -> rivu_format::config::processing_graph::ProcessingGraph {
     use rivu_format::config::processing_graph::{
         EqImplementation, GraphEdge, GraphNode, GraphNodeKind, GraphPort, ProcessingGraph,
@@ -2214,11 +2140,9 @@ fn graph_terminal_impulse_uses_true_eof_before_downstream_fir() {
 
 #[test]
 fn graph_short_source_discards_latency_flushes_eof_and_counts_only_source_frames() {
-    use rivu_format::config::processing_graph::GraphPort;
     let file = pcm_samples(117);
     let (mut playback, mut render) = test_playback_selected(file.path(), None);
-    let graph = unity_fir_graph();
-    let runner = GraphRunner::compile(&graph, GraphPort { node: 2, port: 0 }, 8_000, 1).unwrap();
+    let runner = unity_fir(8_000);
     playback.graph_skip_frames = runner.latency_frames();
     playback.graph = Some(runner);
     for _ in 0..8 {
@@ -2242,11 +2166,9 @@ fn graph_short_source_discards_latency_flushes_eof_and_counts_only_source_frames
 
 #[test]
 fn graph_seek_discards_all_node_and_alignment_histories() {
-    use rivu_format::config::processing_graph::GraphPort;
     let file = pcm();
     let (mut playback, _) = test_playback_selected(file.path(), None);
-    let graph = unity_fir_graph();
-    let runner = GraphRunner::compile(&graph, GraphPort { node: 2, port: 0 }, 8_000, 1).unwrap();
+    let runner = unity_fir(8_000);
     playback.graph_skip_frames = runner.latency_frames();
     playback.graph = Some(runner);
     playback.fill().unwrap();

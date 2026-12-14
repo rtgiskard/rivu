@@ -1118,14 +1118,7 @@ fn hybrid_pcm_keeps_captured_render_identity() {
     let original = crate::source::opening_prefix_file(0, true);
     let opened = Source::open(original.path(), 65536, DecoderHint::Native, false).unwrap();
     let admitted = opened.identity();
-    let mut builder = crate::PcmBuilder::new(
-        8000,
-        Arc::from([crate::Channel::FrontCenter]),
-        crate::PcmBudget::new(128 * 1024),
-    )
-    .unwrap();
-    builder.push(&[0.25; 800]).unwrap();
-    let pcm = builder.finish().unwrap();
+    let pcm = crate::test_support::mono_pcm_8khz(&[0.25; 800], crate::PcmBudget::new(128 * 1024));
     let identity = pcm.identity();
     let (mut worker, _commands, _events, _shutdown) = opening_worker();
     worker.command(AudioCommand::GraphAudition {

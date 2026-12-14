@@ -511,24 +511,24 @@ raise SystemExit(result)
         self.assertEqual(outputs[17].shape, audio.shape)
         self.assertNotIn("complete", [event["type"] for event in events])
 
+    def assert_stream_failure(self, completed, events, code):
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertEqual(events[-1]["type"], "error")
+        self.assertEqual(events[-1]["code"], code)
+        self.assertNotIn("complete", [event["type"] for event in events])
+
     def test_dry_requires_empty_end_without_pcm(self):
         for ending in (b"", encode(worker.INPUT_PCM, b"\0"*4), encode(worker.INPUT_END, b"x")):
             with self.subTest(ending=ending):
                 completed, _, events, outputs = self.run_backend(
                     "speech", wet=0, frames=37, malformed=lambda wire:wire[:-5]+ending)
-                self.assertNotEqual(completed.returncode, 0)
-                self.assertEqual(events[-1]["type"], "error")
-                self.assertEqual(events[-1]["code"], "protocol")
+                self.assert_stream_failure(completed, events, "protocol")
                 self.assertEqual(outputs, {})
-                self.assertNotIn("complete", [event["type"] for event in events])
 
     def test_trailing_input_is_failure_not_completion(self):
         completed, _, events, _ = self.run_backend(
             "speech", wet=0, frames=37, malformed=lambda wire:wire+encode(worker.INPUT_END))
-        self.assertNotEqual(completed.returncode, 0)
-        self.assertEqual(events[-1]["type"], "error")
-        self.assertEqual(events[-1]["code"], "protocol")
-        self.assertNotIn("complete", [event["type"] for event in events])
+        self.assert_stream_failure(completed, events, "protocol")
 
     def test_end_waits_for_held_open_stdin_to_close(self):
         completed, audio, events, outputs = self.run_backend(
@@ -541,10 +541,7 @@ raise SystemExit(result)
     def test_delayed_trailing_byte_after_end_is_rejected(self):
         completed, _, events, _ = self.run_backend(
             "speech", wet=0, frames=37, held_open_suffix=b"x")
-        self.assertNotEqual(completed.returncode, 0)
-        self.assertEqual(events[-1]["type"], "error")
-        self.assertEqual(events[-1]["code"], "protocol")
-        self.assertNotIn("complete", [event["type"] for event in events])
+        self.assert_stream_failure(completed, events, "protocol")
 
     def test_invalid_pcm_is_rejected_before_any_output(self):
         for name, suffix, code in (
@@ -561,21 +558,15 @@ raise SystemExit(result)
             with self.subTest(name=name):
                 completed, _, events, outputs = self.run_backend("speech", channels=1, frames=1,
                                                                  malformed=malformed)
-                self.assertNotEqual(completed.returncode, 0)
-                self.assertEqual(events[-1]["type"], "error")
-                self.assertEqual(events[-1]["code"], code)
+                self.assert_stream_failure(completed, events, code)
                 self.assertEqual(outputs, {})
-                self.assertNotIn("complete", [event["type"] for event in events])
 
     def test_invalid_inference_is_not_sanitized_or_completed(self):
         for failure in ("shape", "nonfinite"):
             with self.subTest(failure=failure):
                 completed, _, events, outputs = self.run_backend("speech", frames=37, inference_failure=failure)
-                self.assertNotEqual(completed.returncode, 0)
-                self.assertEqual(events[-1]["type"], "error")
-                self.assertEqual(events[-1]["code"], "inference_output")
+                self.assert_stream_failure(completed, events, "inference_output")
                 self.assertEqual(outputs, {})
-                self.assertNotIn("complete", [event["type"] for event in events])
 
     def validate_event_schema(self, events):
         if not importlib.util.find_spec("jsonschema"):

@@ -155,25 +155,7 @@ fn cached_export_rejects_source_replacement_between_lookup_and_task_admission() 
     let history = service.history().len();
     let bytes = service.memory_bytes();
     let error = service
-        .start_graph(
-            track,
-            config,
-            GraphRequest {
-                target: Some(GraphPort { node: 2, port: 0 }),
-                mode: GraphExecutionMode::Offline,
-                source_run: Some(1),
-                cached_output: Some(cached),
-                audio_export: Some(AudioExportRequest {
-                    source: AudioExportSource::Frozen {
-                        id: 1,
-                        target: GraphPort { node: 2, port: 0 },
-                    },
-                    path: destination.clone(),
-                    encoding: Default::default(),
-                    monitor_eq: None,
-                }),
-            },
-        )
+        .start_graph(track, config, cached_export(cached, &destination))
         .unwrap_err();
     assert!(
         error
@@ -377,19 +359,12 @@ fn shutdown_keeps_prepared_hybrid_nodes_when_the_offline_prefix_is_cancelled() {
         let (_directory, track, _) = source_fixture(1, 8_000, PCM);
         let mut service = Service::new();
         (service.sender, service.receiver) = async_channel::bounded(1);
-        let target = GraphPort { node: 2, port: 0 };
         let boundary = GraphPort { node: 1, port: 0 };
         let id = service
             .start_graph(
                 track,
                 graph_config(vec![]),
-                GraphRequest {
-                    target: Some(target),
-                    mode: GraphExecutionMode::Hybrid,
-                    source_run: None,
-                    cached_output: None,
-                    audio_export: None,
-                },
+                graph_request(GraphExecutionMode::Hybrid),
             )
             .unwrap();
         // Observe preparation without applying it to the projection. The
@@ -518,6 +493,60 @@ fn standalone_native_tail_preserves_operation_outputs_and_single_pcm_budget() {
     }
 }
 
+pub(super) const CHAIN_OUTPUT: GraphPort = GraphPort { node: 2, port: 0 };
+
+pub(super) fn graph_request(mode: GraphExecutionMode) -> GraphRequest {
+    GraphRequest {
+        target: Some(CHAIN_OUTPUT),
+        mode,
+        source_run: None,
+        cached_output: None,
+        audio_export: None,
+    }
+}
+
+fn cached_export(cached: CachedGraphOutput, destination: &Path) -> GraphRequest {
+    GraphRequest {
+        source_run: Some(1),
+        cached_output: Some(cached),
+        audio_export: Some(AudioExportRequest {
+            source: AudioExportSource::Frozen {
+                id: 1,
+                target: CHAIN_OUTPUT,
+            },
+            path: destination.to_owned(),
+            encoding: Default::default(),
+            monitor_eq: None,
+        }),
+        ..graph_request(GraphExecutionMode::Offline)
+    }
+}
+
+pub(super) fn unity_mix() -> GraphNodeKind {
+    GraphNodeKind::Mix {
+        gains_db: vec![0.0; 2],
+        muted: vec![false; 2],
+        solo: vec![false; 2],
+    }
+}
+
+pub(super) fn unity_fir(taps: usize) -> GraphNodeKind {
+    GraphNodeKind::Equalizer {
+        config: rivu_dsp::equalizer::config::EqualizerConfig {
+            enabled: true,
+            ..Default::default()
+        },
+        implementation: EqImplementation::LinearPhase { taps },
+    }
+}
+
+pub(super) fn bypassed_iir() -> GraphNodeKind {
+    GraphNodeKind::Equalizer {
+        config: Default::default(),
+        implementation: EqImplementation::Iir,
+    }
+}
+
 pub(super) fn chain(kinds: Vec<GraphNodeKind>) -> ProcessingGraph {
     let mut graph = ProcessingGraph::default();
     graph.edges.clear();
@@ -536,7 +565,7 @@ pub(super) fn chain(kinds: Vec<GraphNodeKind>) -> ProcessingGraph {
     }
     graph.edges.push(GraphEdge {
         from,
-        to: GraphPort { node: 2, port: 0 },
+        to: CHAIN_OUTPUT,
     });
     graph
 }
@@ -556,13 +585,7 @@ fn completed_graph(
     service.start_graph(
         track.clone(),
         config,
-        GraphRequest {
-            target: Some(GraphPort { node: 2, port: 0 }),
-            mode: GraphExecutionMode::Offline,
-            source_run: None,
-            cached_output: None,
-            audio_export: None,
-        },
+        graph_request(GraphExecutionMode::Offline),
     )?;
     loop {
         match next_event(service) {
@@ -578,9 +601,8 @@ fn completed_graph(
 
 #[test]
 fn graph_models_retain_only_remaining_target_stems_with_bounded_pcm() {
-    let (directory, track, _) =
-        source_fixture(2, 48_000, (0..4096 * 2).map(|i| PCM[i % PCM.len()]));
     let data: Vec<f32> = (0..4096 * 2).map(|i| PCM[i % PCM.len()]).collect();
+    let (directory, track, _) = source_fixture(2, 48_000, data.iter().copied());
     let probe_budget = audio::PcmBudget::new(MEMORY_LIMIT);
     let mut probe = audio::PcmBuilder::new(
         48_000,
@@ -641,59 +663,58 @@ sys.stdout.buffer.flush()
         separation_manifest: Some(manifest),
         ..Default::default()
     };
-    for case in [
-        "standalone",
-        "vocals",
-        "accompaniment",
-        "speech-chain",
-        "fanout",
-        "speech-fanout",
-    ] {
-        let fanout = case.ends_with("fanout");
-        let speech = case.starts_with("speech-");
-        let mut config = graph_config(vec![GraphNodeKind::Separate {
+    let separation_config = || {
+        graph_config(vec![GraphNodeKind::Separate {
             config: neural.clone(),
-        }]);
-        if case == "standalone" {
-            Arc::get_mut(&mut config).unwrap().neural = neural.clone();
-            let mut service = Service::with_memory_limit(source_bytes * 3);
-            let id = service
-                .start(track.clone(), config, ProcessingOperation::Separate, None)
-                .unwrap();
-            let result = loop {
-                match next_event(&mut service) {
-                    Event::Progress { .. } | Event::Model { .. } => {}
-                    Event::Finished { result, .. } => {
-                        service.finish_task(id).unwrap();
-                        break result.unwrap();
-                    }
-                    _ => panic!("unexpected standalone separation event"),
+        }])
+    };
+    {
+        let mut config = separation_config();
+        Arc::get_mut(&mut config).unwrap().neural = neural.clone();
+        let mut service = Service::with_memory_limit(source_bytes * 3);
+        let id = service
+            .start(track.clone(), config, ProcessingOperation::Separate, None)
+            .unwrap();
+        let result = loop {
+            match next_event(&mut service) {
+                Event::Progress { .. } | Event::Model { .. } => {}
+                Event::Finished { result, .. } => {
+                    service.finish_task(id).unwrap();
+                    break result.unwrap();
                 }
-            };
-            for (pcm, gain) in [
-                (result.outputs.vocals.as_ref().unwrap(), 0.25),
-                (result.outputs.accompaniment.as_ref().unwrap(), -0.5),
-            ] {
-                assert_eq!(
-                    samples(pcm),
-                    data.iter().map(|sample| sample * gain).collect::<Vec<_>>()
-                );
+                _ => panic!("unexpected standalone separation event"),
             }
-            assert!(result.outputs.denoised.is_none());
-            assert_eq!(service.memory_bytes(), source_bytes * 2);
-            assert_eq!(result.status.model_id.as_deref(), Some("retention-fixture"));
+        };
+        for (pcm, gain) in [
+            (result.outputs.vocals.as_ref().unwrap(), 0.25),
+            (result.outputs.accompaniment.as_ref().unwrap(), -0.5),
+        ] {
             assert_eq!(
-                result.status.model_sha256.as_deref(),
-                Some("retention-hash")
+                samples(pcm),
+                data.iter().map(|sample| sample * gain).collect::<Vec<_>>()
             );
-            continue;
         }
+        assert!(result.outputs.denoised.is_none());
+        assert_eq!(service.memory_bytes(), source_bytes * 2);
+        assert_eq!(result.status.model_id.as_deref(), Some("retention-fixture"));
+        assert_eq!(
+            result.status.model_sha256.as_deref(),
+            Some("retention-hash")
+        );
+    }
+
+    let vocals = GraphPort { node: 3, port: 0 };
+    let accompaniment = GraphPort { node: 3, port: 1 };
+    for (case, mut first, speech, fanout, gain) in [
+        ("vocals", vocals, false, false, 0.25),
+        ("accompaniment", accompaniment, false, false, -0.5),
+        ("speech-chain", vocals, true, false, 0.25),
+        ("fanout", vocals, false, true, -0.25),
+        ("speech-fanout", vocals, true, true, -0.25),
+    ] {
+        let mut config = separation_config();
         let graph = &mut Arc::get_mut(&mut config).unwrap().processing_graph;
         graph.edges.truncate(1);
-        let mut first = GraphPort {
-            node: 3,
-            port: u16::from(case == "accompaniment"),
-        };
         if speech {
             graph.nodes.push(GraphNode {
                 id: 4,
@@ -711,11 +732,7 @@ sys.stdout.buffer.flush()
         if fanout {
             graph.nodes.push(GraphNode {
                 id: 5,
-                kind: GraphNodeKind::Mix {
-                    gains_db: vec![0.0; 2],
-                    muted: vec![false; 2],
-                    solo: vec![false; 2],
-                },
+                kind: unity_mix(),
                 position: [0.0; 2],
             });
             graph.edges.push(GraphEdge {
@@ -723,27 +740,20 @@ sys.stdout.buffer.flush()
                 to: GraphPort { node: 5, port: 0 },
             });
             graph.edges.push(GraphEdge {
-                from: GraphPort { node: 3, port: 1 },
+                from: accompaniment,
                 to: GraphPort { node: 5, port: 1 },
             });
             first = GraphPort { node: 5, port: 0 };
         }
         graph.edges.push(GraphEdge {
             from: first,
-            to: GraphPort { node: 2, port: 0 },
+            to: CHAIN_OUTPUT,
         });
         graph.next_id = 6;
         // Single-stem runs cannot fit source + both stems, even transiently.
         let mut service = Service::with_memory_limit(source_bytes * if fanout { 3 } else { 2 });
         let result = completed_graph(&mut service, &track, config).unwrap();
-        let pcm = &result.graph_outputs[&GraphPort { node: 2, port: 0 }].pcm;
-        let gain = if fanout {
-            -0.25
-        } else if case == "accompaniment" {
-            -0.5
-        } else {
-            0.25
-        };
+        let pcm = &result.graph_outputs[&CHAIN_OUTPUT].pcm;
         assert_eq!(
             samples(pcm),
             data.iter().map(|sample| sample * gain).collect::<Vec<_>>(),
@@ -821,7 +831,7 @@ fn model_final_export_streams_native_tail_without_a_second_pcm() {
             implementation: EqImplementation::LinearPhase { taps: 257 },
         },
     ]);
-    let target = GraphPort { node: 2, port: 0 };
+    let target = CHAIN_OUTPUT;
     let destination = directory.path().join("export.wav");
     let request = AudioExportRequest {
         source: AudioExportSource::Graph {
@@ -852,11 +862,8 @@ fn model_final_export_streams_native_tail_without_a_second_pcm() {
             track,
             config,
             GraphRequest {
-                target: Some(target),
-                mode: GraphExecutionMode::Offline,
-                source_run: None,
-                cached_output: None,
                 audio_export: Some(request),
+                ..graph_request(GraphExecutionMode::Offline)
             },
         )
         .unwrap();
@@ -935,7 +942,7 @@ fn check_model_export_clipping(sample_rate: Option<u32>, frames: usize, fully_re
     let output_dir = directory.path().join("exports");
     fs::create_dir(&output_dir).unwrap();
     let path = output_dir.join("output.wav");
-    let target = GraphPort { node: 2, port: 0 };
+    let target = CHAIN_OUTPUT;
     let request = AudioExportRequest {
         source: AudioExportSource::Graph {
             track_id: track.id,
@@ -956,11 +963,8 @@ fn check_model_export_clipping(sample_rate: Option<u32>, frames: usize, fully_re
             track,
             config,
             GraphRequest {
-                target: Some(target),
-                mode: GraphExecutionMode::Offline,
-                source_run: None,
-                cached_output: None,
                 audio_export: Some(request),
+                ..graph_request(GraphExecutionMode::Offline)
             },
         )
         .unwrap();
@@ -1045,13 +1049,7 @@ sys.stdout.buffer.flush()
         .start_graph(
             track,
             graph_config(vec![model("first"), model("second")]),
-            GraphRequest {
-                target: Some(GraphPort { node: 2, port: 0 }),
-                mode: GraphExecutionMode::Offline,
-                source_run: None,
-                cached_output: None,
-                audio_export: None,
-            },
+            graph_request(GraphExecutionMode::Offline),
         )
         .unwrap();
     let mut nodes = BTreeMap::new();
@@ -1169,17 +1167,7 @@ fn failed_prepared_graph(
     config: Arc<Config>,
 ) -> (ProcessingTaskStatus, Vec<GraphNodeStatus>) {
     let task = service
-        .start_graph(
-            track,
-            config,
-            GraphRequest {
-                target: Some(GraphPort { node: 2, port: 0 }),
-                mode: GraphExecutionMode::Offline,
-                source_run: None,
-                cached_output: None,
-                audio_export: None,
-            },
-        )
+        .start_graph(track, config, graph_request(GraphExecutionMode::Offline))
         .unwrap();
     failed_prepared_model_task(service, task)
 }
@@ -1271,11 +1259,10 @@ fn model_preparation_provenance_survives_graph_decode_failure() {
     assert_eq!(service.memory_bytes(), 0);
 }
 
-#[test]
-fn first_model_prefix_failures_keep_source_and_node_errors_distinct() {
+fn single_band_iir(frequency_hz: f64) -> GraphNodeKind {
     use rivu_dsp::equalizer::config::{EqBand, EqualizerConfig};
 
-    let eq = |frequency_hz| GraphNodeKind::Equalizer {
+    GraphNodeKind::Equalizer {
         config: EqualizerConfig {
             enabled: true,
             bands: vec![EqBand {
@@ -1286,35 +1273,38 @@ fn first_model_prefix_failures_keep_source_and_node_errors_distinct() {
             ..Default::default()
         },
         implementation: EqImplementation::Iir,
-    };
+    }
+}
+
+#[test]
+fn first_model_prefix_failures_keep_source_and_node_errors_distinct() {
     for (kind, sample, limit, failed_node, message) in [
         (
-            eq(10_000.0),
+            single_band_iir(10_000.0),
             0.125,
             MEMORY_LIMIT,
             Some(3),
             "rate-dependent maximum",
         ),
         (
-            GraphNodeKind::Mix {
-                gains_db: vec![0.0; 2],
-                muted: vec![false; 2],
-                solo: vec![false; 2],
-            },
+            unity_mix(),
             f32::MAX,
             MEMORY_LIMIT,
             Some(3),
             "Nonfinite graph output",
         ),
-        (eq(1_000.0), 0.125, 1, None, "PCM memory budget exceeded"),
+        (
+            single_band_iir(1_000.0),
+            0.125,
+            1,
+            None,
+            "PCM memory budget exceeded",
+        ),
     ] {
         let (directory, track, _) = source_fixture(2, 8_000, [sample; 16]);
         let mut config = graph_config(vec![
             kind,
-            GraphNodeKind::Equalizer {
-                config: Default::default(),
-                implementation: EqImplementation::Iir,
-            },
+            bypassed_iir(),
             GraphNodeKind::Speech {
                 config: preparation_only_model(directory.path(), "prepared-model", "python"),
             },
@@ -1388,13 +1378,7 @@ fn assert_graph_failure(
         .start_graph(
             track.clone(),
             config,
-            GraphRequest {
-                target: Some(GraphPort { node: 2, port: 0 }),
-                mode: GraphExecutionMode::Offline,
-                source_run: None,
-                cached_output: None,
-                audio_export: None,
-            },
+            graph_request(GraphExecutionMode::Offline),
         )
         .unwrap();
     let mut processing_seen = false;
@@ -1444,27 +1428,15 @@ fn offline_bypass_preserves_shared_causal_pcm_and_publication() {
     let (_directory, mut service, track, _) = fixture();
     let before = service.memory_bytes();
     let config = graph_config(vec![
-        GraphNodeKind::Equalizer {
-            config: rivu_dsp::equalizer::config::EqualizerConfig {
-                enabled: true,
-                ..Default::default()
-            },
-            implementation: EqImplementation::LinearPhase { taps: 65 },
-        },
-        GraphNodeKind::Equalizer {
-            config: Default::default(),
-            implementation: EqImplementation::Iir,
-        },
+        unity_fir(65),
+        bypassed_iir(),
         GraphNodeKind::Denoise {
             config: Default::default(),
             profile: None,
         },
     ]);
     let result = completed_graph(&mut service, &track, config).unwrap();
-    let processed = result
-        .graph_outputs
-        .get(&GraphPort { node: 2, port: 0 })
-        .unwrap();
+    let processed = result.graph_outputs.get(&CHAIN_OUTPUT).unwrap();
     let context = processed.context.as_ref().unwrap();
     assert!(context.start_frame < 0);
     assert_eq!(processed.pcm.frames(), PCM.len() as u64);
@@ -1511,10 +1483,7 @@ fn offline_off_denoise_keeps_hum_and_impulse_active_but_wet_zero_bypasses_both()
             }]),
         )
         .unwrap();
-        let output = result
-            .graph_outputs
-            .get(&GraphPort { node: 2, port: 0 })
-            .unwrap();
+        let output = result.graph_outputs.get(&CHAIN_OUTPUT).unwrap();
         let mut denoiser = rivu_dsp::denoise::Denoiser::new(8_000, 1, denoise, None).unwrap();
         let mut expected = Vec::new();
         denoiser
@@ -1566,23 +1535,9 @@ fn native_graph_decode_budget_failure_reports_requested_output_once() {
 
 #[test]
 fn retained_graph_failures_report_the_responsible_node_once() {
-    use rivu_dsp::equalizer::config::{EqBand, EqualizerConfig};
-
-    let eq = |frequency_hz| GraphNodeKind::Equalizer {
-        config: EqualizerConfig {
-            enabled: true,
-            bands: vec![EqBand {
-                frequency_hz,
-                gain_db: 1.0,
-                ..Default::default()
-            }],
-            ..Default::default()
-        },
-        implementation: EqImplementation::Iir,
-    };
     for (kind, limit, failed_node) in [
-        (eq(10_000.0), MEMORY_LIMIT, 3),
-        (eq(1_000.0), 1, 2),
+        (single_band_iir(10_000.0), MEMORY_LIMIT, 3),
+        (single_band_iir(1_000.0), 1, 2),
         (
             GraphNodeKind::Denoise {
                 config: Default::default(),
@@ -1599,7 +1554,7 @@ fn retained_graph_failures_report_the_responsible_node_once() {
         let retained = &service.results[0];
         let input = retained.outputs.vocals.as_ref().unwrap();
         let mut status = service.status(retained.id).unwrap().clone();
-        let target = GraphPort { node: 2, port: 0 };
+        let target = CHAIN_OUTPUT;
         let config = graph_config(vec![kind]);
         let graph = &config.processing_graph;
         status.operation = ProcessingOperation::Graph;
@@ -1849,28 +1804,10 @@ fn cached_export_cancelled_before_encoding_has_no_executed_nodes() {
             stamp: result.stamp,
         };
         let destination = directory.path().join("cancelled.wav");
-        let target = GraphPort { node: 2, port: 0 };
+        let target = CHAIN_OUTPUT;
         let release = block_reclamation(&mut service);
         let id = service
-            .start_graph(
-                track,
-                config,
-                GraphRequest {
-                    target: Some(target),
-                    mode: GraphExecutionMode::Offline,
-                    source_run: Some(1),
-                    cached_output: Some(cached),
-                    audio_export: Some(AudioExportRequest {
-                        source: AudioExportSource::Frozen {
-                            id: 1,
-                            target: GraphPort { node: 2, port: 0 },
-                        },
-                        path: destination.clone(),
-                        encoding: Default::default(),
-                        monitor_eq: None,
-                    }),
-                },
-            )
+            .start_graph(track, config, cached_export(cached, &destination))
             .unwrap();
         service.cancel(id).unwrap();
         unblock_reclamation(&mut service, release);
@@ -2415,18 +2352,12 @@ fn resource_directory_projects_eviction_without_overwriting_outcome_or_pinned_au
 #[test]
 fn expired_pinned_live_run_stops_without_replacing_newer_current() {
     let (_directory, mut service, track, config) = fixture();
-    let target = GraphPort { node: 2, port: 0 };
+    let target = CHAIN_OUTPUT;
     let live = service
         .start_graph(
             track.clone(),
             config.clone(),
-            GraphRequest {
-                target: Some(target),
-                mode: GraphExecutionMode::Realtime,
-                source_run: None,
-                cached_output: None,
-                audio_export: None,
-            },
+            graph_request(GraphExecutionMode::Realtime),
         )
         .unwrap();
     let result = loop {
@@ -2555,17 +2486,7 @@ fn realtime_preparation_never_creates_processing_storage() {
     let (directory, mut service, track, config) = fixture();
     let before = service.memory_bytes();
     service
-        .start_graph(
-            track,
-            config,
-            GraphRequest {
-                target: Some(GraphPort { node: 2, port: 0 }),
-                mode: GraphExecutionMode::Realtime,
-                source_run: None,
-                cached_output: None,
-                audio_export: None,
-            },
-        )
+        .start_graph(track, config, graph_request(GraphExecutionMode::Realtime))
         .unwrap();
     loop {
         if let Event::Finished { result, .. } = next_event(&mut service) {
@@ -2702,13 +2623,7 @@ fn native_decoder_streams_fit_one_output_budget_including_profile_passes() {
     }
     let mut service = Service::with_memory_limit(100_000);
     let config = graph_config(vec![
-        GraphNodeKind::Equalizer {
-            config: rivu_dsp::equalizer::config::EqualizerConfig {
-                enabled: true,
-                ..Default::default()
-            },
-            implementation: EqImplementation::LinearPhase { taps: 65 },
-        },
+        unity_fir(65),
         GraphNodeKind::Denoise {
             config: rivu_dsp::denoise::DenoiseConfig {
                 mode: rivu_dsp::denoise::DenoiseMode::Profile,
@@ -2722,10 +2637,7 @@ fn native_decoder_streams_fit_one_output_budget_including_profile_passes() {
         },
     ]);
     let result = completed_graph(&mut service, &track, config).unwrap();
-    let output = result
-        .graph_outputs
-        .get(&GraphPort { node: 2, port: 0 })
-        .unwrap();
+    let output = result.graph_outputs.get(&CHAIN_OUTPUT).unwrap();
     assert_eq!(output.pcm.frames(), 20000);
     assert_eq!(service.memory_bytes(), output.pcm.retained_bytes());
     assert!(output.context.is_some());
@@ -2818,7 +2730,7 @@ fn guarded_profile_selection_uses_source_frame_floor_in_both_execution_paths() {
             }
             let expected = &upstream[latency..latency + data.len()];
             let result = completed_graph(&mut service, &track, graph_config(kinds)).unwrap();
-            let output = &result.graph_outputs[&GraphPort { node: 2, port: 0 }];
+            let output = &result.graph_outputs[&CHAIN_OUTPUT];
             let decoded = samples(&output.pcm);
             assert_eq!(decoded.len(), expected.len());
             for (&actual, &expected) in decoded.iter().zip(expected) {
@@ -2844,7 +2756,7 @@ fn guarded_profile_selection_uses_source_frame_floor_in_both_execution_paths() {
                         .unwrap()
                         .validated()
                         .unwrap(),
-                    GraphPort { node: 2, port: 0 },
+                    CHAIN_OUTPUT,
                 )
                 .unwrap(),
                 input,
@@ -2855,7 +2767,7 @@ fn guarded_profile_selection_uses_source_frame_floor_in_both_execution_paths() {
                 BTreeMap::new(),
             )
             .unwrap();
-            let retained = samples(&retained.outputs[&GraphPort { node: 2, port: 0 }].pcm);
+            let retained = samples(&retained.outputs[&CHAIN_OUTPUT].pcm);
             assert_eq!(retained.len(), expected.len());
             for (actual, &expected) in retained.into_iter().zip(expected) {
                 assert!((actual - expected).abs() < 1e-5);
@@ -2868,13 +2780,7 @@ fn guarded_profile_selection_uses_source_frame_floor_in_both_execution_paths() {
         &mut service,
         &track,
         graph_config(vec![
-            GraphNodeKind::Equalizer {
-                config: EqualizerConfig {
-                    enabled: true,
-                    ..Default::default()
-                },
-                implementation: EqImplementation::LinearPhase { taps: 65 },
-            },
+            unity_fir(65),
             GraphNodeKind::Denoise {
                 config: DenoiseConfig {
                     mode: DenoiseMode::Profile,
@@ -2953,7 +2859,7 @@ fn native_file_exports_match_retained_timeline_without_pcm_budget() {
             let config = graph_config(kinds);
             let mut reference = Service::new();
             let result = completed_graph(&mut reference, &track, Arc::clone(&config)).unwrap();
-            let expected = samples(&result.graph_outputs[&GraphPort { node: 2, port: 0 }].pcm);
+            let expected = samples(&result.graph_outputs[&CHAIN_OUTPUT].pcm);
             let destination = track.path.with_file_name(format!("export-{case}.wav"));
             let mut service = Service::with_memory_limit(0);
             service
@@ -2961,16 +2867,13 @@ fn native_file_exports_match_retained_timeline_without_pcm_budget() {
                     track.clone(),
                     config,
                     GraphRequest {
-                        target: Some(GraphPort { node: 2, port: 0 }),
-                        mode: GraphExecutionMode::Offline,
-                        source_run: None,
-                        cached_output: None,
                         audio_export: Some(AudioExportRequest {
                             source: AudioExportSource::Original { track_id: track.id },
                             path: destination.clone(),
                             encoding: Default::default(),
                             monitor_eq: None,
                         }),
+                        ..graph_request(GraphExecutionMode::Offline)
                     },
                 )
                 .unwrap();

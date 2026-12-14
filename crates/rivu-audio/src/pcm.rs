@@ -690,8 +690,7 @@ mod tests {
     fn render_reads_pcm_without_opening_the_metadata_path() {
         let directory = tempfile::tempdir().unwrap();
         let budget = PcmBudget::new(128 * 1024);
-        let mut builder = PcmBuilder::new(8000, mono(), Arc::clone(&budget)).unwrap();
-        builder.push(&[0.25; 800]).unwrap();
+        let pcm = crate::test_support::mono_pcm_8khz(&[0.25; 800], Arc::clone(&budget));
         let mut snapshot = crate::AudioRenderSnapshot::original(
             directory.path().join("metadata-only.wav"),
             Some(crate::PlaybackRange {
@@ -702,7 +701,7 @@ mod tests {
             rivu_format::config::VisualizationSignal::Before,
             Arc::new(rivu_dsp::equalizer::config::EqualizerConfig::default()),
         );
-        snapshot.pcm = Some(builder.finish().unwrap());
+        snapshot.pcm = Some(pcm);
         let frame = crate::render::collect_stream(
             &snapshot,
             1,
@@ -721,9 +720,7 @@ mod tests {
     fn content_identity_distinguishes_slices_and_released_storage() {
         let budget = PcmBudget::new(128 * 1024);
         let old = {
-            let mut builder = PcmBuilder::new(8000, mono(), Arc::clone(&budget)).unwrap();
-            builder.push(&[0.25, 0.75]).unwrap();
-            let pcm = builder.finish().unwrap();
+            let pcm = crate::test_support::mono_pcm_8khz(&[0.25, 0.75], Arc::clone(&budget));
             assert_eq!(pcm.identity(), pcm.clone().identity());
             assert_eq!(pcm.identity(), pcm.slice_frames(0, 2).unwrap().identity());
             assert_ne!(
@@ -733,9 +730,8 @@ mod tests {
             pcm.identity()
         };
         assert_eq!(budget.used_bytes(), 0);
-        let mut builder = PcmBuilder::new(8000, mono(), budget).unwrap();
-        builder.push(&[0.25, 0.75]).unwrap();
-        assert_ne!(old, builder.finish().unwrap().identity());
+        let new = crate::test_support::mono_pcm_8khz(&[0.25, 0.75], budget);
+        assert_ne!(old, new.identity());
     }
 
     #[test]

@@ -1,5 +1,32 @@
 use super::*;
 
+fn hum_only(wet: f32) -> DenoiseConfig {
+    DenoiseConfig {
+        wet,
+        hum: HumConfig {
+            enabled: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+fn with_hum_and_impulse(mode: DenoiseMode) -> DenoiseConfig {
+    DenoiseConfig {
+        mode,
+        fft_size: 256,
+        hum: HumConfig {
+            enabled: true,
+            ..Default::default()
+        },
+        impulse: ImpulseConfig {
+            enabled: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
 fn spectral_capacity(processor: &Denoiser) -> usize {
     processor.input.capacity()
         + processor.window.capacity()
@@ -58,14 +85,7 @@ fn bypass_and_time_domain_paths_prepare_only_their_required_state() {
             (0, 0)
         );
     }
-    let config = DenoiseConfig {
-        wet: 0.5,
-        hum: HumConfig {
-            enabled: true,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
+    let config = hum_only(0.5);
     let processor = Denoiser::new(48_000, 2, config.clone(), None).unwrap();
     assert_eq!(spectral_capacity(&processor), 0);
     assert!(processor.forward.is_none() && processor.inverse.is_none());
@@ -166,14 +186,7 @@ fn spectral_modes_preserve_chunk_independent_output_and_reset() {
 
 #[test]
 fn hum_only_is_immediate_and_matches_the_time_domain_reference() {
-    let config = DenoiseConfig {
-        wet: 0.25,
-        hum: HumConfig {
-            enabled: true,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
+    let config = hum_only(0.25);
     let mut processor = Denoiser::new(48_000, 2, config.clone(), None).unwrap();
     let mut reference: Vec<_> = (1..=config.hum.harmonics)
         .map(|harmonic| {
@@ -256,14 +269,7 @@ fn hum_overflow_stops_at_the_last_finite_frame_and_reset_recovers() {
 
 #[test]
 fn partial_wet_convex_blend_does_not_overflow_its_difference() {
-    let config = DenoiseConfig {
-        wet: 0.5,
-        hum: HumConfig {
-            enabled: true,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
+    let config = hum_only(0.5);
     let mut processor = Denoiser::new(48_000, 2, config, None).unwrap();
     processor.frame.copy_from_slice(&[f32::MAX, -f32::MAX]);
     let mut output = Vec::new();
@@ -719,19 +725,7 @@ fn impulse_repair_interpolates_short_runs_but_protects_a_sustained_onset() {
 #[test]
 fn wet_blend_uses_aligned_original_and_reset_removes_all_history() {
     let input = noise(3001, 16, 0.1);
-    let full = DenoiseConfig {
-        mode: DenoiseMode::Adaptive,
-        fft_size: 256,
-        hum: HumConfig {
-            enabled: true,
-            ..Default::default()
-        },
-        impulse: ImpulseConfig {
-            enabled: true,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
+    let full = with_hum_and_impulse(DenoiseMode::Adaptive);
     let processed = run(full.clone(), 48_000, 1, &input, None, 33);
     let half = run(
         DenoiseConfig {
@@ -773,19 +767,7 @@ fn partial_wet_blends_remain_aligned_through_short_multichannel_tails() {
     ] {
         for frames in [1, 5, 9, 63, 127, 128, 255, 257, 713] {
             let input = noise(frames * channels, 261, 0.1);
-            let config = DenoiseConfig {
-                mode,
-                fft_size: 256,
-                hum: HumConfig {
-                    enabled: true,
-                    ..Default::default()
-                },
-                impulse: ImpulseConfig {
-                    enabled: true,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
+            let config = with_hum_and_impulse(mode);
             let captured = (mode == DenoiseMode::Profile)
                 .then(|| profile(&vec![0.0; 64 * channels], 48_000, channels, 256));
             let full = run(
@@ -876,19 +858,7 @@ fn every_mode_handles_silence_short_clips_and_repair_tail_without_padding() {
     ] {
         for frames in [0, 1, 2, 5, 9, 63, 255, 257] {
             let input = vec![0.0; frames * 2];
-            let config = DenoiseConfig {
-                mode,
-                fft_size: 256,
-                impulse: ImpulseConfig {
-                    enabled: true,
-                    ..Default::default()
-                },
-                hum: HumConfig {
-                    enabled: true,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
+            let config = with_hum_and_impulse(mode);
             let captured =
                 (mode == DenoiseMode::Profile).then(|| profile(&[0.0, 0.0], 48_000, 2, 256));
             let output = run(config, 48_000, 2, &input, captured, 1);

@@ -9,27 +9,35 @@ use rivu_format::config::processing_graph::{GraphEdge, GraphNode};
 fn port(node: u64, port: u16) -> GraphPort {
     GraphPort { node, port }
 }
+
+fn edge(from: u64, to: u64, input: u16) -> GraphEdge {
+    GraphEdge {
+        from: port(from, 0),
+        to: port(to, input),
+    }
+}
+
+fn node(id: u64, kind: GraphNodeKind) -> GraphNode {
+    GraphNode {
+        id,
+        position: [0.0; 2],
+        kind,
+    }
+}
+
 fn chain_graph(kind: GraphNodeKind, processors: usize) -> ProcessingGraph {
-    let mut kinds = vec![GraphNodeKind::Source];
-    kinds.extend((0..processors).map(|_| kind.clone()));
-    kinds.push(GraphNodeKind::Output);
+    let kinds = std::iter::once(GraphNodeKind::Source)
+        .chain(std::iter::repeat_n(kind, processors))
+        .chain(std::iter::once(GraphNodeKind::Output));
     ProcessingGraph {
         revision: 0,
         next_id: processors as u64 + 3,
         nodes: kinds
-            .into_iter()
             .enumerate()
-            .map(|(index, kind)| GraphNode {
-                id: index as u64 + 1,
-                position: [0.0; 2],
-                kind,
-            })
+            .map(|(index, kind)| node(index as u64 + 1, kind))
             .collect(),
         edges: (1..processors as u64 + 2)
-            .map(|id| GraphEdge {
-                from: port(id, 0),
-                to: port(id + 1, 0),
-            })
+            .map(|id| edge(id, id + 1, 0))
             .collect(),
     }
 }
@@ -69,14 +77,9 @@ fn attenuated_sum_graph() -> ProcessingGraph {
         solo: vec![false; 3],
     };
     graph.edges[2].from = port(1, 0);
-    graph.edges.extend(
-        [(1, 2, 1), (2, 3, 1), (3, 4, 1), (3, 4, 2)]
-            .into_iter()
-            .map(|(from, to, input)| GraphEdge {
-                from: port(from, 0),
-                to: port(to, input),
-            }),
-    );
+    graph
+        .edges
+        .extend([edge(1, 2, 1), edge(2, 3, 1), edge(3, 4, 1), edge(3, 4, 2)]);
     graph
 }
 
@@ -120,10 +123,7 @@ fn native_mix_uses_wide_db_gain_before_rounding_to_pcm() {
             },
             1,
         );
-        graph.edges.push(GraphEdge {
-            from: port(1, 0),
-            to: port(2, 1),
-        });
+        graph.edges.push(edge(1, 2, 1));
         let gain = 10.0_f64.powf(f64::from(gain_db) / 20.0);
         let mut samples: Vec<_> = (1..=513).map(|i| i as f32 / 513.0).collect();
         let expected: Vec<_> = samples
@@ -408,10 +408,7 @@ fn denoise_adapter_state_participates_in_memory_admission_before_preparation() {
                 muted: vec![false; 2],
                 solo: vec![false; 2],
             };
-            graph.edges.push(GraphEdge {
-                from: port(1, 0),
-                to: port(id, 1),
-            });
+            graph.edges.push(edge(1, id, 1));
         }
         let result = GraphRunner::plan(&graph, port(mixes as u64 + 3, 0), None, RATE, CHANNELS);
         if mixes == admitted_mixes {
@@ -596,55 +593,41 @@ fn branch_graph() -> ProcessingGraph {
         revision: 0,
         next_id: 6,
         nodes: vec![
-            GraphNode {
-                id: 1,
-                position: [0.0; 2],
-                kind: GraphNodeKind::Source,
-            },
-            GraphNode {
-                id: 2,
-                position: [0.0; 2],
-                kind: GraphNodeKind::Equalizer {
+            node(1, GraphNodeKind::Source),
+            node(
+                2,
+                GraphNodeKind::Equalizer {
                     config: EqualizerConfig {
                         enabled: true,
                         ..Default::default()
                     },
                     implementation: EqImplementation::LinearPhase { taps: 513 },
                 },
-            },
-            GraphNode {
-                id: 3,
-                position: [0.0; 2],
-                kind: GraphNodeKind::Equalizer {
+            ),
+            node(
+                3,
+                GraphNodeKind::Equalizer {
                     config: EqualizerConfig::default(),
                     implementation: EqImplementation::Iir,
                 },
-            },
-            GraphNode {
-                id: 4,
-                position: [0.0; 2],
-                kind: GraphNodeKind::Mix {
+            ),
+            node(
+                4,
+                GraphNodeKind::Mix {
                     gains_db: vec![0.0; 2],
                     muted: vec![false; 2],
                     solo: vec![false; 2],
                 },
-            },
-            GraphNode {
-                id: 5,
-                position: [0.0; 2],
-                kind: GraphNodeKind::Output,
-            },
+            ),
+            node(5, GraphNodeKind::Output),
         ],
-        edges: [
-            (port(1, 0), port(2, 0)),
-            (port(1, 0), port(3, 0)),
-            (port(2, 0), port(4, 0)),
-            (port(3, 0), port(4, 1)),
-            (port(4, 0), port(5, 0)),
-        ]
-        .into_iter()
-        .map(|(from, to)| GraphEdge { from, to })
-        .collect(),
+        edges: vec![
+            edge(1, 2, 0),
+            edge(1, 3, 0),
+            edge(2, 4, 0),
+            edge(3, 4, 1),
+            edge(4, 5, 0),
+        ],
     }
 }
 #[test]

@@ -1,18 +1,59 @@
 use super::*;
+use crate::tests::{
+    CHAIN_OUTPUT, bypassed_iir, chain, graph_request, samples, unity_fir, unity_mix,
+};
+
+fn speech() -> GraphNodeKind {
+    GraphNodeKind::Speech {
+        config: Default::default(),
+    }
+}
+
+fn unity_iir() -> GraphNodeKind {
+    GraphNodeKind::Equalizer {
+        config: rivu_dsp::equalizer::config::EqualizerConfig {
+            enabled: true,
+            ..Default::default()
+        },
+        implementation: EqImplementation::Iir,
+    }
+}
+
+fn preamp(db: f64) -> GraphNodeKind {
+    GraphNodeKind::Equalizer {
+        config: rivu_dsp::equalizer::config::EqualizerConfig {
+            enabled: true,
+            preamp_db: db,
+            ..Default::default()
+        },
+        implementation: EqImplementation::Iir,
+    }
+}
+
+fn compile_output(
+    engine: &mut Engine,
+    graph: &ProcessingGraph,
+    cancel: &AtomicBool,
+) -> Result<usize> {
+    engine.compile(
+        graph,
+        CHAIN_OUTPUT,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        cancel,
+    )
+}
 
 #[test]
 fn admitted_native_mix_matches_offline_single_rounding_of_tiny_branches() {
+    let attenuated = || GraphNodeKind::Mix {
+        gains_db: vec![-75.0; 2],
+        muted: vec![false, true],
+        solo: vec![false; 2],
+    };
     let mut graph = chain(vec![
-        GraphNodeKind::Mix {
-            gains_db: vec![-75.0; 2],
-            muted: vec![false, true],
-            solo: vec![false; 2],
-        },
-        GraphNodeKind::Mix {
-            gains_db: vec![-75.0; 2],
-            muted: vec![false, true],
-            solo: vec![false; 2],
-        },
+        attenuated(),
+        attenuated(),
         GraphNodeKind::Mix {
             gains_db: vec![0.0; 3],
             muted: vec![false; 3],
@@ -35,11 +76,10 @@ fn admitted_native_mix_matches_offline_single_rounding_of_tiny_branches() {
     let budget = audio::PcmBudget::new(MEMORY_LIMIT);
     let input = pcm(&vec![1.0; BLOCK * 2 + 3], &budget);
     let offline = samples(&render(&graph, &input, &budget).pcm);
-    let mut native =
-        audio::GraphRunner::plan(&graph, GraphPort { node: 2, port: 0 }, None, 48000, 1)
-            .unwrap()
-            .prepare()
-            .unwrap();
+    let mut native = audio::GraphRunner::plan(&graph, CHAIN_OUTPUT, None, 48000, 1)
+        .unwrap()
+        .prepare()
+        .unwrap();
     let mut actual = vec![1.0; offline.len()];
     for block in actual.chunks_mut(17) {
         native.process_interleaved(block).unwrap();
@@ -51,8 +91,6 @@ fn admitted_native_mix_matches_offline_single_rounding_of_tiny_branches() {
             .all(|sample| sample.to_bits() == 1.0f32.to_bits() + 1)
     );
 }
-
-use crate::tests::{chain, samples};
 
 fn pcm(samples: &[f32], budget: &Arc<audio::PcmBudget>) -> audio::PcmAudio {
     let mut builder = audio::PcmBuilder::new(
@@ -70,15 +108,7 @@ fn render(
     budget: &Arc<audio::PcmBudget>,
 ) -> GraphPcm {
     let mut engine = Engine::new(input);
-    let index = engine
-        .compile(
-            graph,
-            GraphPort { node: 2, port: 0 },
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-            &AtomicBool::new(false),
-        )
-        .unwrap();
+    let index = compile_output(&mut engine, graph, &AtomicBool::new(false)).unwrap();
     engine
         .render(index, Arc::clone(budget), &AtomicBool::new(false))
         .unwrap()
@@ -112,13 +142,9 @@ fn first_model_identity_prefix_reuses_selected_source_pcm() {
             },
         ],
     ] {
-        prefix.push(GraphNodeKind::Speech {
-            config: Default::default(),
-        });
+        prefix.push(speech());
         let graph = chain(prefix);
-        let execution =
-            ExecutionGraph::new(&graph.validated().unwrap(), GraphPort { node: 2, port: 0 })
-                .unwrap();
+        let execution = ExecutionGraph::new(&graph.validated().unwrap(), CHAIN_OUTPUT).unwrap();
         let (model, _) = execution.first_model_streaming_cut().unwrap().unwrap();
         let renderer = audio::SourceRenderer::from_pcm(input.clone(), identity).unwrap();
         let mut engine = Engine::for_decoder(input.sample_rate(), Arc::clone(input.layout()));
@@ -193,7 +219,7 @@ fn first_model_streams_causal_prefix_with_only_one_pcm_budget() {
         source.retained_bytes() + limit
     );
     let mut service = Service::with_memory_limit(limit);
-    let target = GraphPort { node: 2, port: 0 };
+    let target = CHAIN_OUTPUT;
     let id = service
         .start_graph(
             track,
@@ -201,13 +227,7 @@ fn first_model_streams_causal_prefix_with_only_one_pcm_budget() {
                 processing_graph: chain(vec![fir, GraphNodeKind::Speech { config: model }]),
                 ..Default::default()
             }),
-            GraphRequest {
-                target: Some(target),
-                mode: GraphExecutionMode::Offline,
-                source_run: None,
-                cached_output: None,
-                audio_export: None,
-            },
+            graph_request(GraphExecutionMode::Offline),
         )
         .unwrap();
     let result = loop {
@@ -233,10 +253,7 @@ fn first_model_streams_causal_prefix_with_only_one_pcm_budget() {
 
 #[test]
 fn first_model_streaming_requires_no_source_bypass_or_earlier_profile_pass() {
-    let speech = GraphNodeKind::Speech {
-        config: Default::default(),
-    };
-    let target = GraphPort { node: 2, port: 0 };
+    let target = CHAIN_OUTPUT;
     let can_stream = |graph: &ProcessingGraph, target| {
         ExecutionGraph::new(&graph.validated().unwrap(), target)
             .unwrap()
@@ -244,14 +261,7 @@ fn first_model_streaming_requires_no_source_bypass_or_earlier_profile_pass() {
             .unwrap()
             .is_some()
     };
-    let mut fork = chain(vec![
-        speech.clone(),
-        GraphNodeKind::Mix {
-            gains_db: vec![0.0; 2],
-            muted: vec![false; 2],
-            solo: vec![false; 2],
-        },
-    ]);
+    let mut fork = chain(vec![speech(), unity_mix()]);
     fork.edges.push(GraphEdge {
         from: GraphPort { node: 1, port: 0 },
         to: GraphPort { node: 4, port: 1 },
@@ -270,11 +280,8 @@ fn first_model_streaming_requires_no_source_bypass_or_earlier_profile_pass() {
             end_seconds: 0.2,
         }),
     };
-    assert!(!can_stream(
-        &chain(vec![profile.clone(), speech.clone()]),
-        target
-    ));
-    assert!(can_stream(&chain(vec![speech, profile]), target));
+    assert!(!can_stream(&chain(vec![profile.clone(), speech()]), target));
+    assert!(can_stream(&chain(vec![speech(), profile]), target));
 }
 
 #[test]
@@ -295,21 +302,9 @@ fn model_input_cut_preserves_other_separation_output() {
         GraphNodeKind::Separate {
             config: Default::default(),
         },
-        GraphNodeKind::Equalizer {
-            config: rivu_dsp::equalizer::config::EqualizerConfig {
-                enabled: true,
-                ..Default::default()
-            },
-            implementation: EqImplementation::Iir,
-        },
-        GraphNodeKind::Speech {
-            config: Default::default(),
-        },
-        GraphNodeKind::Mix {
-            gains_db: vec![0.0; 2],
-            muted: vec![false; 2],
-            solo: vec![false; 2],
-        },
+        unity_iir(),
+        speech(),
+        unity_mix(),
     ]);
     graph.edges.push(GraphEdge {
         from: GraphPort { node: 3, port: 1 },
@@ -344,14 +339,7 @@ fn model_input_cut_preserves_other_separation_output() {
         .unwrap();
     let upstream = engine.render(index, Arc::clone(&budget), &cancel).unwrap();
     assert_eq!(budget.used_bytes(), 3 * bytes);
-    release_unreachable_pcm(
-        &graph,
-        GraphPort { node: 2, port: 0 },
-        &mut boundaries,
-        Some(5),
-        &mut None,
-    )
-    .unwrap();
+    release_unreachable_pcm(&graph, CHAIN_OUTPUT, &mut boundaries, Some(5), &mut None).unwrap();
     assert_eq!(budget.used_bytes(), 2 * bytes);
     let output = make_pcm(&budget);
     let mut actual = vec![0.0; data.len()];
@@ -381,9 +369,7 @@ fn model_input_cut_releases_only_unreachable_boundary_storage() {
             let rate = old.sample_rate();
             let layout = Arc::clone(old.layout());
             let mut graph = chain(vec![
-                GraphNodeKind::Speech {
-                    config: Default::default(),
-                },
+                speech(),
                 GraphNodeKind::Equalizer {
                     config: rivu_dsp::equalizer::config::EqualizerConfig {
                         enabled: !alias,
@@ -391,18 +377,12 @@ fn model_input_cut_releases_only_unreachable_boundary_storage() {
                     },
                     implementation: EqImplementation::Iir,
                 },
-                GraphNodeKind::Speech {
-                    config: Default::default(),
-                },
+                speech(),
             ]);
             if bypass {
                 graph.nodes.push(GraphNode {
                     id: 6,
-                    kind: GraphNodeKind::Mix {
-                        gains_db: vec![0.0; 2],
-                        muted: vec![false; 2],
-                        solo: vec![false; 2],
-                    },
+                    kind: unity_mix(),
                     position: [0.0; 2],
                 });
                 graph.edges.last_mut().unwrap().from = GraphPort { node: 6, port: 0 };
@@ -433,14 +413,8 @@ fn model_input_cut_releases_only_unreachable_boundary_storage() {
                 )
                 .unwrap();
             let upstream = engine.render(index, Arc::clone(&budget), &cancel).unwrap();
-            release_unreachable_pcm(
-                &graph,
-                GraphPort { node: 2, port: 0 },
-                &mut boundaries,
-                Some(5),
-                &mut None,
-            )
-            .unwrap();
+            release_unreachable_pcm(&graph, CHAIN_OUTPUT, &mut boundaries, Some(5), &mut None)
+                .unwrap();
             assert_eq!(
                 budget.used_bytes(),
                 if bypass && !alias { 2 } else { 1 } * bytes
@@ -469,22 +443,10 @@ fn replacement_boundaries_release_original_before_final_pcm_allocation() {
     let rate = input.sample_rate();
     let layout = Arc::clone(input.layout());
     let frames = input.frames();
-    let iir = || GraphNodeKind::Equalizer {
-        config: rivu_dsp::equalizer::config::EqualizerConfig {
-            enabled: true,
-            ..Default::default()
-        },
-        implementation: EqImplementation::Iir,
-    };
-    let graph = chain(vec![
-        GraphNodeKind::Speech {
-            config: Default::default(),
-        },
-        iir(),
-    ]);
-    let target = GraphPort { node: 2, port: 0 };
+    let graph = chain(vec![speech(), unity_iir()]);
+    let target = CHAIN_OUTPUT;
     let boundary = GraphPort { node: 3, port: 0 };
-    let rendered = render(&chain(vec![iir()]), &input, &budget);
+    let rendered = render(&chain(vec![unity_iir()]), &input, &budget);
     assert_eq!(budget.used_bytes(), 2 * bytes);
     let mut input = Some(input);
     release_unreachable_pcm(&graph, target, &mut BTreeMap::new(), Some(3), &mut input).unwrap();
@@ -521,9 +483,7 @@ fn bypass_boundary_retains_aliased_source_and_downstream_profile_input() {
     let rate = input.sample_rate();
     let layout = Arc::clone(input.layout());
     let graph = chain(vec![
-        GraphNodeKind::Speech {
-            config: Default::default(),
-        },
+        speech(),
         GraphNodeKind::Denoise {
             config: rivu_dsp::denoise::DenoiseConfig {
                 mode: DenoiseMode::Profile,
@@ -536,7 +496,7 @@ fn bypass_boundary_retains_aliased_source_and_downstream_profile_input() {
             }),
         },
     ]);
-    let target = GraphPort { node: 2, port: 0 };
+    let target = CHAIN_OUTPUT;
     let mut boundaries = BTreeMap::from([(
         GraphPort { node: 3, port: 0 },
         GraphPcm {
@@ -584,16 +544,7 @@ fn bypass_boundary_retains_aliased_source_and_downstream_profile_input() {
 fn unprocessed_source_branch_stays_live_until_its_last_replacement() {
     let budget = audio::PcmBudget::new(MEMORY_LIMIT);
     let mut input = Some(pcm(&[0.25; 1000], &budget));
-    let mut graph = chain(vec![
-        GraphNodeKind::Speech {
-            config: Default::default(),
-        },
-        GraphNodeKind::Mix {
-            gains_db: vec![0.0; 2],
-            muted: vec![false; 2],
-            solo: vec![false; 2],
-        },
-    ]);
+    let mut graph = chain(vec![speech(), unity_mix()]);
     graph.edges.push(GraphEdge {
         from: GraphPort { node: 1, port: 0 },
         to: GraphPort { node: 4, port: 1 },
@@ -605,14 +556,7 @@ fn unprocessed_source_branch_stays_live_until_its_last_replacement() {
             start_frame: 0,
         },
     )]);
-    release_unreachable_pcm(
-        &graph,
-        GraphPort { node: 2, port: 0 },
-        &mut boundaries,
-        None,
-        &mut input,
-    )
-    .unwrap();
+    release_unreachable_pcm(&graph, CHAIN_OUTPUT, &mut boundaries, None, &mut input).unwrap();
     assert!(input.is_some());
     let mut engine = Engine::for_retained(
         input.as_ref(),
@@ -622,7 +566,7 @@ fn unprocessed_source_branch_stays_live_until_its_last_replacement() {
     let index = engine
         .compile(
             &graph,
-            GraphPort { node: 2, port: 0 },
+            CHAIN_OUTPUT,
             &boundaries,
             &BTreeMap::new(),
             &AtomicBool::new(false),
@@ -650,15 +594,7 @@ fn bypass_aliases_charge_once_and_native_chains_retain_only_final_pcm() {
         },
     ]);
     let mut engine = Engine::new(&input);
-    let target = engine
-        .compile(
-            &bypass,
-            GraphPort { node: 2, port: 0 },
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-            &AtomicBool::new(false),
-        )
-        .unwrap();
+    let target = compile_output(&mut engine, &bypass, &AtomicBool::new(false)).unwrap();
     let mut streamed = Vec::new();
     engine
         .stream(target, None, &AtomicBool::new(false), |_, block| {
@@ -671,14 +607,7 @@ fn bypass_aliases_charge_once_and_native_chains_retain_only_final_pcm() {
     assert_eq!(budget.used_bytes(), source_bytes);
     assert_eq!(samples(&output.pcm), samples(&input));
     drop(output);
-    let iir = || GraphNodeKind::Equalizer {
-        config: rivu_dsp::equalizer::config::EqualizerConfig {
-            enabled: true,
-            ..Default::default()
-        },
-        implementation: EqImplementation::Iir,
-    };
-    let graph = chain(vec![iir(), iir(), iir()]);
+    let graph = chain(vec![unity_iir(), unity_iir(), unity_iir()]);
     let output = render(&graph, &input, &budget);
     assert_eq!(
         budget.used_bytes(),
@@ -704,18 +633,7 @@ fn mix_graph(gains_db: Vec<f32>, muted: Vec<bool>, solo: Vec<bool>) -> Processin
 
 #[test]
 fn sequential_mix_nodes_reuse_one_accumulator_without_leaking_previous_sums() {
-    let mut graph = chain(vec![
-        GraphNodeKind::Mix {
-            gains_db: vec![0.0; 2],
-            muted: vec![false; 2],
-            solo: vec![false; 2],
-        },
-        GraphNodeKind::Mix {
-            gains_db: vec![0.0; 2],
-            muted: vec![false; 2],
-            solo: vec![false; 2],
-        },
-    ]);
+    let mut graph = chain(vec![unity_mix(), unity_mix()]);
     for node in [3, 4] {
         graph.edges.push(GraphEdge {
             from: GraphPort { node: 1, port: 0 },
@@ -726,15 +644,7 @@ fn sequential_mix_nodes_reuse_one_accumulator_without_leaking_previous_sums() {
     let data: Vec<_> = (0..BLOCK * 2 + 7).map(|i| (i % 17) as f32 / 16.0).collect();
     let input = pcm(&data, &budget);
     let mut engine = Engine::new(&input);
-    let target = engine
-        .compile(
-            &graph,
-            GraphPort { node: 2, port: 0 },
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-            &AtomicBool::new(false),
-        )
-        .unwrap();
+    let target = compile_output(&mut engine, &graph, &AtomicBool::new(false)).unwrap();
     engine.sum.fill(f64::NAN);
     let output = engine
         .render(target, budget, &AtomicBool::new(false))
@@ -745,31 +655,34 @@ fn sequential_mix_nodes_reuse_one_accumulator_without_leaking_previous_sums() {
     );
 }
 
+fn mix_with_boundary(
+    pcm: audio::PcmAudio,
+    start_frame: i64,
+) -> (ProcessingGraph, BTreeMap<GraphPort, GraphPcm>) {
+    let mut graph = mix_graph(vec![0.0; 2], vec![false; 2], vec![false; 2]);
+    let boundary = GraphPort { node: 4, port: 0 };
+    graph.nodes.push(GraphNode {
+        id: boundary.node,
+        kind: GraphNodeKind::Source,
+        position: [0.0; 2],
+    });
+    graph.edges[0].from = boundary;
+    graph.next_id = 5;
+    let boundaries = BTreeMap::from([(boundary, GraphPcm { pcm, start_frame })]);
+    (graph, boundaries)
+}
+
 #[test]
 fn unequal_mix_branches_zero_extend_after_reusing_output_buffers() {
     let budget = audio::PcmBudget::new(MEMORY_LIMIT);
     let input = pcm(&vec![2.0; BLOCK + 3], &budget);
     let longer = pcm(&vec![1.0; BLOCK * 2 + 7], &budget);
-    let mut graph = mix_graph(vec![0.0; 2], vec![false; 2], vec![false; 2]);
-    graph.nodes.push(GraphNode {
-        id: 4,
-        kind: GraphNodeKind::Source,
-        position: [0.0; 2],
-    });
-    graph.edges[0].from = GraphPort { node: 4, port: 0 };
-    graph.next_id = 5;
-    let boundaries = BTreeMap::from([(
-        GraphPort { node: 4, port: 0 },
-        GraphPcm {
-            pcm: longer,
-            start_frame: 0,
-        },
-    )]);
+    let (graph, boundaries) = mix_with_boundary(longer, 0);
     let mut engine = Engine::new(&input);
     let target = engine
         .compile(
             &graph,
-            GraphPort { node: 2, port: 0 },
+            CHAIN_OUTPUT,
             &boundaries,
             &BTreeMap::new(),
             &AtomicBool::new(false),
@@ -821,26 +734,12 @@ fn mix_retains_union_of_guarded_source_relative_support() {
     let budget = audio::PcmBudget::new(MEMORY_LIMIT);
     let input = pcm(&[10.0, 20.0], &budget);
     let guarded = pcm(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &budget);
-    let mut graph = mix_graph(vec![0.0; 2], vec![false; 2], vec![false; 2]);
-    graph.nodes.push(GraphNode {
-        id: 4,
-        kind: GraphNodeKind::Source,
-        position: [0.0; 2],
-    });
-    graph.next_id = 5;
-    graph.edges[0].from = GraphPort { node: 4, port: 0 };
-    let boundaries = BTreeMap::from([(
-        GraphPort { node: 4, port: 0 },
-        GraphPcm {
-            pcm: guarded,
-            start_frame: -2,
-        },
-    )]);
+    let (graph, boundaries) = mix_with_boundary(guarded, -2);
     let mut engine = Engine::new(&input);
     let index = engine
         .compile(
             &graph,
-            GraphPort { node: 2, port: 0 },
+            CHAIN_OUTPUT,
             &boundaries,
             &BTreeMap::new(),
             &AtomicBool::new(false),
@@ -859,27 +758,10 @@ fn cancellation_after_first_decoded_block_releases_partial_pcm_and_allows_retry(
     let data: Vec<f32> = (0..1401).map(|i| (i as f32 * 0.017).sin() * 0.3).collect();
     let input = pcm(&data, &budget);
     let before = budget.used_bytes();
-    let graph = chain(vec![GraphNodeKind::Equalizer {
-        config: rivu_dsp::equalizer::config::EqualizerConfig {
-            enabled: true,
-            preamp_db: 6.020599913,
-            ..Default::default()
-        },
-        implementation: EqImplementation::Iir,
-    }]);
+    let graph = chain(vec![preamp(6.020599913)]);
     let cancel = AtomicBool::new(true);
     let mut engine = Engine::for_decoder(48000, Arc::clone(input.layout()));
-    assert!(
-        engine
-            .compile(
-                &graph,
-                GraphPort { node: 2, port: 0 },
-                &BTreeMap::new(),
-                &BTreeMap::new(),
-                &cancel,
-            )
-            .is_err()
-    );
+    assert!(compile_output(&mut engine, &graph, &cancel).is_err());
     cancel.store(false, Ordering::Release);
     let metadata = fs::metadata(std::env::current_exe().unwrap()).unwrap();
     let renderer = audio::SourceRenderer::from_pcm(
@@ -887,15 +769,7 @@ fn cancellation_after_first_decoded_block_releases_partial_pcm_and_allows_retry(
         audio::source_identity_from_metadata(&metadata),
     )
     .unwrap();
-    let target = engine
-        .compile(
-            &graph,
-            GraphPort { node: 2, port: 0 },
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-            &cancel,
-        )
-        .unwrap();
+    let target = compile_output(&mut engine, &graph, &cancel).unwrap();
     let mut blocks = 0;
     let result: Result<audio::PcmAudio> = (|| {
         let mut builder =
@@ -926,14 +800,7 @@ fn offline_fir_retains_original_timeline_including_last_frame() {
     expected[0] = 0.5;
     expected[512] = -0.5;
     let input = pcm(&expected, &budget);
-    let config = rivu_dsp::equalizer::config::EqualizerConfig {
-        enabled: true,
-        ..Default::default()
-    };
-    let graph = chain(vec![GraphNodeKind::Equalizer {
-        config,
-        implementation: EqImplementation::LinearPhase { taps: 65 },
-    }]);
+    let graph = chain(vec![unity_fir(65)]);
     let output = render(&graph, &input, &budget);
     assert!(output.start_frame < 0);
     assert!(output.pcm.frames() > input.frames());
@@ -956,14 +823,7 @@ fn native_graph_preserves_speaker_layout_and_sample_order() {
         audio::PcmBuilder::new(48000, Arc::clone(&layout), Arc::clone(&budget)).unwrap();
     builder.push(&data).unwrap();
     let input = builder.finish().unwrap();
-    let graph = chain(vec![GraphNodeKind::Equalizer {
-        config: rivu_dsp::equalizer::config::EqualizerConfig {
-            enabled: true,
-            preamp_db: 6.020599913,
-            ..Default::default()
-        },
-        implementation: EqImplementation::Iir,
-    }]);
+    let graph = chain(vec![preamp(6.020599913)]);
     let output = render(&graph, &input, &budget);
     assert_eq!(output.pcm.layout(), &layout);
     let mut actual = [0.0; 6];
@@ -977,15 +837,7 @@ fn native_graph_preserves_speaker_layout_and_sample_order() {
             .unwrap();
     let cancel = AtomicBool::new(false);
     let mut engine = Engine::for_decoder(48000, Arc::clone(&renderer.format().layout));
-    let target = engine
-        .compile(
-            &graph,
-            GraphPort { node: 2, port: 0 },
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-            &cancel,
-        )
-        .unwrap();
+    let target = compile_output(&mut engine, &graph, &cancel).unwrap();
     let mut builder =
         audio::PcmBuilder::new(48000, Arc::clone(&renderer.format().layout), budget).unwrap();
     engine
@@ -1049,13 +901,7 @@ fn output_prefix_matches_full_iir_fir_stft_and_profile_chains() {
         let graph = chain(kinds[..length].to_vec());
         let compile = |mut engine: Engine| {
             let target = engine
-                .compile(
-                    &graph,
-                    GraphPort { node: 2, port: 0 },
-                    &BTreeMap::new(),
-                    &profiles,
-                    &cancel,
-                )
+                .compile(&graph, CHAIN_OUTPUT, &BTreeMap::new(), &profiles, &cancel)
                 .unwrap();
             (engine, target)
         };
@@ -1103,14 +949,7 @@ fn output_prefix_does_not_process_later_dsp_failure() {
     let mut data = vec![0.125; 2048];
     data[1024..].fill(f32::MAX);
     let input = pcm(&data, &budget);
-    let graph = chain(vec![GraphNodeKind::Equalizer {
-        config: rivu_dsp::equalizer::config::EqualizerConfig {
-            enabled: true,
-            preamp_db: 24.0,
-            ..Default::default()
-        },
-        implementation: EqImplementation::Iir,
-    }]);
+    let graph = chain(vec![preamp(24.0)]);
     let cancel = AtomicBool::new(false);
     for decoder in [false, true] {
         for prefix in [Some(517), None] {
@@ -1119,15 +958,7 @@ fn output_prefix_does_not_process_later_dsp_failure() {
             } else {
                 Engine::new(&input)
             };
-            let target = engine
-                .compile(
-                    &graph,
-                    GraphPort { node: 2, port: 0 },
-                    &BTreeMap::new(),
-                    &BTreeMap::new(),
-                    &cancel,
-                )
-                .unwrap();
+            let target = compile_output(&mut engine, &graph, &cancel).unwrap();
             let mut output = Vec::new();
             let mut consume = |_: u64, block: &[f32]| {
                 output.extend_from_slice(block);
@@ -1178,15 +1009,7 @@ fn output_prefix_validates_the_opened_source_before_returning() {
     )
     .unwrap();
     let mut engine = Engine::for_decoder(48000, Arc::clone(&renderer.format().layout));
-    let target = engine
-        .compile(
-            &ProcessingGraph::default(),
-            GraphPort { node: 2, port: 0 },
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-            &cancel,
-        )
-        .unwrap();
+    let target = compile_output(&mut engine, &ProcessingGraph::default(), &cancel).unwrap();
     let result = engine.decode(target, renderer, Some(97), &cancel, |_, block, _| {
         assert_eq!(block, &[0.125; 97]);
         fs::OpenOptions::new().write(true).open(&path)?.set_len(0)?;
@@ -1240,15 +1063,7 @@ fn streamed_export_crop_aligns_short_sources_and_unequal_mix_branches() {
         assert!(latency > 63);
         let expected = samples(&retained.pcm.slice_frames(latency, length as u64).unwrap());
         let mut engine = Engine::for_decoder(48000, Arc::clone(input.layout()));
-        let target = engine
-            .compile(
-                &graph,
-                GraphPort { node: 2, port: 0 },
-                &BTreeMap::new(),
-                &BTreeMap::new(),
-                &cancel,
-            )
-            .unwrap();
+        let target = compile_output(&mut engine, &graph, &cancel).unwrap();
         assert_eq!(engine.nodes[target].latency, latency);
         let renderer = audio::SourceRenderer::from_pcm(input, identity).unwrap();
         let mut actual = Vec::new();
@@ -1281,13 +1096,7 @@ fn streaming_native_fanout_and_eof_match_realtime_causal_output() {
     let data: Vec<f32> = (0..1401).map(|i| (i as f32 * 0.017).sin() * 0.3).collect();
     let input = pcm(&data, &budget);
     let mut graph = chain(vec![
-        GraphNodeKind::Equalizer {
-            config: rivu_dsp::equalizer::config::EqualizerConfig {
-                enabled: true,
-                ..Default::default()
-            },
-            implementation: EqImplementation::LinearPhase { taps: 65 },
-        },
+        unity_fir(65),
         GraphNodeKind::Denoise {
             config: rivu_dsp::denoise::DenoiseConfig {
                 mode: DenoiseMode::Adaptive,
@@ -1296,11 +1105,7 @@ fn streaming_native_fanout_and_eof_match_realtime_causal_output() {
             },
             profile: None,
         },
-        GraphNodeKind::Mix {
-            gains_db: vec![0.0; 2],
-            muted: vec![false; 2],
-            solo: vec![false; 2],
-        },
+        unity_mix(),
     ]);
     graph.edges.push(GraphEdge {
         from: GraphPort { node: 3, port: 0 },
@@ -1311,15 +1116,7 @@ fn streaming_native_fanout_and_eof_match_realtime_causal_output() {
     let identity = audio::source_identity_from_metadata(&metadata);
     let renderer = audio::SourceRenderer::from_pcm(input.clone(), identity).unwrap();
     let mut decoder = Engine::for_decoder(48000, Arc::clone(input.layout()));
-    let target = decoder
-        .compile(
-            &graph,
-            GraphPort { node: 2, port: 0 },
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-            &AtomicBool::new(false),
-        )
-        .unwrap();
+    let target = compile_output(&mut decoder, &graph, &AtomicBool::new(false)).unwrap();
     let mut decoded = Vec::new();
     let frames = decoder
         .decode(
@@ -1339,8 +1136,7 @@ fn streaming_native_fanout_and_eof_match_realtime_causal_output() {
     for (actual, reference) in decoded.into_iter().zip(causal) {
         assert!((actual - reference).abs() < 1e-5);
     }
-    let mut live =
-        audio::GraphRunner::compile(&graph, GraphPort { node: 2, port: 0 }, 48000, 1).unwrap();
+    let mut live = audio::GraphRunner::compile(&graph, CHAIN_OUTPUT, 48000, 1).unwrap();
     let mut expected = data;
     live.process_interleaved(&mut expected).unwrap();
     let mut tail = [0.0; 256];
@@ -1375,7 +1171,7 @@ fn prepare_stereo(
 
 #[test]
 fn auto_selects_exact_realtime_hybrid_or_offline_without_downgrading_nodes() {
-    let target = GraphPort { node: 2, port: 0 };
+    let target = CHAIN_OUTPUT;
     let flag = AtomicBool::new(false);
     let (mode, boundary, runner) = prepare_stereo(
         &ProcessingGraph::default(),
@@ -1387,24 +1183,14 @@ fn auto_selects_exact_realtime_hybrid_or_offline_without_downgrading_nodes() {
     assert_eq!(mode, GraphExecutionMode::Realtime);
     assert!(boundary.is_none());
     assert!(runner.is_some());
-    let graph = chain(vec![GraphNodeKind::Speech {
-        config: Default::default(),
-    }]);
+    let graph = chain(vec![speech()]);
     assert!(prepare_stereo(&graph, target, GraphExecutionMode::Realtime, &flag).is_err());
     let (mode, boundary, runner) =
         prepare_stereo(&graph, target, GraphExecutionMode::Auto, &flag).unwrap();
     assert_eq!(mode, GraphExecutionMode::Offline);
     assert!(boundary.is_none());
     assert!(runner.is_none());
-    let graph = chain(vec![
-        GraphNodeKind::Speech {
-            config: Default::default(),
-        },
-        GraphNodeKind::Equalizer {
-            config: Default::default(),
-            implementation: EqImplementation::Iir,
-        },
-    ]);
+    let graph = chain(vec![speech(), bypassed_iir()]);
     let (mode, boundary, runner) =
         prepare_stereo(&graph, target, GraphExecutionMode::Auto, &flag).unwrap();
     assert_eq!(mode, GraphExecutionMode::Hybrid);
@@ -1423,17 +1209,8 @@ fn auto_selects_exact_realtime_hybrid_or_offline_without_downgrading_nodes() {
 
 #[test]
 fn work_budget_candidates_keep_the_first_exact_admissible_suffix() {
-    let graph = chain(vec![
-        GraphNodeKind::Equalizer {
-            config: rivu_dsp::equalizer::config::EqualizerConfig {
-                enabled: true,
-                ..Default::default()
-            },
-            implementation: EqImplementation::LinearPhase { taps: 8193 },
-        };
-        4
-    ]);
-    let target = GraphPort { node: 2, port: 0 };
+    let graph = chain(vec![unity_fir(8193); 4]);
+    let target = CHAIN_OUTPUT;
     let cancel = AtomicBool::new(false);
     let error = prepare_stereo(&graph, target, GraphExecutionMode::Realtime, &cancel).unwrap_err();
     assert!(error.to_string().contains("arithmetic work budget"));
@@ -1460,12 +1237,9 @@ fn zero_wet_profile_still_requires_an_offline_prefix() {
             },
             profile: None,
         },
-        GraphNodeKind::Equalizer {
-            config: Default::default(),
-            implementation: EqImplementation::Iir,
-        },
+        bypassed_iir(),
     ]);
-    let target = GraphPort { node: 2, port: 0 };
+    let target = CHAIN_OUTPUT;
     let cancel = AtomicBool::new(false);
     assert!(
         prepare_stereo(&graph, target, GraphExecutionMode::Realtime, &cancel)
@@ -1511,7 +1285,7 @@ fn offline_zero_wet_profile_validates_before_exact_mono_stereo_bypass() {
                 end_seconds: 1.0 / 48000.0,
             }),
         }]);
-        let target = GraphPort { node: 2, port: 0 };
+        let target = CHAIN_OUTPUT;
         let cancel = AtomicBool::new(false);
         let compile = |profiles: &BTreeMap<u64, NoiseProfile>| {
             let mut engine = Engine::new(&input);
@@ -1567,28 +1341,16 @@ fn hybrid_never_substitutes_one_separation_output_for_both() {
         GraphNodeKind::Separate {
             config: Default::default(),
         },
-        GraphNodeKind::Mix {
-            gains_db: vec![0.0; 2],
-            muted: vec![false; 2],
-            solo: vec![false; 2],
-        },
-        GraphNodeKind::Equalizer {
-            config: Default::default(),
-            implementation: EqImplementation::Iir,
-        },
+        unity_mix(),
+        bypassed_iir(),
     ]);
     graph.edges.push(GraphEdge {
         from: GraphPort { node: 3, port: 1 },
         to: GraphPort { node: 4, port: 1 },
     });
     for requested in [GraphExecutionMode::Auto, GraphExecutionMode::Hybrid] {
-        let (mode, boundary, runner) = prepare_stereo(
-            &graph,
-            GraphPort { node: 2, port: 0 },
-            requested,
-            &AtomicBool::new(false),
-        )
-        .unwrap();
+        let (mode, boundary, runner) =
+            prepare_stereo(&graph, CHAIN_OUTPUT, requested, &AtomicBool::new(false)).unwrap();
         assert_eq!(mode, GraphExecutionMode::Hybrid);
         assert_eq!(boundary, Some(GraphPort { node: 4, port: 0 }));
         let mut runner = runner.unwrap();
@@ -1635,13 +1397,7 @@ fn offline_mix_keeps_wide_accumulation_and_rejects_finite_overflow() {
     let cancel = AtomicBool::new(false);
     let mut engine = Engine::new(&input);
     let target = engine
-        .compile(
-            &graph,
-            GraphPort { node: 2, port: 0 },
-            &boundaries,
-            &BTreeMap::new(),
-            &cancel,
-        )
+        .compile(&graph, CHAIN_OUTPUT, &boundaries, &BTreeMap::new(), &cancel)
         .unwrap();
     let output = engine.render(target, Arc::clone(&budget), &cancel).unwrap();
     assert_eq!(samples(&output.pcm), [1.0]);
@@ -1650,15 +1406,7 @@ fn offline_mix_keeps_wide_accumulation_and_rejects_finite_overflow() {
     let graph = mix_graph(vec![0.0; 2], vec![false; 2], vec![false; 2]);
     let retained = budget.used_bytes();
     let mut engine = Engine::new(&input);
-    let target = engine
-        .compile(
-            &graph,
-            GraphPort { node: 2, port: 0 },
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-            &cancel,
-        )
-        .unwrap();
+    let target = compile_output(&mut engine, &graph, &cancel).unwrap();
     assert!(engine.render(target, Arc::clone(&budget), &cancel).is_err());
     assert_eq!(budget.used_bytes(), retained);
 }

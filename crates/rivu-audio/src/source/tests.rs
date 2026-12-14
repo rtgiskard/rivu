@@ -4,6 +4,18 @@ use rivu_metadata::read_tags;
 use std::io::Write;
 use symphonia::core::{checksum::Crc32, io::Monitor};
 
+#[track_caller]
+fn fixture_file(bytes: &[u8]) -> tempfile::NamedTempFile {
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    file.write_all(bytes).unwrap();
+    file
+}
+
+#[track_caller]
+fn open_native(path: &Path) -> Source {
+    Source::open(path, PROBE_BUFFER_LEN, DecoderHint::Native, false).unwrap()
+}
+
 fn snapshot(
     path: &Path,
     range: Option<crate::PlaybackRange>,
@@ -250,8 +262,7 @@ fn native_demux_failures_remain_source_failures_after_opening() {
         SymphoniaError::DecodeError("invalid packet"),
     ] {
         let file = opening_prefix_file(0, true);
-        let mut source =
-            Source::open(file.path(), PROBE_BUFFER_LEN, DecoderHint::Native, false).unwrap();
+        let mut source = open_native(file.path());
         let mut failure = Some(failure);
         let mut budget = DECODE_WORK_BUDGET;
         let error = source
@@ -316,8 +327,7 @@ fn id3_frame_file(frame_id: &[u8; 4], payload: &[u8]) -> tempfile::NamedTempFile
 fn native_metadata_budget_limits_text_fanout_without_failing_audio() {
     let file = id3_frame_file(b"TIT2", &vec![0; 256 * 1024]);
     assert_eq!(probe(file.path(), false).unwrap().sample_rate, 8_000);
-    let mut source =
-        Source::open(file.path(), PROBE_BUFFER_LEN, DecoderHint::Native, false).unwrap();
+    let mut source = open_native(file.path());
     assert_eq!(decode_remaining(&mut source), [0.5]);
 }
 
@@ -335,8 +345,7 @@ fn native_metadata_budget_limits_nested_chapters_without_failing_audio() {
     }
     let file = id3_frame_file(b"CHAP", &payload[10..]);
     assert_eq!(probe(file.path(), false).unwrap().sample_rate, 8_000);
-    let mut source =
-        Source::open(file.path(), PROBE_BUFFER_LEN, DecoderHint::Native, false).unwrap();
+    let mut source = open_native(file.path());
     assert_eq!(decode_remaining(&mut source), [0.5]);
 }
 
@@ -376,11 +385,8 @@ fn native_interleave_reuses_storage_and_replaces_previous_packet() {
 
 #[test]
 fn native_vorbis_bitrate_includes_suppressed_primer() {
-    let mut file = tempfile::NamedTempFile::new().unwrap();
-    file.write_all(include_bytes!("../../tests/fixtures/vorbis-bitrate.ogg"))
-        .unwrap();
-    let open = || Source::open(file.path(), PROBE_BUFFER_LEN, DecoderHint::Native, false).unwrap();
-    let mut inspected = open();
+    let file = fixture_file(include_bytes!("../../tests/fixtures/vorbis-bitrate.ogg"));
+    let mut inspected = open_native(file.path());
     let format = inspected.format.as_mut().unwrap();
     format
         .seek(
@@ -405,7 +411,7 @@ fn native_vorbis_bitrate_includes_suppressed_primer() {
     assert!(primer > 0, "fixture must declare an overlap primer");
     let rate = u64::from(inspected.info.sample_rate);
     let expected = (bytes * 8 * rate + encoded / 2) / encoded;
-    let mut source = open();
+    let mut source = open_native(file.path());
     let pcm = decode_remaining(&mut source);
     assert!(pcm.iter().any(|sample| sample.abs() > 0.01));
     assert_eq!(source.completed_bitrate(), Some(expected));
@@ -544,8 +550,7 @@ fn opus_positive_origin_single_eos_page_repeated_seeks_preserve_pcm_and_timestam
     }
     ogg_page(file.as_file_mut(), 2, 4, 1960, &[&packets[0], &packets[1]]);
 
-    let mut source =
-        Source::open(file.path(), PROBE_BUFFER_LEN, DecoderHint::Native, false).unwrap();
+    let mut source = open_native(file.path());
     let (initial, spans) = capture_spans(&mut source);
     assert_eq!(initial, expected);
     assert_eq!(initial.len(), 648);
@@ -694,8 +699,7 @@ fn native_complete_stream_upgrades_estimate_from_only_encoded_audio_payload() {
         offset += 27 + segments + payload;
     }
     let expected = (audio_bytes * 8 * 48_000 + audio_packets * 960 / 2) / (audio_packets * 960);
-    let mut source =
-        Source::open(file.path(), PROBE_BUFFER_LEN, DecoderHint::Native, false).unwrap();
+    let mut source = open_native(file.path());
     source.info.bitrate_bps = Some(128_000); // A cached scan estimate.
     source.info.bitrate_exact = false;
     assert_eq!(
@@ -757,8 +761,7 @@ fn native_unmarked_vbr_counts_frames_despite_excessive_demux_trim() {
         excessive_trim,
         "fixture must exercise uncapped estimated trim"
     );
-    let mut source =
-        Source::open(file.path(), PROBE_BUFFER_LEN, DecoderHint::Native, false).unwrap();
+    let mut source = open_native(file.path());
     assert_eq!(source.info.bitrate_bps, Some(320_000));
     assert_eq!(
         source.expected_samples, None,
@@ -799,8 +802,7 @@ fn native_mpeg_summary_authority_survives_truncated_scan_estimate() {
                 bytes.push(0);
             }
             let file = native_mpeg_file(&bytes);
-            let mut source =
-                Source::open(file.path(), PROBE_BUFFER_LEN, DecoderHint::Native, false).unwrap();
+            let mut source = open_native(file.path());
             assert_eq!(source.expected_samples, Some(8 * 1152));
             if (truncate || extra_byte) && declared_bytes {
                 assert_eq!(source.info.bitrate_bps, None);
@@ -835,8 +837,7 @@ fn native_vbri_skipped_audio_frame_is_not_complete_measurement() {
     bytes[60..62].copy_from_slice(&3_u16.to_be_bytes());
     bytes[62..66].copy_from_slice(&size.to_be_bytes());
     let file = native_mpeg_file(&bytes);
-    let mut source =
-        Source::open(file.path(), PROBE_BUFFER_LEN, DecoderHint::Native, false).unwrap();
+    let mut source = open_native(file.path());
     assert_eq!(source.expected_samples, Some(3 * 1152));
     // Symphonia currently consumes the VBRI-bearing first audio frame as a
     // tag. Do not pretend its bytes/samples were successfully decoded.
@@ -848,8 +849,7 @@ fn native_vbri_skipped_audio_frame_is_not_complete_measurement() {
 fn seeking_ranges_and_failed_decode_never_publish_complete_statistics() {
     let file = opus_file();
     for seek in [0.0, 0.5] {
-        let mut source =
-            Source::open(file.path(), PROBE_BUFFER_LEN, DecoderHint::Native, false).unwrap();
+        let mut source = open_native(file.path());
         source.seek(seek).unwrap();
         decode_remaining(&mut source);
         assert_eq!(source.completed_bitrate(), None);
@@ -867,8 +867,7 @@ fn seeking_ranges_and_failed_decode_never_publish_complete_statistics() {
         decode_remaining(&mut source);
         assert_eq!(source.completed_bitrate(), None);
     }
-    let mut source =
-        Source::open(file.path(), PROBE_BUFFER_LEN, DecoderHint::Native, false).unwrap();
+    let mut source = open_native(file.path());
     let mut budget = 64;
     assert!(
         source
@@ -886,8 +885,7 @@ fn seeking_ranges_and_failed_decode_never_publish_complete_statistics() {
 #[test]
 fn native_other_stream_packets_do_not_change_selected_audio_average() {
     let file = pcm_file();
-    let mut source =
-        Source::open(file.path(), PROBE_BUFFER_LEN, DecoderHint::Native, false).unwrap();
+    let mut source = open_native(file.path());
     let mut injected = false;
     loop {
         let mut budget = 64;
@@ -1056,8 +1054,7 @@ fn flac_comments<'a>(comments: impl ExactSizeIterator<Item = &'a str>) -> Vec<u8
 fn mono_flac_preserves_declared_position() {
     let audio = constant_flac_file(8000, 1);
     let bytes = std::fs::read(audio.path()).unwrap();
-    let mut source =
-        Source::open(audio.path(), PROBE_BUFFER_LEN, DecoderHint::Native, false).unwrap();
+    let mut source = open_native(audio.path());
     assert_eq!(source.layout(), [Channel::FrontCenter]);
     let samples = decode_remaining(&mut source);
     assert_eq!(samples, vec![-5000.0 / 32768.0; 8000]);
@@ -1101,8 +1098,7 @@ fn mono_flac_preserves_declared_position() {
             .unwrap();
 
         for file in [&flac, &ogg, &mkv] {
-            let mut source =
-                Source::open(file.path(), PROBE_BUFFER_LEN, DecoderHint::Native, false).unwrap();
+            let mut source = open_native(file.path());
             assert_eq!(source.layout(), [expected]);
             assert_eq!(decode_remaining(&mut source), samples);
         }
@@ -1127,8 +1123,7 @@ fn mono_iso_media_preserves_declared_position() {
     ] {
         let mut file = tempfile::Builder::new().suffix(suffix).tempfile().unwrap();
         file.write_all(bytes).unwrap();
-        let mut source =
-            Source::open(file.path(), PROBE_BUFFER_LEN, DecoderHint::Native, false).unwrap();
+        let mut source = open_native(file.path());
         assert_eq!(source.layout(), [expected]);
         assert_eq!(decode_remaining(&mut source).len(), 160);
     }
@@ -1335,8 +1330,7 @@ fn probing_tags_uses_and_rewinds_the_already_opened_object() {
 #[test]
 fn native_flac_physical_end_seeks_reach_eof_and_can_seek_back() {
     let file = constant_flac_file(96_000, 12);
-    let mut source =
-        Source::open(file.path(), PROBE_BUFFER_LEN, DecoderHint::Native, false).unwrap();
+    let mut source = open_native(file.path());
     assert_eq!(source.info().duration, Some(12.0));
     let reference = decode_remaining(&mut source);
     assert_eq!(reference.len(), 96_000);
@@ -1356,8 +1350,7 @@ fn native_flac_physical_end_seeks_reach_eof_and_can_seek_back() {
 #[test]
 fn native_flac_underestimated_duration_keeps_seek_and_cue_samples() {
     let file = constant_flac_file(64_000, 12);
-    let mut source =
-        Source::open(file.path(), PROBE_BUFFER_LEN, DecoderHint::Native, false).unwrap();
+    let mut source = open_native(file.path());
     assert_eq!(source.info().duration, Some(8.0));
     let reference = decode_remaining(&mut source);
     assert_eq!(reference.len(), 96_000);
@@ -1388,8 +1381,7 @@ fn native_flac_underestimated_duration_keeps_seek_and_cue_samples() {
 #[test]
 fn native_flac_end_seek_does_not_hide_truncated_audio() {
     let file = constant_flac_file(96_000, 11);
-    let mut source =
-        Source::open(file.path(), PROBE_BUFFER_LEN, DecoderHint::Native, false).unwrap();
+    let mut source = open_native(file.path());
     // The advertised final sample is absent, not merely an exclusive endpoint.
     assert!(source.seek(12.0).is_err());
 }
@@ -1512,8 +1504,7 @@ fn pcm_file() -> tempfile::NamedTempFile {
 
 fn assert_incremental_pcm_start(hint: DecoderHint, ffmpeg_enabled: bool) {
     let file = pcm_file();
-    let mut reference =
-        Source::open(file.path(), PROBE_BUFFER_LEN, DecoderHint::Native, false).unwrap();
+    let mut reference = open_native(file.path());
     let expected = decode_remaining(&mut reference);
     let mut source = Source::begin_open(
         file.path(),
@@ -1665,8 +1656,7 @@ fn regular_symlink_preserves_native_ffmpeg_and_rendered_source() {
     let alias = directory.path().join("Logical title.wav");
     std::os::unix::fs::symlink(file.path(), &alias).unwrap();
     let identity = crate::source_identity(file.as_file()).unwrap();
-    let mut reference =
-        Source::open(file.path(), PROBE_BUFFER_LEN, DecoderHint::Native, false).unwrap();
+    let mut reference = open_native(file.path());
     let expected = decode_remaining(&mut reference);
     let cancelled = AtomicBool::new(false);
     for enabled in [false, true] {
@@ -1757,8 +1747,7 @@ fn missing_or_underestimated_metadata_does_not_limit_seek_cue_or_completed_rende
 #[test]
 fn native_skipped_packets_yield_without_cancellation_or_eof() {
     let file = pcm_file();
-    let mut source =
-        Source::open(file.path(), PROBE_BUFFER_LEN, DecoderHint::Native, false).unwrap();
+    let mut source = open_native(file.path());
     source.seek(0.0).unwrap();
     let mut budget = 7;
     let mut packets = 0;
@@ -1811,8 +1800,7 @@ fn sampled_adts_duration_never_truncates_decoding_or_full_render() {
     let file = variable_adts_file();
     let actual_frames = 1100 * 1024;
     let actual_duration = actual_frames as f64 / 44_100.0;
-    let mut source =
-        Source::open(file.path(), PROBE_BUFFER_LEN, DecoderHint::Native, false).unwrap();
+    let mut source = open_native(file.path());
     assert!(source.info.duration.unwrap() < actual_duration / 2.0);
     assert_eq!(decode_remaining(&mut source).len(), actual_frames);
     let cancelled = AtomicBool::new(false);
@@ -2034,8 +2022,7 @@ fn decoder_hints_respect_global_disable_and_keep_native_runtime_cold() {
     );
     assert!(!crate::ffmpeg::load_attempted());
 
-    let mut reference =
-        Source::open(file.path(), PROBE_BUFFER_LEN, DecoderHint::Native, false).unwrap();
+    let mut reference = open_native(file.path());
     let expected = decode_remaining(&mut reference);
     let mut native =
         Source::open(file.path(), PROBE_BUFFER_LEN, DecoderHint::Native, true).unwrap();
@@ -2114,8 +2101,7 @@ fn mono_wave_preserves_declared_position() {
             .unwrap();
         }
         file.write_all(b"data\x02\0\0\0\0\x40").unwrap();
-        let mut source =
-            Source::open(file.path(), PROBE_BUFFER_LEN, DecoderHint::Native, false).unwrap();
+        let mut source = open_native(file.path());
         assert_eq!(decode_remaining(&mut source), [0.5]);
         assert_eq!(source.layout(), [expected]);
     }
@@ -2525,8 +2511,7 @@ fn capture_spans(source: &mut Source) -> (Vec<f32>, Vec<CapturedSpan>) {
 #[test]
 fn source_normalizes_rounding_but_marks_real_gaps_and_counts_pcm_frames() {
     let file = pcm_file();
-    let mut source =
-        Source::open(file.path(), PROBE_BUFFER_LEN, DecoderHint::Native, false).unwrap();
+    let mut source = open_native(file.path());
     source.info.sample_rate = 48_000;
     source.layout = Arc::from([Channel::FrontLeft, Channel::FrontRight]);
     source.timestamp_tick = 0.001;
@@ -2560,8 +2545,7 @@ fn vorbis_timestamps_preserve_pcm_through_seek_and_range_end() {
     for &hint in TIMING_HINTS {
         let mut reference = Vec::new();
         for &(bytes, has_gap) in VORBIS_FIXTURES {
-            let mut file = tempfile::NamedTempFile::new().unwrap();
-            file.write_all(bytes).unwrap();
+            let file = fixture_file(bytes);
             let mut source = Source::open(file.path(), PROBE_BUFFER_LEN, hint, true).unwrap();
             assert_eq!((source.info.sample_rate, source.layout.len()), (48_000, 1));
             // Opening and repeated completion polls must not deliver PCM.
@@ -2648,9 +2632,7 @@ fn vorbis_timestamps_preserve_pcm_through_seek_and_range_end() {
 fn late_vorbis_opening_matches_origin_decode_and_latest_seek() {
     // Existing end-stamped packets followed by repeated long blocks: late
     // seeks cannot infer the convention from that steady-size tail alone.
-    let mut file = tempfile::NamedTempFile::new().unwrap();
-    file.write_all(include_bytes!("../../tests/fixtures/vorbis-end-long.mka"))
-        .unwrap();
+    let file = fixture_file(include_bytes!("../../tests/fixtures/vorbis-end-long.mka"));
     for &hint in TIMING_HINTS {
         let mut reference = Source::open(file.path(), PROBE_BUFFER_LEN, hint, true).unwrap();
         let original = decode_remaining(&mut reference);
@@ -2788,9 +2770,7 @@ fn short_vorbis_eof_and_padding_keep_exact_pcm_on_repeated_seeks() {
     for &hint in TIMING_HINTS {
         for &(bytes, _) in &VORBIS_FIXTURES[..2] {
             for (blocks, padding, count) in [(1, None, 128), (36, Some(2_666_667), 18_816)] {
-                let mut file = tempfile::NamedTempFile::new().unwrap();
-                file.write_all(&vorbis_excerpt(bytes, blocks, padding))
-                    .unwrap();
+                let file = fixture_file(&vorbis_excerpt(bytes, blocks, padding));
                 let mut source = Source::open(file.path(), PROBE_BUFFER_LEN, hint, true).unwrap();
                 let (reference, spans) = capture_spans(&mut source);
                 assert_eq!(reference.len(), count, "{hint:?}, blocks={blocks}");
@@ -2805,8 +2785,7 @@ fn short_vorbis_eof_and_padding_keep_exact_pcm_on_repeated_seeks() {
                     assert!(spans[1..].iter().all(|span| !span.discontinuity));
                 }
                 if padding.is_some() {
-                    let mut full_file = tempfile::NamedTempFile::new().unwrap();
-                    full_file.write_all(bytes).unwrap();
+                    let full_file = fixture_file(bytes);
                     let mut full =
                         Source::open(full_file.path(), PROBE_BUFFER_LEN, hint, true).unwrap();
                     assert_eq!(reference, capture_spans(&mut full).0[..count]);
@@ -2824,10 +2803,8 @@ fn matroska_vorbis_primer_statistics_do_not_change_timing() {
             3,
             padding,
         );
-        let mut file = tempfile::NamedTempFile::new().unwrap();
-        file.write_all(&bytes).unwrap();
-        let mut source =
-            Source::open(file.path(), PROBE_BUFFER_LEN, DecoderHint::Native, false).unwrap();
+        let file = fixture_file(&bytes);
+        let mut source = open_native(file.path());
         let (pcm, spans) = capture_spans(&mut source);
         assert_eq!(pcm.len(), 832);
         assert_eq!(spans[0].media_start, 0.0);
@@ -2880,9 +2857,7 @@ fn matroska_vorbis_primer_statistics_do_not_change_timing() {
 #[cfg(feature = "ffmpeg")]
 #[test]
 fn ffmpeg_quantized_timestamps_preserve_contiguous_pcm() {
-    let mut file = tempfile::NamedTempFile::new().unwrap();
-    file.write_all(include_bytes!("../../tests/fixtures/quantized-aac.mka"))
-        .unwrap();
+    let file = fixture_file(include_bytes!("../../tests/fixtures/quantized-aac.mka"));
     let mut source =
         Source::open(file.path(), PROBE_BUFFER_LEN, DecoderHint::Ffmpeg, true).unwrap();
     let rate = source.info.sample_rate;
@@ -2953,15 +2928,8 @@ fn native_aac_short_edit_ignores_damaged_hidden_tail_and_seeks_back() {
     let hidden_start = audio_start + encoded_bytes;
     let audio_end = audio_start + packet_sizes.iter().sum::<usize>();
     bytes[hidden_start..audio_end].fill(0);
-    let mut damaged_full = tempfile::NamedTempFile::new().unwrap();
-    damaged_full.write_all(&bytes).unwrap();
-    let mut full = Source::open(
-        damaged_full.path(),
-        PROBE_BUFFER_LEN,
-        DecoderHint::Native,
-        false,
-    )
-    .unwrap();
+    let damaged_full = fixture_file(&bytes);
+    let mut full = open_native(damaged_full.path());
     let failure = (|| -> Result<()> {
         while full.next_frames()?.is_some() {}
         Ok(())
@@ -2976,20 +2944,11 @@ fn native_aac_short_edit_ignores_damaged_hidden_tail_and_seeks_back() {
     let mvhd = child(&bytes, payload(&bytes, moov), b"mvhd");
     assert_eq!(&bytes[mvhd + 20..mvhd + 24], &44_100_u32.to_be_bytes());
     bytes[elst + 16..elst + 20].copy_from_slice(&2500_u32.to_be_bytes());
-    let mut file = tempfile::NamedTempFile::new().unwrap();
-    file.write_all(&bytes).unwrap();
-    let mut original = tempfile::NamedTempFile::new().unwrap();
-    original.write_all(AAC_M4A).unwrap();
-    let mut reference = Source::open(
-        original.path(),
-        PROBE_BUFFER_LEN,
-        DecoderHint::Native,
-        false,
-    )
-    .unwrap();
+    let file = fixture_file(&bytes);
+    let original = fixture_file(AAC_M4A);
+    let mut reference = open_native(original.path());
     let reference = decode_remaining(&mut reference);
-    let mut source =
-        Source::open(file.path(), PROBE_BUFFER_LEN, DecoderHint::Native, false).unwrap();
+    let mut source = open_native(file.path());
     assert_eq!(decode_remaining(&mut source), reference[..2500]);
     assert!(source.next_frames().unwrap().is_none());
     assert_eq!(source.completed_duration(), Some(2500.0 / 44_100.0));
@@ -3025,13 +2984,10 @@ fn native_aac_seek_matches_continuous_decode() {
             [0, 441].as_slice(),
         ),
     ] {
-        let mut file = tempfile::NamedTempFile::new().unwrap();
-        file.write_all(bytes).unwrap();
-        let open =
-            || Source::open(file.path(), PROBE_BUFFER_LEN, DecoderHint::Native, false).unwrap();
-        let reference = decode_remaining(&mut open());
+        let file = fixture_file(bytes);
+        let reference = decode_remaining(&mut open_native(file.path()));
         for &frame in frames {
-            let mut source = open();
+            let mut source = open_native(file.path());
             source.seek(frame as f64 / 44_100.0).unwrap();
             let tail = decode_remaining(&mut source);
             assert_eq!(tail.len(), reference.len() - frame);
@@ -3050,15 +3006,12 @@ fn native_aac_seek_matches_continuous_decode() {
 // removes the 312-frame pre-skip from timestamps and duration.
 #[test]
 fn native_opus_mp4_presents_the_edited_timeline() {
-    let mut file = tempfile::NamedTempFile::new().unwrap();
-    file.write_all(include_bytes!("../../tests/fixtures/opus-edit.mp4"))
-        .unwrap();
-    let open = || Source::open(file.path(), PROBE_BUFFER_LEN, DecoderHint::Native, false).unwrap();
-    let mut source = open();
+    let file = fixture_file(include_bytes!("../../tests/fixtures/opus-edit.mp4"));
+    let mut source = open_native(file.path());
     assert!((source.info().duration.unwrap() - 0.3).abs() < 1e-9);
     let frames = decode_remaining(&mut source).len();
     assert_eq!(frames, 14_400);
-    let mut source = open();
+    let mut source = open_native(file.path());
     source.seek(0.1).unwrap();
     assert_eq!(decode_remaining(&mut source).len(), frames - 4_800);
 }
@@ -3068,11 +3021,8 @@ fn native_opus_mp4_presents_the_edited_timeline() {
 // sample still removes the 82 padding frames.
 #[test]
 fn itunes_gapless_tag_is_ignored_among_several_audio_tracks() {
-    let mut file = tempfile::NamedTempFile::new().unwrap();
-    file.write_all(include_bytes!("../../tests/fixtures/aac-smpb-two.m4a"))
-        .unwrap();
-    let mut source =
-        Source::open(file.path(), PROBE_BUFFER_LEN, DecoderHint::Native, false).unwrap();
+    let file = fixture_file(include_bytes!("../../tests/fixtures/aac-smpb-two.m4a"));
+    let mut source = open_native(file.path());
     assert_eq!(decode_remaining(&mut source).len(), 14 * 1024 - 82);
 }
 
@@ -3094,10 +3044,8 @@ fn native_aac_presents_the_declared_timeline() {
             None,
         ),
     ] {
-        let mut file = tempfile::NamedTempFile::new().unwrap();
-        file.write_all(bytes).unwrap();
-        let mut source =
-            Source::open(file.path(), PROBE_BUFFER_LEN, DecoderHint::Native, false).unwrap();
+        let file = fixture_file(bytes);
+        let mut source = open_native(file.path());
         if let Some(duration) = duration {
             assert!((source.info().duration.unwrap() - duration).abs() < 1e-9);
         }
@@ -3159,9 +3107,7 @@ fn cue_ranges_crop_pcm_and_seek_relative_to_track() {
 fn matroska_opus_padding_and_zero_seek_preserve_the_audible_timeline() {
     // 100ms at 48kHz, with 312 leading and 648 trailing discarded samples.
     // The final BlockDuration is the already-trimmed 7ms presentation span.
-    let mut file = tempfile::NamedTempFile::new().unwrap();
-    file.write_all(include_bytes!("../../tests/fixtures/opus-padding.mka"))
-        .unwrap();
+    let file = fixture_file(include_bytes!("../../tests/fixtures/opus-padding.mka"));
     for hint in [DecoderHint::Native, DecoderHint::Ffmpeg] {
         if hint == DecoderHint::Ffmpeg
             && matches!(

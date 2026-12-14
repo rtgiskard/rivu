@@ -1,4 +1,20 @@
-//! Test-only audio file fixtures.
+//! Test-only audio fixtures.
+
+#[cfg(test)]
+#[track_caller]
+pub(crate) fn mono_pcm_8khz(
+    samples: &[f32],
+    budget: std::sync::Arc<crate::PcmBudget>,
+) -> crate::PcmAudio {
+    let mut builder = crate::PcmBuilder::new(
+        8_000,
+        std::sync::Arc::from([crate::Channel::FrontCenter]),
+        budget,
+    )
+    .unwrap();
+    builder.push(samples).unwrap();
+    builder.finish().unwrap()
+}
 
 use std::path::Path;
 
