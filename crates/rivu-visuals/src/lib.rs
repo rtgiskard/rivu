@@ -1,4 +1,5 @@
 //! GPUI audio visualizations consuming borrowed analysis frames and shared waveform snapshots.
+mod bloom;
 mod fractal_beams;
 mod fractal_flow;
 mod fractal_renderer;

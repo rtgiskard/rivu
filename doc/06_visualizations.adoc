@@ -420,7 +420,7 @@ Keys are relative to `[visualizations]`:
 |`radial.inner_diameter` |0–2 |0.7
 |===
 
-`reactive.bloom_intensity` controls radial bar glow; zero disables it.
+`reactive.bloom_intensity` controls glow on radial bars and rings. Zero disables it.
 
 `visualizations.radial.fade_when_idle` defaults to `false` and applies only to stopped playback; pause
 always preserves the last displayed frame. `visualizations.effects.primary_color` and

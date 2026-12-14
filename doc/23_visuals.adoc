@@ -499,16 +499,15 @@ The radial presentation follows Noctalia Shell v5's concept and parameter model;
 see the pinned
 https://github.com/noctalia-dev/noctalia/blob/f95e95cafde8c23f1d3a62b969e2b5717c96d741/src/ui/visuals/fancy_audio_visualizer.h[`FancyAudioVisualizer` interface (v5.0.1)].
 It does not reuse Noctalia's rendering implementation or promise its pixel output.
-GPUI-native paths display at most 32 logarithmic bands. Accepted audio updates
+A GPUI GPU program draws mirrored bars for up to 32 logarithmic bands and
+instanced strips for the rings. Accepted audio updates
 shared targets; native ticks smooth and rotate them on the bounded display
 clock. Repainting, resizing or replaying unchanged audio does not advance state.
 Mapping changes can initialize from compatible retained input without inventing
-audio time. Idle fade is a separate wall-clock overlay; radial styles have no
-reusable rendering cache.
-
-Bar glow uses two fixed widening translucent passes. Bloom intensity scales
-their opacity; zero skips both passes. Pass count is renderer policy, while
-rotation, geometry, opacity and intensity remain presentation settings.
+audio time. Each panel reuses its last texture while its inputs are unchanged.
+Idle fade and optional guides remain separate overlays. The square output is
+bounded at 2048 pixels per side. Bars and rings share a three-level HDR Bloom
+chain with Spectral Waves. Zero intensity skips the glow texture and downsampling.
 
 === Oscilloscope
 
@@ -758,5 +757,5 @@ them with two stops; see <<spectrum,Spectrum>>.
 
 The extensions supply the fixed schemas and consumer/resource contracts described
 in link:25_gpu_rendering.adoc#implemented-fixed-schema-slices[Implemented fixed-schema slices].
-Radial Bars, Rings and Bars + Rings retain ordinary GPUI paths; the general
-`Program` and generated-schema interfaces remain proposals.
+Radial Bars, Rings and Bars + Rings use the same GPUI program interface as
+Spectral Waves. Reference lines and labels are drawn separately.

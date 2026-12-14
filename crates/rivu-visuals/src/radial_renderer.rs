@@ -1,16 +1,14 @@
 //! Renders radial bars and rings with shared, bounded analysis state.
 use crate::VisualLabels;
 use crate::VisualParameters;
-use crate::palette::mix_rgb;
+mod gpu;
 
 use gpui::{
     AnyElement, App, Bounds, PathBuilder, Rgba, TextAlign, Window, canvas, div, point, prelude::*,
     px, rgb,
 };
 use rivu_analysis::{AnalysisFrame, AnalysisSettings};
-use rivu_format::config::{
-    AnalysisWindow, AudioVisualizerOptions, AudioVisualizerStyle, VisualizationSignal,
-};
+use rivu_format::config::{AnalysisWindow, AudioVisualizerOptions, VisualizationSignal};
 use rivu_protocol::model::PlaybackStatus;
 use std::{
     cell::RefCell,
@@ -96,7 +94,6 @@ const BAR_ROTATION_SCALE: f32 = 0.2;
 // after whole turns for both, so scaling a wrapped phase stays continuous.
 const ROTATION_PERIOD: f32 = TWO_PI * 10.0;
 const IDLE_FADE_DURATION: Duration = Duration::from_secs(2);
-const BAR_GLOW_PASSES: [(f32, f32, f32); 2] = [(0.05, 3.5, 0.18), (0.025, 2.0, 0.32)];
 
 pub(super) struct RadialRenderer {
     data: Rc<RefCell<RadialState>>,
@@ -482,15 +479,7 @@ impl RadialRenderer {
                             radial_opacity(&data, status, Instant::now())
                         };
                         if fade_alpha > 0.0 {
-                            match options.style {
-                                AudioVisualizerStyle::Bars => paint_bars(bounds, &data, window),
-                                AudioVisualizerStyle::Rings => paint_rings(bounds, &data, window),
-                                AudioVisualizerStyle::BarsRings => {
-                                    paint_rings(bounds, &data, window);
-                                    paint_bars(bounds, &data, window);
-                                }
-                                _ => {}
-                            }
+                            gpu::paint(&data, panel_id, options.style, bounds, window, cx);
                             if fade_alpha < 1.0 {
                                 window.paint_quad(gpui::fill(
                                     bounds,
@@ -599,206 +588,6 @@ fn paint_guides(
     }
 }
 
-fn paint_bars(bounds: Bounds<gpui::Pixels>, data: &RadialState, window: &mut Window) {
-    let side = (bounds.size.width / px(1.0)).min(bounds.size.height / px(1.0));
-    if side <= 8.0 || data.displayed.is_empty() {
-        return;
-    }
-    let center = point(
-        bounds.left() + bounds.size.width * 0.5,
-        bounds.top() + bounds.size.height * 0.5,
-    );
-    let scale = side * 0.5;
-    let inner = (data.inner_diameter * 0.5 * scale).max(2.0);
-    let base = bar_level_radius(scale, 0.0);
-    let count = data.displayed.len() * 2;
-    let section = TWO_PI / count as f32;
-    let angular_width =
-        (data.bar_width * 0.015 * scale / base.max(1.0)).clamp(0.004, section * 0.8);
-    let rotation = data.bar_rotation();
-    for index in 0..count {
-        let value_index = if index < data.displayed.len() {
-            data.displayed.len() - 1 - index
-        } else {
-            index - data.displayed.len()
-        };
-        let value = (data.displayed[value_index] * data.sensitivity).clamp(0.0, 1.0);
-        let angle = -PI + section * (index as f32 + 0.5) + rotation;
-        let end = bar_level_radius(scale, value);
-        let color = fancy_bar_color(data, value);
-        if data.bloom_intensity > 0.01 && value > 0.005 {
-            let glow = data.bloom_intensity.clamp(0.0, 2.0);
-            for &(spread, width_scale, alpha_scale) in &BAR_GLOW_PASSES {
-                let halo = radial_bar(
-                    center,
-                    (inner - scale * spread).max(1.0),
-                    end + scale * spread,
-                    angle,
-                    angular_width * width_scale,
-                );
-                if let Ok(halo) = halo.build() {
-                    window.paint_path(
-                        halo,
-                        rgb(color).alpha((0.08 + value * 0.18) * glow * alpha_scale),
-                    );
-                }
-            }
-        }
-        let path = radial_bar(center, inner, end.max(inner + 1.0), angle, angular_width);
-        if let Ok(path) = path.build() {
-            window.paint_path(path, rgb(color));
-        }
-    }
-}
-
-fn paint_rings(bounds: Bounds<gpui::Pixels>, data: &RadialState, window: &mut Window) {
-    let side = (bounds.size.width / px(1.0)).min(bounds.size.height / px(1.0));
-    if side <= 8.0 {
-        return;
-    }
-    let center = point(
-        bounds.left() + bounds.size.width * 0.5,
-        bounds.top() + bounds.size.height * 0.5,
-    );
-    let scale = side * 0.5;
-    let inner = (data.inner_diameter * 0.5 * scale).max(2.0);
-    let bass = band_value(data, 0.05);
-    let mid = band_value(data, 0.30);
-    let high_mid = band_value(data, 0.60);
-    let treble = band_value(data, 0.90);
-    let opacity = data.ring_opacity.clamp(0.0, 1.0);
-    let rotation = data.time;
-    let accent_radius = inner * (0.92 + bass * 0.02);
-    let outer_radius = inner + bass * scale * 0.05;
-    if data.bloom_intensity > 0.01 {
-        let glow = data.bloom_intensity.clamp(0.0, 2.0);
-        let energy = (0.35 + bass * 0.65).clamp(0.0, 1.0);
-        paint_glow_arc(
-            window,
-            center,
-            inner * 0.65,
-            0.0,
-            TWO_PI,
-            data.secondary_color,
-            glow,
-            opacity * (0.4 + high_mid * 0.6),
-        );
-        paint_glow_arc(
-            window,
-            center,
-            accent_radius,
-            0.0,
-            TWO_PI,
-            mix_rgb(data.secondary_color, data.primary_color, bass * 0.5),
-            glow,
-            opacity * energy,
-        );
-        paint_glow_arc(
-            window,
-            center,
-            outer_radius,
-            0.0,
-            TWO_PI,
-            data.primary_color,
-            glow,
-            opacity * energy,
-        );
-    }
-
-    paint_arc(
-        window,
-        center,
-        inner * 0.65,
-        0.0,
-        TWO_PI,
-        px(1.5),
-        rgb(data.secondary_color).alpha(opacity * 0.35),
-    );
-    paint_segmented_ring(
-        window,
-        center,
-        inner * 0.65,
-        8,
-        rotation + high_mid * 3.0,
-        px(1.5 + high_mid * 2.0),
-        rgb(mix_rgb(data.primary_color, data.secondary_color, 0.5))
-            .alpha(opacity * (0.4 + high_mid * 0.6)),
-    );
-    paint_segmented_ring(
-        window,
-        center,
-        inner * 0.75,
-        16,
-        rotation * 0.5 + treble * 2.0,
-        px(2.0),
-        rgb(data.secondary_color).alpha(opacity * (0.5 + treble.min(0.5))),
-    );
-    paint_segmented_ring(
-        window,
-        center,
-        inner * 0.85,
-        24,
-        rotation,
-        px(1.0),
-        rgb(data.primary_color).alpha(opacity * 0.6),
-    );
-    paint_arc(
-        window,
-        center,
-        accent_radius,
-        0.0,
-        TWO_PI,
-        px(2.0 + bass * 2.0),
-        rgb(mix_rgb(
-            data.secondary_color,
-            data.primary_color,
-            bass * 0.5,
-        ))
-        .alpha(opacity),
-    );
-    paint_arc(
-        window,
-        center,
-        outer_radius,
-        0.0,
-        TWO_PI,
-        px(1.5),
-        rgb(data.primary_color).alpha(opacity),
-    );
-    let ripple = (mid * 0.8).clamp(0.0, 1.0);
-    if ripple > 0.0 {
-        paint_arc(
-            window,
-            center,
-            inner * 0.45,
-            rotation,
-            rotation + PI * ripple,
-            px(1.0 + mid * 2.0),
-            rgb(data.secondary_color).alpha(opacity * 0.35),
-        );
-    }
-}
-
-fn paint_segmented_ring(
-    window: &mut Window,
-    center: gpui::Point<gpui::Pixels>,
-    radius: f32,
-    segments: usize,
-    rotation: f32,
-    width: gpui::Pixels,
-    color: Rgba,
-) {
-    let segment = TWO_PI / segments as f32;
-    let mut path = PathBuilder::stroke(width);
-    for index in 0..segments {
-        let start = rotation + index as f32 * segment + segment * 0.08;
-        append_arc(&mut path, center, radius, start, start + segment * 0.58);
-    }
-    if let Ok(path) = path.build() {
-        window.paint_path(path, color);
-    }
-}
-
 fn paint_arc(
     window: &mut Window,
     center: gpui::Point<gpui::Pixels>,
@@ -837,90 +626,12 @@ fn append_arc(
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The primitive takes arc geometry and paint parameters directly without a one-use wrapper"
-)]
-/// GPUI paths do not expose a blur filter. Three translucent, widening strokes
-/// provide a bounded soft halo without allocating an image or adding a post-pass.
-fn paint_glow_arc(
-    window: &mut Window,
-    center: gpui::Point<gpui::Pixels>,
-    radius: f32,
-    start: f32,
-    end: f32,
-    color: u32,
-    bloom: f32,
-    opacity: f32,
-) {
-    let strength = bloom.clamp(0.0, 2.0) * opacity.clamp(0.0, 1.0);
-    if strength <= 0.001 {
-        return;
-    }
-    for (width, alpha) in [(18.0, 0.08), (10.0, 0.13), (5.0, 0.22)] {
-        paint_arc(
-            window,
-            center,
-            radius,
-            start,
-            end,
-            px(width + bloom * 4.0),
-            rgb(color).alpha(strength * alpha),
-        );
-    }
-}
-
-fn radial_bar(
-    center: gpui::Point<gpui::Pixels>,
-    inner: f32,
-    outer: f32,
-    angle: f32,
-    width: f32,
-) -> PathBuilder {
-    let point_at = |radius: f32, theta: f32| {
-        point(
-            center.x + px(radius * theta.cos()),
-            center.y + px(radius * theta.sin()),
-        )
-    };
-    let mut path = PathBuilder::fill();
-    path.move_to(point_at(inner, angle - width * 0.5));
-    path.line_to(point_at(outer, angle - width * 0.5));
-    path.line_to(point_at(outer, angle + width * 0.5));
-    path.line_to(point_at(inner, angle + width * 0.5));
-    path.close();
-    path
-}
-
 fn band_value(data: &RadialState, fraction: f32) -> f32 {
     if data.displayed.is_empty() {
         return 0.0;
     }
     let index = (fraction.clamp(0.0, 1.0) * (data.displayed.len() - 1) as f32) as usize;
     (data.displayed[index] * data.sensitivity).clamp(0.0, 1.0)
-}
-
-fn fancy_bar_color(data: &RadialState, value: f32) -> u32 {
-    let value = value.clamp(0.0, 1.0);
-    let (from, to, fraction) = if value < 0.5 {
-        (
-            scale_color(data.primary_color, 0.6),
-            data.primary_color,
-            value * 2.0,
-        )
-    } else {
-        (
-            data.primary_color,
-            data.secondary_color,
-            (value - 0.5) * 2.0,
-        )
-    };
-    mix_rgb(from, to, fraction)
-}
-
-fn scale_color(color: u32, scale: f32) -> u32 {
-    let channel = |shift: u32| (((color >> shift) & 0xff) as f32 * scale).round() as u32;
-    (channel(16) << 16) | (channel(8) << 8) | channel(0)
 }
 
 #[cfg(test)]

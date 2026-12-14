@@ -1,5 +1,5 @@
 use super::*;
-use rivu_format::config::Config;
+use rivu_format::config::{AudioVisualizerStyle, Config};
 fn accept(radial: &mut RadialRenderer, frame: &AnalysisFrame) {
     radial.update(frame, frame.sample_time);
     radial.animate(frame.sample_time);
