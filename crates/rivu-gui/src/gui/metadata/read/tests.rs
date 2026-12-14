@@ -26,6 +26,19 @@ fn finish(
     })
 }
 
+#[track_caller]
+fn submitted_read(
+    id: i64,
+    now: Instant,
+) -> (MetadataReadCoordinator, MetadataSession, MetadataReadTask) {
+    let mut owner = MetadataReadCoordinator::default();
+    let mut session = MetadataSession::default();
+    request(&mut owner, &mut session, id, now);
+    let task = owner.prepare(&mut session, true, now, now).unwrap();
+    assert!(owner.submit(task.read, &session, environment(true)));
+    (owner, session, task)
+}
+
 fn request(
     owner: &mut MetadataReadCoordinator,
     session: &mut MetadataSession,
@@ -41,11 +54,7 @@ fn timeout_settles_loading_but_retry_and_replacement_wait_for_retirement() {
     use super::super::session::MetadataReadState;
     for replacement in [false, true] {
         let now = Instant::now();
-        let mut owner = MetadataReadCoordinator::default();
-        let mut session = MetadataSession::default();
-        request(&mut owner, &mut session, 1, now);
-        let first = owner.prepare(&mut session, true, now, now).unwrap();
-        assert!(owner.submit(first.read, &session, environment(true)));
+        let (mut owner, mut session, first) = submitted_read(1, now);
         assert!(owner.timeout(
             first.read,
             &mut session,
@@ -86,11 +95,7 @@ fn timeout_settles_loading_but_retry_and_replacement_wait_for_retirement() {
 #[test]
 fn obsolete_timeout_cannot_fail_replacement_or_release_reader() {
     let now = Instant::now();
-    let mut owner = MetadataReadCoordinator::default();
-    let mut session = MetadataSession::default();
-    request(&mut owner, &mut session, 1, now);
-    let first = owner.prepare(&mut session, true, now, now).unwrap();
-    assert!(owner.submit(first.read, &session, environment(true)));
+    let (mut owner, mut session, first) = submitted_read(1, now);
     request(&mut owner, &mut session, 2, now);
     assert!(!owner.timeout(
         first.read,
@@ -119,11 +124,7 @@ fn obsolete_timeout_cannot_fail_replacement_or_release_reader() {
 #[test]
 fn latest_demand_waits_for_worker_and_only_remaining_quiet_interval() {
     let now = Instant::now();
-    let mut owner = MetadataReadCoordinator::default();
-    let mut session = MetadataSession::default();
-    request(&mut owner, &mut session, 1, now);
-    let first = owner.prepare(&mut session, true, now, now).unwrap();
-    assert!(owner.submit(first.read, &session, environment(true)));
+    let (mut owner, mut session, first) = submitted_read(1, now);
     request(&mut owner, &mut session, 2, now + Duration::from_millis(20));
     assert!(owner.prepare(&mut session, true, now, now).is_none());
     assert!(matches!(
@@ -177,11 +178,7 @@ fn hidden_timer_retires_and_reopening_without_snapshot_change_restores_demand() 
 #[test]
 fn logical_cancel_retains_physical_worker_until_hidden_completion() {
     let now = Instant::now();
-    let mut owner = MetadataReadCoordinator::default();
-    let mut session = MetadataSession::default();
-    request(&mut owner, &mut session, 1, now);
-    let first = owner.prepare(&mut session, true, now, now).unwrap();
-    assert!(owner.submit(first.read, &session, environment(true)));
+    let (mut owner, mut session, first) = submitted_read(1, now);
     owner.cancel();
     assert!(owner.prepare(&mut session, true, now, now).is_none());
     assert!(matches!(
@@ -204,11 +201,7 @@ fn logical_cancel_retains_physical_worker_until_hidden_completion() {
 #[test]
 fn tab_hidden_during_io_preserves_demand_without_explicit_cancel() {
     let now = Instant::now();
-    let mut owner = MetadataReadCoordinator::default();
-    let mut session = MetadataSession::default();
-    request(&mut owner, &mut session, 1, now);
-    let first = owner.prepare(&mut session, true, now, now).unwrap();
-    assert!(owner.submit(first.read, &session, environment(true)));
+    let (mut owner, mut session, first) = submitted_read(1, now);
     finish(&mut owner, &mut session, first.read, false);
     assert!(owner.prepare(&mut session, true, now, now).is_some());
 }
@@ -216,11 +209,7 @@ fn tab_hidden_during_io_preserves_demand_without_explicit_cancel() {
 #[test]
 fn clearing_and_reselecting_same_track_rejects_old_session_and_keeps_worker() {
     let now = Instant::now();
-    let mut owner = MetadataReadCoordinator::default();
-    let mut session = MetadataSession::default();
-    request(&mut owner, &mut session, 1, now);
-    let first = owner.prepare(&mut session, true, now, now).unwrap();
-    assert!(owner.submit(first.read, &session, environment(true)));
+    let (mut owner, mut session, first) = submitted_read(1, now);
     session.clear_selection();
     owner.sync(None, QueryRevisions::default(), now);
     assert!(owner.prepare(&mut session, true, now, now).is_none());
@@ -238,11 +227,7 @@ fn clearing_and_reselecting_same_track_rejects_old_session_and_keeps_worker() {
 #[test]
 fn invalidated_session_cannot_publish_even_with_current_projection() {
     let now = Instant::now();
-    let mut owner = MetadataReadCoordinator::default();
-    let mut session = MetadataSession::default();
-    request(&mut owner, &mut session, 1, now);
-    let first = owner.prepare(&mut session, true, now, now).unwrap();
-    assert!(owner.submit(first.read, &session, environment(true)));
+    let (mut owner, mut session, first) = submitted_read(1, now);
     session.clear_selection();
     session.select(1);
     assert!(matches!(
@@ -331,11 +316,7 @@ fn freshness_change_queues_latest_read_without_releasing_physical_worker() {
             ..Default::default()
         },
     ] {
-        let mut owner = MetadataReadCoordinator::default();
-        let mut session = MetadataSession::default();
-        request(&mut owner, &mut session, 1, now);
-        let first = owner.prepare(&mut session, true, now, now).unwrap();
-        assert!(owner.submit(first.read, &session, environment(true)));
+        let (mut owner, mut session, first) = submitted_read(1, now);
         let changed = now + Duration::from_millis(100);
         owner.sync(Some(1), revisions, changed);
         assert!(!first.ticket.is_current());
@@ -374,11 +355,7 @@ fn freshness_change_queues_latest_read_without_releasing_physical_worker() {
 #[test]
 fn mismatched_response_revisions_park_unchanged_demand_until_freshness_changes() {
     let now = Instant::now();
-    let mut owner = MetadataReadCoordinator::default();
-    let mut session = MetadataSession::default();
-    request(&mut owner, &mut session, 1, now);
-    let first = owner.prepare(&mut session, true, now, now).unwrap();
-    assert!(owner.submit(first.read, &session, environment(true)));
+    let (mut owner, mut session, first) = submitted_read(1, now);
     let mut changed = response();
     changed.revisions.library = 1;
     assert!(matches!(
@@ -400,11 +377,7 @@ fn mismatched_response_revisions_park_unchanged_demand_until_freshness_changes()
 #[test]
 fn clearing_selection_while_reading_drops_demand_only_after_worker_finishes() {
     let now = Instant::now();
-    let mut owner = MetadataReadCoordinator::default();
-    let mut session = MetadataSession::default();
-    request(&mut owner, &mut session, 1, now);
-    let first = owner.prepare(&mut session, true, now, now).unwrap();
-    assert!(owner.submit(first.read, &session, environment(true)));
+    let (mut owner, mut session, first) = submitted_read(1, now);
     session.clear_selection();
     owner.sync(None, QueryRevisions::default(), now);
     assert!(matches!(
@@ -422,11 +395,7 @@ fn structured_retirement_settles_loading_and_parks_unchanged_demand() {
 
     for error in [QueryError::RevisionChanged, QueryError::Cancelled] {
         let now = Instant::now();
-        let mut owner = MetadataReadCoordinator::default();
-        let mut session = MetadataSession::default();
-        request(&mut owner, &mut session, 1, now);
-        let first = owner.prepare(&mut session, true, now, now).unwrap();
-        assert!(owner.submit(first.read, &session, environment(true)));
+        let (mut owner, mut session, first) = submitted_read(1, now);
         assert!(matches!(
             owner.finish(
                 first.read,
@@ -461,11 +430,7 @@ fn unexpected_payload_fails_even_with_unusable_stamp_without_automatic_retry() {
     use super::super::session::MetadataReadState;
 
     let now = Instant::now();
-    let mut owner = MetadataReadCoordinator::default();
-    let mut session = MetadataSession::default();
-    request(&mut owner, &mut session, 1, now);
-    let first = owner.prepare(&mut session, true, now, now).unwrap();
-    assert!(owner.submit(first.read, &session, environment(true)));
+    let (mut owner, mut session, first) = submitted_read(1, now);
     assert!(matches!(
         owner.finish(
             first.read,

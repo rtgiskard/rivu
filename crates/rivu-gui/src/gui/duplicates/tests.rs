@@ -357,10 +357,7 @@ fn duplicate_timeout_stops_loading_without_releasing_either_read_gate() {
         ..Default::default()
     };
     let mut review = review();
-    review.request_groups(0, revisions, Instant::now());
-    review.request_members("fingerprint".into(), 0, revisions, Instant::now());
-    let groups = review.begin_groups().unwrap();
-    let (members, _) = review.begin_members().unwrap();
+    let (groups, members) = start_reads(&mut review, revisions);
     // Timeout responses do not carry the query's revision stamp. Ownership
     // comes from the captured read and the current GUI snapshot instead.
     assert!(review.timeout_groups(
@@ -405,10 +402,7 @@ fn duplicate_timeout_stops_loading_without_releasing_either_read_gate() {
 fn obsolete_duplicate_timeout_preserves_new_demand_and_feedback() {
     let revisions = QueryRevisions::default();
     let mut review = review();
-    review.request_groups(0, revisions, Instant::now());
-    review.request_members("fingerprint".into(), 0, revisions, Instant::now());
-    let groups = review.begin_groups().unwrap();
-    let (members, _) = review.begin_members().unwrap();
+    let (groups, members) = start_reads(&mut review, revisions);
     review.close();
     review.open(revisions, Instant::now());
     review.request_members("latest".into(), 0, revisions, Instant::now());
@@ -634,10 +628,7 @@ fn member(id: i64, missing: bool) -> Member {
 fn refresh_and_close_reopen_reject_old_results_without_releasing_workers() {
     let mut review = review();
     let revisions = QueryRevisions::default();
-    review.request_groups(0, revisions, Instant::now());
-    review.request_members("fingerprint".into(), 0, revisions, Instant::now());
-    let groups = review.begin_groups().unwrap();
-    let (members, _) = review.begin_members().unwrap();
+    let (groups, members) = start_reads(&mut review, revisions);
     assert!(review.accepts_groups(groups.epoch, &groups.query, groups.generation, revisions));
     assert!(review.accepts_members(members.epoch, &members.query, members.generation, revisions));
     assert!(review.reset(revisions, Instant::now()));
@@ -787,6 +778,26 @@ fn unchanged_reconciliation_does_not_retry_failed_pages() {
     assert!(!review.members_dirty);
 }
 
+fn start_reads(
+    review: &mut DuplicateReview,
+    revisions: QueryRevisions,
+) -> (super::ReviewRead, super::ReviewRead) {
+    review.request_groups(0, revisions, Instant::now());
+    review.request_members("fingerprint".into(), 0, revisions, Instant::now());
+    let groups = review.begin_groups().unwrap();
+    let (members, _) = review.begin_members().unwrap();
+    (groups, members)
+}
+
+#[track_caller]
+fn active_relocation(id: u64) -> (DuplicateReview, u64) {
+    let mut review = ready_review();
+    review.confirm(true);
+    let (epoch, _) = review.submit(false).unwrap();
+    assert!(review.accept_ack(epoch, false, &ack(true, Some(id))));
+    (review, epoch)
+}
+
 fn ready_review() -> DuplicateReview {
     let mut review = review();
     review.members = vec![member(1, true), member(2, false)];
@@ -884,10 +895,7 @@ fn late_start_ack_is_rejected_without_touching_the_reopened_review() {
 
 #[test]
 fn accepted_ack_cancellation_and_terminal_status_keep_core_task_identity() {
-    let mut review = ready_review();
-    review.confirm(true);
-    let (epoch, _) = review.submit(false).unwrap();
-    assert!(review.accept_ack(epoch, false, &ack(true, Some(7))));
+    let (mut review, _) = active_relocation(7);
     assert_eq!(review.cancellable_task(), Some(7));
     review.accept_cancel(7, Err(anyhow::anyhow!("send failed")));
     assert_eq!(review.cancellable_task(), Some(7));
@@ -905,10 +913,7 @@ fn accepted_ack_cancellation_and_terminal_status_keep_core_task_identity() {
 
 #[test]
 fn committed_relocation_refresh_failure_warns_in_existing_feedback() {
-    let mut review = ready_review();
-    review.confirm(true);
-    let (epoch, _) = review.submit(false).unwrap();
-    review.accept_ack(epoch, false, &ack(true, Some(7)));
+    let (mut review, _) = active_relocation(7);
     let mut completed = task(7, RelocationPhase::Completed);
     completed.error = Some("Relocation committed; refreshing views failed: unavailable".into());
     assert!(review.accept_task(&completed));
@@ -924,10 +929,7 @@ fn committed_relocation_refresh_failure_warns_in_existing_feedback() {
 fn close_and_replace_return_only_known_core_tasks_for_cancellation() {
     for replacing in [false, true] {
         for cancelling in [false, true] {
-            let mut review = ready_review();
-            review.confirm(true);
-            let (epoch, _) = review.submit(false).unwrap();
-            review.accept_ack(epoch, false, &ack(true, Some(7)));
+            let (mut review, epoch) = active_relocation(7);
             if cancelling {
                 review.accept_cancel(7, Ok(()));
             }
@@ -1035,10 +1037,7 @@ fn unavailable_observation_finishes_without_rearming_cached_members(cx: &mut gpu
 
 #[test]
 fn retained_read_gate_survives_reopen_and_old_result_cannot_finish_new_task() {
-    let mut review = ready_review();
-    review.confirm(true);
-    let (epoch, _) = review.submit(false).unwrap();
-    review.accept_ack(epoch, false, &ack(true, Some(7)));
+    let (mut review, epoch) = active_relocation(7);
     assert_eq!(review.begin_task_read(7), Some(epoch));
     assert!(review.begin_task_read(7).is_none());
     review.close();
@@ -1102,10 +1101,7 @@ fn expired_result_only_retires_the_review_and_task_that_requested_it() {
 #[test]
 fn expired_task_releases_review_and_requires_fresh_choices_before_retry() {
     for cancelling in [false, true] {
-        let mut review = ready_review();
-        review.confirm(true);
-        let (epoch, _) = review.submit(false).unwrap();
-        review.accept_ack(epoch, false, &ack(true, Some(7)));
+        let (mut review, epoch) = active_relocation(7);
         if cancelling {
             review.accept_cancel(7, Ok(()));
         }

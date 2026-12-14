@@ -328,6 +328,12 @@ mod tests {
         assert_eq!(history.anchor, None);
     }
 
+    fn ids(history: &HistoryBrowser) -> Vec<i64> {
+        (0..history.len())
+            .map(|index| history.get(index).unwrap().track_id)
+            .collect()
+    }
+
     fn history_selection_source(ids: &[i64]) -> Arc<Vec<HistoryEntry>> {
         Arc::new(
             ids.iter()
@@ -669,11 +675,6 @@ mod tests {
         ]);
         let mut history = HistoryBrowser::default();
         history.sync(&source, None);
-        let ids = |history: &HistoryBrowser| {
-            (0..history.len())
-                .map(|index| history.get(index).unwrap().track_id)
-                .collect::<Vec<_>>()
-        };
         assert_eq!(ids(&history), [1, 3, 2]);
         history.set_sort(HistorySort::Title);
         assert_eq!(ids(&history), [2, 3, 1]);
@@ -709,11 +710,6 @@ mod tests {
             },
         ]);
         let mut history = HistoryBrowser::default();
-        let ids = |history: &HistoryBrowser| {
-            (0..history.len())
-                .map(|index| history.get(index).unwrap().track_id)
-                .collect::<Vec<_>>()
-        };
         history.sync(&source, Some((2, 40)));
         assert_eq!(ids(&history), [2, 1]);
         assert_eq!(history.played_at(history.get(0).unwrap()), 40);

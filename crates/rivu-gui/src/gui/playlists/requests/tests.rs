@@ -3,102 +3,103 @@ use crate::gui::playlists::selection::test_rows::{entry, summary};
 use rivu_protocol::model::LibrarySnapshot;
 use std::sync::Arc;
 
-#[test]
-fn playlist_refresh_deadlines_expire_independently_without_positional_authority() {
-    let mut browser = PlaylistModel::default();
-    browser.select_playlist(1, "one".into(), 0, Instant::now());
+fn load_summary(browser: &mut PlaylistModel, count: usize) {
     browser.playlists.prepare_page(false, 0, 20);
     browser.playlists.accept_summaries(Page {
         total: 1,
-        rows: vec![summary(1, 1)],
+        rows: vec![summary(1, count)],
     });
+}
+
+fn load_entry(browser: &mut PlaylistModel) {
     browser.playlists.prepare_page(true, 0, 20);
     browser.playlists.accept_entries(Page {
         total: 1,
         rows: vec![entry(10, 1, 0)],
     });
-    browser.playlists.select_entry(10, 0);
-    let generation = browser.playlists.entry_generation();
-    let source = crate::gui::playlists::selection::entry_identity(
-        browser.playlists.entries().rows.get(0).unwrap(),
-    );
-    let now = Instant::now();
-    browser.playlists.summaries.rows.refresh_at(now);
+}
+
+#[track_caller]
+fn request_entries(browser: &mut PlaylistModel, id: i64, revisions: QueryRevisions) -> ViewRead {
     browser
-        .playlists
+        .request_playlist_entries(id, 0, 20, revisions, Instant::now())
+        .into_read()
+        .unwrap()
+        .0
+}
+
+fn entries_reply(
+    revisions: QueryRevisions,
+    total: usize,
+    rows: Vec<rivu_protocol::model::PlaylistEntryRow>,
+) -> QueryResponse {
+    QueryResponse {
+        revisions,
+        result: Ok(ViewResponse::PlaylistEntries(Page { total, rows })),
+    }
+}
+
+#[test]
+fn playlist_refresh_deadlines_expire_independently_without_positional_authority() {
+    let mut browser = PlaylistModel::default();
+    browser.select_playlist(1, "one".into(), 0, Instant::now());
+    load_summary(&mut browser, 1);
+    load_entry(&mut browser);
+    let playlists = &mut browser.playlists;
+    playlists.select_entry(10, 0);
+    let generation = playlists.entry_generation();
+    let source =
+        crate::gui::playlists::selection::entry_identity(playlists.entries().rows.get(0).unwrap());
+    let now = Instant::now();
+    playlists.summaries.rows.refresh_at(now);
+    playlists
         .entries
         .rows
         .refresh_at(now + Duration::from_millis(50));
-    let summaries_deadline = browser.playlists.summaries.rows.refresh_deadline().unwrap();
-    let entries_deadline = browser.playlists.entries.rows.refresh_deadline().unwrap();
-    browser
-        .playlists
+    let summaries_deadline = playlists.summaries.rows.refresh_deadline().unwrap();
+    let entries_deadline = playlists.entries.rows.refresh_deadline().unwrap();
+    playlists
         .summaries
         .rows
         .refresh_at(now + Duration::from_millis(100));
-    assert_eq!(
-        browser.playlists.refresh_deadline(),
-        Some(summaries_deadline)
-    );
+    assert_eq!(playlists.refresh_deadline(), Some(summaries_deadline));
     let before = summaries_deadline - Duration::from_nanos(1);
-    assert!(!browser.playlists.expire(before));
-    assert!(
-        browser
-            .playlists
-            .summaries()
-            .rows
-            .display(0, before)
-            .is_some()
-    );
-    assert!(
-        browser
-            .playlists
-            .entries()
-            .rows
-            .display(0, before)
-            .is_some()
-    );
-    assert!(browser.playlists.summaries().rows.get(0).is_none());
-    assert!(browser.playlists.entries().rows.get(0).is_none());
-    assert!(
-        browser
-            .playlists
-            .operation_rows(1, generation, source)
-            .is_empty()
-    );
-    assert_eq!(browser.playlists.selected(), Some(1));
-    assert_eq!(browser.playlists.selected_entry(), Some(10));
-    assert_eq!(browser.playlists.entry_generation(), generation);
+    assert!(!playlists.expire(before));
+    assert!(playlists.summaries().rows.display(0, before).is_some());
+    assert!(playlists.entries().rows.display(0, before).is_some());
+    assert!(playlists.summaries().rows.get(0).is_none());
+    assert!(playlists.entries().rows.get(0).is_none());
+    assert!(playlists.operation_rows(1, generation, source).is_empty());
+    assert_eq!(playlists.selected(), Some(1));
+    assert_eq!(playlists.selected_entry(), Some(10));
+    assert_eq!(playlists.entry_generation(), generation);
 
-    assert!(browser.playlists.expire(summaries_deadline));
+    assert!(playlists.expire(summaries_deadline));
     assert!(
-        browser
-            .playlists
+        playlists
             .summaries()
             .rows
             .display(0, summaries_deadline)
             .is_none()
     );
     assert!(
-        browser
-            .playlists
+        playlists
             .entries()
             .rows
             .display(0, summaries_deadline)
             .is_some()
     );
-    assert_eq!(browser.playlists.refresh_deadline(), Some(entries_deadline));
-    assert!(browser.playlists.expire(entries_deadline));
+    assert_eq!(playlists.refresh_deadline(), Some(entries_deadline));
+    assert!(playlists.expire(entries_deadline));
     assert!(
-        browser
-            .playlists
+        playlists
             .entries()
             .rows
             .display(0, entries_deadline)
             .is_none()
     );
-    assert_eq!(browser.playlists.refresh_deadline(), None);
-    assert!(!browser.playlists.expire(entries_deadline));
+    assert_eq!(playlists.refresh_deadline(), None);
+    assert!(!playlists.expire(entries_deadline));
 }
 
 #[test]
@@ -122,13 +123,16 @@ fn equal_playlist_refresh_restores_current_rows() {
                 ViewRequestKind::Selection => unreachable!(),
             }),
         };
-        let prepared = if kind == ViewRequestKind::Summaries {
-            browser.request_playlist_summaries(0, 20, revisions)
-        } else {
-            browser.request_playlist_entries(1, 0, 20, revisions, now)
+        let complete_page = |browser: &mut PlaylistModel| {
+            let prepared = if kind == ViewRequestKind::Summaries {
+                browser.request_playlist_summaries(0, 20, revisions)
+            } else {
+                browser.request_playlist_entries(1, 0, 20, revisions, now)
+            };
+            let (read, _) = prepared.into_read().unwrap();
+            browser.complete_playlist_read(&read, revisions, response());
         };
-        let (read, _) = prepared.into_read().unwrap();
-        browser.complete_playlist_read(&read, revisions, response());
+        complete_page(&mut browser);
         browser.refresh_playlists(
             now,
             PlaylistRefresh {
@@ -144,13 +148,7 @@ fn equal_playlist_refresh_restores_current_rows() {
             assert!(browser.playlists.entries().rows.get(0).is_none());
             assert!(browser.playlists.entries().rows.display(0, now).is_some());
         }
-        let prepared = if kind == ViewRequestKind::Summaries {
-            browser.request_playlist_summaries(0, 20, revisions)
-        } else {
-            browser.request_playlist_entries(1, 0, 20, revisions, now)
-        };
-        let (read, _) = prepared.into_read().unwrap();
-        browser.complete_playlist_read(&read, revisions, response());
+        complete_page(&mut browser);
         if kind == ViewRequestKind::Summaries {
             assert_eq!(browser.playlists.summaries().rows.get(0).unwrap().id, 1);
         } else {
@@ -165,22 +163,14 @@ fn playlist_identity_changes_clear_retained_display_and_deadlines() {
     let now = Instant::now();
     let mut browser = PlaylistModel::default();
     browser.select_playlist(1, "one".into(), 0, now);
-    browser.playlists.prepare_page(true, 0, 20);
-    browser.playlists.accept_entries(Page {
-        total: 1,
-        rows: vec![entry(10, 1, 0)],
-    });
+    load_entry(&mut browser);
     browser.playlists.prepare_entries(1, now);
     assert!(browser.playlists.entries().rows.display(0, now).is_some());
     browser.search_playlist_entries(Some("new filter".into()));
     assert!(browser.playlists.entries().rows.display(0, now).is_none());
     assert_eq!(browser.playlists.refresh_deadline(), None);
 
-    browser.playlists.prepare_page(false, 0, 20);
-    browser.playlists.accept_summaries(Page {
-        total: 1,
-        rows: vec![summary(1, 1)],
-    });
+    load_summary(&mut browser, 1);
     browser.playlists.invalidate_summaries(now);
     assert!(browser.playlists.summaries().rows.display(0, now).is_some());
     browser.search_playlists(Some("another catalog".into()));
@@ -201,11 +191,7 @@ fn bitrate_revision_retains_identity_counts_viewport_catalog_and_worker() {
     let revisions = previous.query_revisions(&queue, Some(1));
     let current = latest.query_revisions(&queue, Some(1));
     browser.select_playlist(1, "one".into(), 0, Instant::now());
-    browser.playlists.prepare_page(false, 0, 20);
-    browser.playlists.accept_summaries(Page {
-        total: 1,
-        rows: vec![summary(1, 100)],
-    });
+    load_summary(&mut browser, 100);
     browser.playlists.prepare_page(true, 0, 20);
     browser.playlists.accept_entries(Page {
         total: 100,
@@ -254,13 +240,7 @@ fn bitrate_revision_retains_identity_counts_viewport_catalog_and_worker() {
     browser.complete_playlist_read(
         &old,
         current,
-        QueryResponse {
-            revisions,
-            result: Ok(ViewResponse::PlaylistEntries(Page {
-                total: 100,
-                rows: vec![entry(12, 1, 40)],
-            })),
-        },
+        entries_reply(revisions, 100, vec![entry(12, 1, 40)]),
     );
     assert!(browser.playlists.entries().rows.get(40).is_none());
     let (replacement, _) = browser
@@ -278,20 +258,11 @@ fn playlist_payload_rejects_stale_bitrate_and_accepts_current_reply() {
         bitrate: 1,
         ..QueryRevisions::default()
     };
-    let (read, _) = browser
-        .request_playlist_entries(1, 0, 20, revisions, Instant::now())
-        .into_read()
-        .unwrap();
+    let read = request_entries(&mut browser, 1, revisions);
     browser.complete_playlist_read(
         &read,
         revisions,
-        QueryResponse {
-            revisions: QueryRevisions::default(),
-            result: Ok(ViewResponse::PlaylistEntries(Page {
-                total: 100,
-                rows: vec![entry(10, 1, 0)],
-            })),
-        },
+        entries_reply(QueryRevisions::default(), 100, vec![entry(10, 1, 0)]),
     );
     assert!(browser.playlists.entries().rows.get(0).is_none());
     assert!(
@@ -306,24 +277,11 @@ fn playlist_payload_rejects_stale_bitrate_and_accepts_current_reply() {
             .into_read()
             .is_none()
     );
-    let (read, _) = browser
-        .request_playlist_entries(1, 0, 20, revisions, Instant::now())
-        .into_read()
-        .unwrap();
+    let read = request_entries(&mut browser, 1, revisions);
     let mut row = entry(10, 1, 0);
     row.bitrate_bps = Some(192_000);
     row.bitrate_exact = true;
-    browser.complete_playlist_read(
-        &read,
-        revisions,
-        QueryResponse {
-            revisions,
-            result: Ok(ViewResponse::PlaylistEntries(Page {
-                total: 100,
-                rows: vec![row],
-            })),
-        },
-    );
+    browser.complete_playlist_read(&read, revisions, entries_reply(revisions, 100, vec![row]));
     let loaded = browser.playlists.entries().rows.get(0).unwrap();
     assert_eq!(loaded.bitrate_bps, Some(192_000));
     assert!(loaded.bitrate_exact);
@@ -343,27 +301,71 @@ fn lookup_success(revisions: QueryRevisions, id: i64, count: usize) -> QueryResp
     }
 }
 
-#[test]
-fn failed_summary_parks_until_explicit_retry_and_recovers_in_place() {
-    let mut browser = PlaylistModel::default();
-    let revisions = QueryRevisions::default();
-    browser.select_playlist(41, "one".into(), 0, Instant::now());
-    let (read, _) = browser
+#[track_caller]
+fn lookup(browser: &mut PlaylistModel, revisions: QueryRevisions) -> ViewRead {
+    browser
         .prepare_playlist_lookup(revisions)
         .into_read()
-        .unwrap();
+        .unwrap()
+        .0
+}
+
+#[track_caller]
+fn start_lookup(revisions: QueryRevisions) -> (PlaylistModel, ViewRead) {
+    let mut browser = PlaylistModel::default();
+    browser.select_playlist(41, "one".into(), 0, Instant::now());
+    let read = lookup(&mut browser, revisions);
+    (browser, read)
+}
+
+#[track_caller]
+fn assert_no_lookup(browser: &mut PlaylistModel, revisions: QueryRevisions) {
+    assert!(
+        browser
+            .prepare_playlist_lookup(revisions)
+            .into_read()
+            .is_none()
+    );
+}
+
+fn refresh_catalog(browser: &mut PlaylistModel) {
+    browser.refresh_playlists(
+        Instant::now(),
+        PlaylistRefresh {
+            summaries: true,
+            entries: false,
+            entry_payload_only: false,
+        },
+    );
+}
+
+fn accept_catalog_row(
+    browser: &mut PlaylistModel,
+    revisions: QueryRevisions,
+    total: usize,
+    row: rivu_protocol::model::PlaylistSummary,
+) {
+    browser.playlists.prepare_page(false, 0, 20);
+    browser.accept_playlist_summaries(
+        Page {
+            total,
+            rows: vec![row],
+        },
+        revisions,
+    );
+}
+
+#[test]
+fn failed_summary_parks_until_explicit_retry_and_recovers_in_place() {
+    let revisions = QueryRevisions::default();
+    let (mut browser, read) = start_lookup(revisions);
     assert_eq!(
         browser.complete_playlist_read(&read, revisions, lookup_error(revisions, "offline")),
         Some("offline".into())
     );
     let (key, _) = browser.playlist_lookup_failure().unwrap();
     for _ in 0..3 {
-        assert!(
-            browser
-                .prepare_playlist_lookup(revisions)
-                .into_read()
-                .is_none()
-        );
+        assert_no_lookup(&mut browser, revisions);
         assert!(!browser.view_pending(ViewRequestKind::Selection));
     }
     browser.search_playlist_entries(Some("song".into()));
@@ -380,12 +382,7 @@ fn failed_summary_parks_until_explicit_retry_and_recovers_in_place() {
         .unwrap();
     assert_ne!(retry.generation, read.generation);
     assert_eq!(browser.playlist_lookup_failure(), None);
-    assert!(
-        browser
-            .prepare_playlist_lookup(revisions)
-            .into_read()
-            .is_none()
-    );
+    assert_no_lookup(&mut browser, revisions);
     assert!(
         browser
             .retry_playlist_lookup(key, revisions)
@@ -401,21 +398,11 @@ fn failed_summary_parks_until_explicit_retry_and_recovers_in_place() {
 
 #[test]
 fn timed_out_summary_retry_waits_for_original_worker_and_ignores_late_results() {
-    let mut browser = PlaylistModel::default();
     let revisions = QueryRevisions::default();
-    browser.select_playlist(41, "one".into(), 0, Instant::now());
-    let (old, _) = browser
-        .prepare_playlist_lookup(revisions)
-        .into_read()
-        .unwrap();
+    let (mut browser, old) = start_lookup(revisions);
     browser.timeout_playlist_read(&old, revisions, lookup_error(revisions, "timeout"));
     let key = browser.playlist_lookup_failure().unwrap().0;
-    assert!(
-        browser
-            .prepare_playlist_lookup(revisions)
-            .into_read()
-            .is_none()
-    );
+    assert_no_lookup(&mut browser, revisions);
     let queued = browser.retry_playlist_lookup(key, revisions);
     let generation = queued.pending_generation().unwrap();
     assert!(queued.into_read().is_none());
@@ -444,27 +431,15 @@ fn timed_out_summary_retry_waits_for_original_worker_and_ignores_late_results() 
 
 #[test]
 fn summary_revision_rejects_old_retry_and_old_timeout_cannot_replace_new_failure() {
-    let mut browser = PlaylistModel::default();
     let revisions = QueryRevisions::default();
-    browser.select_playlist(41, "one".into(), 0, Instant::now());
-    let (old, _) = browser
-        .prepare_playlist_lookup(revisions)
-        .into_read()
-        .unwrap();
+    let (mut browser, old) = start_lookup(revisions);
     browser.timeout_playlist_read(&old, revisions, lookup_error(revisions, "old timeout"));
     let old_key = browser.playlist_lookup_failure().unwrap().0;
     let current = QueryRevisions {
         playlist: 1,
         ..revisions
     };
-    browser.refresh_playlists(
-        Instant::now(),
-        PlaylistRefresh {
-            summaries: true,
-            entries: false,
-            entry_payload_only: false,
-        },
-    );
+    refresh_catalog(&mut browser);
     assert_eq!(browser.playlist_lookup_failure(), None);
     let obsolete_retry = browser.retry_playlist_lookup(old_key, current);
     assert!(obsolete_retry.into_read().is_none());
@@ -492,60 +467,28 @@ fn summary_revision_rejects_old_retry_and_old_timeout_cannot_replace_new_failure
             .is_none()
     );
     assert!(!browser.view_pending(ViewRequestKind::Selection));
-    assert!(
-        browser
-            .prepare_playlist_lookup(current)
-            .into_read()
-            .is_none()
-    );
+    assert_no_lookup(&mut browser, current);
 }
 
 #[test]
 fn current_catalog_page_restores_summary_without_cancelling_retry() {
-    let mut browser = PlaylistModel::default();
     let revisions = QueryRevisions::default();
-    browser.select_playlist(41, "one".into(), 0, Instant::now());
-    let (read, _) = browser
-        .prepare_playlist_lookup(revisions)
-        .into_read()
-        .unwrap();
+    let (mut browser, read) = start_lookup(revisions);
     browser.complete_playlist_read(&read, revisions, lookup_error(revisions, "offline"));
-    browser.playlists.prepare_page(false, 0, 20);
-    browser.accept_playlist_summaries(
-        Page {
-            total: 1,
-            rows: vec![summary(41, 5)],
-        },
-        revisions,
-    );
+    accept_catalog_row(&mut browser, revisions, 1, summary(41, 5));
     assert_eq!(browser.playlists.selected_total(), Some(5));
     assert_eq!(browser.playlist_lookup_failure(), None);
-    assert!(
-        browser
-            .prepare_playlist_lookup(revisions)
-            .into_read()
-            .is_none()
-    );
+    assert_no_lookup(&mut browser, revisions);
 
     browser.cancel_playlist_read(ViewRequestKind::Selection);
-    let (read, _) = browser
-        .prepare_playlist_lookup(revisions)
-        .into_read()
-        .unwrap();
+    let read = lookup(&mut browser, revisions);
     browser.complete_playlist_read(&read, revisions, lookup_error(revisions, "offline"));
     let key = browser.playlist_lookup_failure().unwrap().0;
     let (retry, _) = browser
         .retry_playlist_lookup(key, revisions)
         .into_read()
         .unwrap();
-    browser.playlists.prepare_page(false, 0, 20);
-    browser.accept_playlist_summaries(
-        Page {
-            total: 1,
-            rows: vec![summary(41, 8)],
-        },
-        revisions,
-    );
+    accept_catalog_row(&mut browser, revisions, 1, summary(41, 8));
     assert_eq!(browser.playlists.selected_total(), Some(8));
     assert!(browser.playlist_read_current(&retry, revisions));
     browser.complete_playlist_read(&retry, revisions, lookup_success(revisions, 41, 8));
@@ -559,52 +502,21 @@ fn catalog_revision_makes_count_unknown_until_selected_summary_is_current() {
     browser.select_playlist(41, "one".into(), 0, Instant::now());
     browser.accept_playlist_lookup(41, Some(summary(41, 0)));
     assert_eq!(browser.playlists.selected_total(), Some(0));
-    browser.refresh_playlists(
-        Instant::now(),
-        PlaylistRefresh {
-            summaries: true,
-            entries: false,
-            entry_payload_only: false,
-        },
-    );
+    refresh_catalog(&mut browser);
     assert_eq!(browser.playlists.selected_total(), None);
-    browser.playlists.prepare_page(false, 0, 20);
-    browser.accept_playlist_summaries(
-        Page {
-            total: 2,
-            rows: vec![summary(1, 4)],
-        },
-        revisions,
-    );
+    accept_catalog_row(&mut browser, revisions, 2, summary(1, 4));
     assert_eq!(browser.playlists.selected_total(), None);
-    let (read, _) = browser
-        .prepare_playlist_lookup(revisions)
-        .into_read()
-        .unwrap();
+    let read = lookup(&mut browser, revisions);
     browser.complete_playlist_read(&read, revisions, lookup_error(revisions, "offline"));
     assert_eq!(browser.playlists.selected_total(), None);
     let failure = browser.playlist_lookup_failure().unwrap().0;
-    browser.playlists.prepare_page(false, 0, 20);
-    browser.accept_playlist_summaries(
-        Page {
-            total: 2,
-            rows: vec![summary(1, 4)],
-        },
-        revisions,
-    );
+    accept_catalog_row(&mut browser, revisions, 2, summary(1, 4));
     assert_eq!(browser.playlists.selected_total(), None);
     assert_eq!(
         browser.playlist_lookup_failure(),
         Some((failure, "offline"))
     );
-    browser.playlists.prepare_page(false, 0, 20);
-    browser.accept_playlist_summaries(
-        Page {
-            total: 2,
-            rows: vec![summary(41, 9)],
-        },
-        revisions,
-    );
+    accept_catalog_row(&mut browser, revisions, 2, summary(41, 9));
     assert_eq!(browser.playlists.selected_total(), Some(9));
     assert_eq!(browser.playlist_lookup_failure(), None);
 }
@@ -612,13 +524,8 @@ fn catalog_revision_makes_count_unknown_until_selected_summary_is_current() {
 #[test]
 fn selection_cancellation_change_and_removal_clear_summary_failure() {
     for action in 0..3 {
-        let mut browser = PlaylistModel::default();
         let revisions = QueryRevisions::default();
-        browser.select_playlist(41, "one".into(), 0, Instant::now());
-        let (read, _) = browser
-            .prepare_playlist_lookup(revisions)
-            .into_read()
-            .unwrap();
+        let (mut browser, read) = start_lookup(revisions);
         browser.complete_playlist_read(&read, revisions, lookup_error(revisions, "offline"));
         let key = browser.playlist_lookup_failure().unwrap().0;
         match action {
@@ -664,12 +571,7 @@ fn view_timeout_publishes_once_and_retains_every_lane_until_retirement() {
             ViewRequestKind::Selection => browser.prepare_playlist_lookup(revisions),
         };
         let (read, _) = prepared.into_read().unwrap();
-        let timeout = || QueryResponse {
-            revisions,
-            result: Err(rivu_protocol::response::QueryError::Message(
-                "timeout".into(),
-            )),
-        };
+        let timeout = || lookup_error(revisions, "timeout");
         assert_eq!(
             browser.timeout_playlist_read(&read, revisions, timeout()),
             Some("timeout".into())
@@ -721,16 +623,8 @@ fn obsolete_view_timeout_and_final_return_preserve_latest_queued_demand() {
     let mut browser = PlaylistModel::default();
     let revisions = QueryRevisions::default();
     browser.select_playlist(1, "one".into(), 0, Instant::now());
-    let (read, _) = browser
-        .request_playlist_entries(1, 0, 20, revisions, Instant::now())
-        .into_read()
-        .unwrap();
-    let timeout = || QueryResponse {
-        revisions,
-        result: Err(rivu_protocol::response::QueryError::Message(
-            "timeout".into(),
-        )),
-    };
+    let read = request_entries(&mut browser, 1, revisions);
+    let timeout = || lookup_error(revisions, "timeout");
     assert_eq!(
         browser.timeout_playlist_read(&read, revisions, timeout()),
         Some("timeout".into())
@@ -764,10 +658,7 @@ fn search_replacement_keeps_worker_and_rejects_old_completion() {
     let mut browser = PlaylistModel::default();
     let revisions = QueryRevisions::default();
     browser.select_playlist(1, "one".into(), 0, Instant::now());
-    let (old, _) = browser
-        .request_playlist_entries(1, 0, 20, revisions, Instant::now())
-        .into_read()
-        .unwrap();
+    let old = request_entries(&mut browser, 1, revisions);
     browser.search_playlist_entries(Some("new".into()));
     assert!(
         browser
@@ -785,17 +676,7 @@ fn search_replacement_keeps_worker_and_rejects_old_completion() {
     let still_queued = browser.demand_playlist_entries(0..1, 20, revisions);
     assert_eq!(still_queued.pending_generation(), Some(queued_generation));
     assert!(still_queued.into_read().is_none());
-    browser.complete_playlist_read(
-        &old,
-        revisions,
-        QueryResponse {
-            revisions,
-            result: Ok(ViewResponse::PlaylistEntries(rivu_protocol::model::Page {
-                total: 0,
-                rows: Vec::new(),
-            })),
-        },
-    );
+    browser.complete_playlist_read(&old, revisions, entries_reply(revisions, 0, vec![]));
     assert!(browser.view_pending(ViewRequestKind::Entries));
     assert_eq!(browser.playlists.entries().rows.total(), None);
     let (replacement, _) = browser
@@ -803,17 +684,7 @@ fn search_replacement_keeps_worker_and_rejects_old_completion() {
         .into_read()
         .unwrap();
     assert_eq!(replacement.generation, queued_generation);
-    browser.complete_playlist_read(
-        &replacement,
-        revisions,
-        QueryResponse {
-            revisions,
-            result: Ok(ViewResponse::PlaylistEntries(rivu_protocol::model::Page {
-                total: 0,
-                rows: Vec::new(),
-            })),
-        },
-    );
+    browser.complete_playlist_read(&replacement, revisions, entries_reply(revisions, 0, vec![]));
     assert!(!browser.view_pending(ViewRequestKind::Entries));
     assert_eq!(browser.playlists.entries().rows.total(), Some(0));
     assert_eq!(browser.playlists.selected(), Some(1));
@@ -830,14 +701,8 @@ fn page_resize_preserves_lookup_and_stale_completion_releases_page_reservation()
         ..Default::default()
     };
     browser.select_playlist(1, "one".into(), 0, Instant::now());
-    let (lookup, _) = browser
-        .prepare_playlist_lookup(revisions)
-        .into_read()
-        .unwrap();
-    let (page, _) = browser
-        .request_playlist_entries(1, 0, 20, revisions, Instant::now())
-        .into_read()
-        .unwrap();
+    let lookup = lookup(&mut browser, revisions);
+    let page = request_entries(&mut browser, 1, revisions);
     browser.configure_page_size(40);
     assert!(browser.playlist_read_current(&lookup, revisions));
     assert!(
@@ -862,13 +727,7 @@ fn page_resize_preserves_lookup_and_stale_completion_releases_page_reservation()
     browser.complete_playlist_read(
         &page,
         changed,
-        QueryResponse {
-            revisions,
-            result: Ok(ViewResponse::PlaylistEntries(Page {
-                total: 100,
-                rows: vec![entry(10, 1, 0)],
-            })),
-        },
+        entries_reply(revisions, 100, vec![entry(10, 1, 0)]),
     );
     assert!(browser.playlists.entries().rows.get(0).is_none());
     assert_eq!(browser.playlists.entries().rows.total(), None);
@@ -946,23 +805,18 @@ fn playlist_replacement_and_hidden_reopen_preserve_remaining_quiet_interval() {
     };
     let revisions = Default::default();
     let mut requests = ViewRequests::default();
-    let (_, retired) = requests
-        .prepare_view(kind, query(0), false, revisions, 0, start)
-        .into_read()
-        .unwrap();
-    assert!(
-        requests
-            .prepare_view(
-                kind,
-                query(20),
-                false,
-                revisions,
-                0,
-                start + Duration::from_millis(20),
-            )
-            .into_read()
-            .is_none()
-    );
+    let request = |requests: &mut ViewRequests, offset, millis| {
+        requests.prepare_view(
+            kind,
+            query(offset),
+            false,
+            revisions,
+            0,
+            start + Duration::from_millis(millis),
+        )
+    };
+    let (_, retired) = request(&mut requests, 0, 0).into_read().unwrap();
+    assert!(request(&mut requests, 20, 20).into_read().is_none());
     assert!(!retired.is_current());
     assert!(requests.slot_mut(kind).release_worker());
     let (read, _) = requests
@@ -975,31 +829,11 @@ fn playlist_replacement_and_hidden_reopen_preserve_remaining_quiet_interval() {
     requests.slot_mut(kind).cancel();
     assert!(requests.slot(kind).worker_active);
     assert!(requests.slot_mut(kind).release_worker());
-    let (read, _) = requests
-        .prepare_view(
-            kind,
-            query(20),
-            false,
-            revisions,
-            0,
-            start + Duration::from_millis(60),
-        )
-        .into_read()
-        .unwrap();
+    let (read, _) = request(&mut requests, 20, 60).into_read().unwrap();
     assert_eq!(read.delay, Duration::from_millis(40));
     requests.slot_mut(kind).cancel();
     assert!(requests.slot_mut(kind).release_worker());
-    let (read, _) = requests
-        .prepare_view(
-            kind,
-            query(20),
-            false,
-            revisions,
-            0,
-            start + Duration::from_millis(150),
-        )
-        .into_read()
-        .unwrap();
+    let (read, _) = request(&mut requests, 20, 150).into_read().unwrap();
     assert_eq!(read.delay, Duration::ZERO);
 }
 
@@ -1007,7 +841,7 @@ fn playlist_replacement_and_hidden_reopen_preserve_remaining_quiet_interval() {
 fn playlist_freshness_and_identity_changes_establish_new_quiet_deadlines() {
     let start = Instant::now();
     let kind = ViewRequestKind::Entries;
-    let query = Query::PlaylistEntries {
+    let query = || Query::PlaylistEntries {
         query: None,
         playlist_id: 1,
         offset: 0,
@@ -1015,39 +849,30 @@ fn playlist_freshness_and_identity_changes_establish_new_quiet_deadlines() {
     };
     let mut requests = ViewRequests::default();
     let revisions = Default::default();
-    requests
-        .prepare_view(kind, query.clone(), false, revisions, 1, start)
-        .into_read()
-        .unwrap();
+    let request = |requests: &mut ViewRequests, revisions, generation, millis| {
+        requests
+            .prepare_view(
+                kind,
+                query(),
+                false,
+                revisions,
+                generation,
+                start + Duration::from_millis(millis),
+            )
+            .into_read()
+            .unwrap()
+            .0
+    };
+    request(&mut requests, revisions, 1, 0);
     assert!(requests.slot_mut(kind).release_worker());
     let revisions = QueryRevisions {
         library: 1,
         ..revisions
     };
-    let (read, _) = requests
-        .prepare_view(
-            kind,
-            query.clone(),
-            false,
-            revisions,
-            1,
-            start + Duration::from_millis(100),
-        )
-        .into_read()
-        .unwrap();
+    let read = request(&mut requests, revisions, 1, 100);
     assert_eq!(read.delay, Duration::from_millis(80));
     assert!(requests.slot_mut(kind).release_worker());
-    let (read, _) = requests
-        .prepare_view(
-            kind,
-            query,
-            false,
-            revisions,
-            2,
-            start + Duration::from_millis(200),
-        )
-        .into_read()
-        .unwrap();
+    let read = request(&mut requests, revisions, 2, 200);
     assert_eq!(read.delay, Duration::from_millis(80));
 }
 
@@ -1125,10 +950,7 @@ fn queued_dispatch_rechecks_freshness_without_renewing_unchanged_intent() {
     // cannot replace a just-dispatched lookup with another logical request.
     let mut browser = PlaylistModel::default();
     browser.select_playlist(1, "one".into(), 0, Instant::now());
-    let (old, _) = browser
-        .prepare_playlist_lookup(revisions)
-        .into_read()
-        .unwrap();
+    let old = lookup(&mut browser, revisions);
     browser.cancel_playlist_read(ViewRequestKind::Selection);
     let queued = browser.prepare_playlist_lookup(revisions);
     assert!(queued.into_read().is_none());
@@ -1229,18 +1051,9 @@ fn empty_playlist_completion_ends_loading_and_failed_refresh_stays_retryable() {
     let mut browser = PlaylistModel::default();
     let revisions = QueryRevisions::default();
     let kind = ViewRequestKind::Entries;
-    let empty = || QueryResponse {
-        revisions,
-        result: Ok(ViewResponse::PlaylistEntries(rivu_protocol::model::Page {
-            total: 0,
-            rows: Vec::new(),
-        })),
-    };
+    let empty = || entries_reply(revisions, 0, vec![]);
     browser.select_playlist(41, "empty".into(), 0, Instant::now());
-    let (read, _) = browser
-        .request_playlist_entries(41, 0, 20, revisions, Instant::now())
-        .into_read()
-        .unwrap();
+    let read = request_entries(&mut browser, 41, revisions);
     assert_eq!(browser.playlists.entries().rows.len(), 1);
     assert!(browser.view_pending(kind));
 
@@ -1272,13 +1085,8 @@ fn empty_playlist_completion_ends_loading_and_failed_refresh_stays_retryable() {
         browser.complete_playlist_read(
             &read,
             revisions,
-            QueryResponse {
-                // Transport failures lack the playlist-local revision scope.
-                revisions: QueryRevisions::default(),
-                result: Err(rivu_protocol::response::QueryError::Message(
-                    "unavailable".into()
-                )),
-            }
+            // Transport failures lack the playlist-local revision scope.
+            lookup_error(QueryRevisions::default(), "unavailable"),
         ),
         Some("unavailable".into())
     );
@@ -1309,14 +1117,8 @@ fn empty_catalog_releases_selected_playlist_and_pending_entry_requests() {
     let mut browser = PlaylistModel::default();
     let revisions = QueryRevisions::default();
     browser.select_playlist(41, "deleted".into(), 0, Instant::now());
-    let (lookup, _) = browser
-        .prepare_playlist_lookup(revisions)
-        .into_read()
-        .unwrap();
-    let (entries, _) = browser
-        .request_playlist_entries(41, 0, 20, revisions, Instant::now())
-        .into_read()
-        .unwrap();
+    let lookup = lookup(&mut browser, revisions);
+    let entries = request_entries(&mut browser, 41, revisions);
     let (catalog, _) = browser
         .request_playlist_summaries(0, 20, revisions)
         .into_read()

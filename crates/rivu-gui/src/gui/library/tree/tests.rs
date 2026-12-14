@@ -173,10 +173,7 @@ fn bitrate_track(id: i64) -> DirectoryRow {
 fn bitrate_change_reloads_track_pages_preserving_mixed_rows_and_geometry() {
     let mut tree = DirectoryTree::default();
     tree.configure_page_size(2);
-    let forest = branch("");
-    let root = branch("/a");
-    accept(&mut tree, &forest, 0, 1, &["/a"], 1);
-    tree.expand(&root);
+    let (_, root) = expand_root(&mut tree);
     tree.begin(root.clone(), 0, 2);
     assert!(tree.accept(
         &root,
@@ -305,6 +302,14 @@ fn forest_tail_changes_preserve_root_pages_focus_and_cancel_removed_other_demand
     assert!(tree.cached_rows(&forest, 0..2).is_some());
     assert!(!tree.accept(&other, 2, page(&[], 0), Instant::now()));
     assert!(!tree.sync_forest(&roots, false, Instant::now()));
+}
+
+fn expand_root(tree: &mut DirectoryTree) -> (TreeBranch, TreeBranch) {
+    let forest = branch("");
+    let root = branch("/a");
+    accept(tree, &forest, 0, 1, &["/a"], 1);
+    tree.expand(&root);
+    (forest, root)
 }
 
 fn branch(path: &str) -> TreeBranch {
@@ -562,10 +567,7 @@ fn first_request_initializes_placeholder_and_empty_forest_reloads_after_invalida
 fn request_status_retry_and_generation_preserve_selection_and_navigation_projection() {
     for empty in [false, true] {
         let mut tree = DirectoryTree::default();
-        let forest = branch("");
-        let root = branch("/a");
-        accept(&mut tree, &forest, 0, 1, &["/a"], 1);
-        tree.expand(&root);
+        let (_, root) = expand_root(&mut tree);
         let node = super::super::LibraryNode::Directory(std::sync::Arc::from(Path::new("/a")));
         tree.focus_selection(&node, 0);
         tree.defer_selection(1);
@@ -636,8 +638,7 @@ fn request_status_retry_and_generation_preserve_selection_and_navigation_project
 fn nested_revision_retry_relocation_and_collapse_keep_correct_ancestry() {
     let mut tree = DirectoryTree::default();
     tree.configure_page_size(1);
-    accept(&mut tree, &branch(""), 0, 1, &["/a"], 1);
-    tree.expand(&branch("/a"));
+    expand_root(&mut tree);
     accept(&mut tree, &branch("/a"), 0, 2, &["/a/b"], 3);
     tree.expand(&branch("/a/b"));
     accept(&mut tree, &branch("/a/b"), 0, 3, &["/a/b/leaf"], 2);
@@ -680,10 +681,7 @@ fn nested_revision_retry_relocation_and_collapse_keep_correct_ancestry() {
 fn invalidated_empty_branches_reload_on_visibility_and_settle_without_requerying() {
     for collapsed in [false, true] {
         let mut tree = DirectoryTree::default();
-        let forest = branch("");
-        let root = branch("/a");
-        accept(&mut tree, &forest, 0, 1, &["/a"], 1);
-        tree.expand(&root);
+        let (forest, root) = expand_root(&mut tree);
         accept(&mut tree, &root, 0, 2, &[], 0);
         if collapsed {
             tree.collapse(&root);
@@ -805,8 +803,7 @@ fn stale_failed_and_collapsed_responses_do_not_retry_or_apply() {
 #[test]
 fn revision_reattaches_expanded_paths_at_their_new_positions() {
     let mut tree = DirectoryTree::default();
-    accept(&mut tree, &branch(""), 0, 1, &["/a"], 1);
-    tree.expand(&branch("/a"));
+    expand_root(&mut tree);
     accept(&mut tree, &branch("/a"), 0, 2, &["/a/x", "/a/y"], 2);
     tree.expand(&branch("/a/x"));
     tree.invalidate();
@@ -974,8 +971,7 @@ fn revision_preserves_deep_geometry_and_selected_position_until_revalidated() {
 fn refreshed_expanded_identity_moves_without_duplicate_old_anchor() {
     let mut tree = DirectoryTree::default();
     tree.configure_page_size(1);
-    accept(&mut tree, &branch(""), 0, 1, &["/a"], 1);
-    tree.expand(&branch("/a"));
+    expand_root(&mut tree);
     accept(&mut tree, &branch("/a"), 0, 2, &["/a/x"], 3);
     tree.expand(&branch("/a/x"));
     accept(&mut tree, &branch("/a/x"), 0, 3, &["/a/x/child"], 100);
@@ -1072,8 +1068,7 @@ fn overlapping_roots_have_independent_expansion_requests_and_collapse() {
 fn sparse_preorder_range_plan_crosses_evicted_pages_and_expanded_branches() {
     let mut tree = DirectoryTree::default();
     tree.configure_page_size(1);
-    accept(&mut tree, &branch(""), 0, 1, &["/a"], 1);
-    tree.expand(&branch("/a"));
+    expand_root(&mut tree);
     accept(&mut tree, &branch("/a"), 0, 2, &["/a/nested"], 40);
     tree.expand(&branch("/a/nested"));
     accept(
@@ -1210,10 +1205,7 @@ fn focused_overlapping_occurrence_drives_keyboard_parent_and_survives_other_root
 fn branch_lifecycle_collapsed_visits_release_bookkeeping_and_reject_late_responses() {
     let mut tree = DirectoryTree::default();
     tree.configure_page_size(1);
-    let forest = branch("");
-    let root = branch("/a");
-    accept(&mut tree, &forest, 0, 1, &["/a"], 1);
-    tree.expand(&root);
+    let (_, root) = expand_root(&mut tree);
     for index in 0..128 {
         let path = format!("/a/visited-{index}");
         let child = branch(&path);
@@ -1424,10 +1416,7 @@ fn viewport_and_selection_peaks_release_sparse_capacity() {
 fn verified_or_collapsed_ancestry_releases_stale_position_capacity() {
     for collapse in [false, true] {
         let mut tree = DirectoryTree::default();
-        let forest = branch("");
-        let root = branch("/a");
-        accept(&mut tree, &forest, 0, 1, &["/a"], 1);
-        tree.expand(&root);
+        let (_, root) = expand_root(&mut tree);
         let paths = (0..128)
             .map(|index| format!("/a/{index}"))
             .collect::<Vec<_>>();

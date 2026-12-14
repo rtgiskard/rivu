@@ -725,12 +725,7 @@ mod tests {
                     cx,
                 );
                 window.dispatch_event(
-                    MouseMoveEvent {
-                        position: point(px(194.), px(50.)),
-                        pressed_button: Some(MouseButton::Left),
-                        ..Default::default()
-                    }
-                    .to_platform_input(),
+                    crate::test_events::left_drag(point(px(194.), px(50.))).to_platform_input(),
                     cx,
                 );
             })
@@ -761,12 +756,7 @@ mod tests {
             }
             cx.update_window(handle, |_, window, cx| {
                 window.dispatch_event(
-                    MouseMoveEvent {
-                        position: point(px(100.), px(150.)),
-                        pressed_button: Some(MouseButton::Left),
-                        ..Default::default()
-                    }
-                    .to_platform_input(),
+                    crate::test_events::left_drag(point(px(100.), px(150.))).to_platform_input(),
                     cx,
                 );
             })
@@ -789,12 +779,7 @@ mod tests {
                     cx,
                 );
                 window.dispatch_event(
-                    MouseMoveEvent {
-                        position: point(px(194.), px(80.)),
-                        pressed_button: Some(MouseButton::Left),
-                        ..Default::default()
-                    }
-                    .to_platform_input(),
+                    crate::test_events::left_drag(point(px(194.), px(80.))).to_platform_input(),
                     cx,
                 );
             })

@@ -5,9 +5,7 @@ use rivu_protocol::model::Page;
 #[test]
 fn refresh_wake_expires_each_listing_at_its_original_deadline() {
     let now = Instant::now();
-    let mut model = AlbumModel::default();
-    model.sync(true, QueryRevisions::default(), 2, now);
-    model.select(Some(key("A")), now);
+    let mut model = listing(true, now);
     model.albums.begin(0, ALBUM_PAGE);
     model.albums.accept(Page {
         total: 1,
@@ -72,11 +70,7 @@ fn equal_refresh_restores_authority_without_republishing_visual_changes() {
                     // Bitrate refreshes member payloads only, never cards.
                     continue;
                 }
-                let mut model = AlbumModel::default();
-                model.sync(true, QueryRevisions::default(), 2, now);
-                if tracks {
-                    model.select(Some(key("A")), now);
-                }
+                let mut model = listing(tracks, now);
                 let reply = |revisions, id| QueryResponse {
                     revisions,
                     result: Ok(if tracks {
@@ -284,6 +278,15 @@ fn obsolete_pages_park_until_fresh_authority_or_retry_without_releasing_worker()
             }
         }
     }
+}
+
+fn listing(show_tracks: bool, now: Instant) -> AlbumModel {
+    let mut model = AlbumModel::default();
+    model.sync(true, QueryRevisions::default(), 2, now);
+    if show_tracks {
+        model.select(Some(key("A")), now);
+    }
+    model
 }
 
 fn key(title: &str) -> AlbumKey {
@@ -505,11 +508,7 @@ fn bitrate_revision_preserves_empty_counts_without_bootstrapping_either_listing(
     let now = Instant::now();
     for tracks in [false, true] {
         for filtered in [false, true] {
-            let mut model = AlbumModel::default();
-            model.sync(true, QueryRevisions::default(), 2, now);
-            if tracks {
-                model.select(Some(key("A")), now);
-            }
+            let mut model = listing(tracks, now);
             let unfiltered = model.prepare().unwrap();
             finish(&mut model, unfiltered, if filtered { 10 } else { 0 }, now);
             if filtered {
@@ -562,8 +561,7 @@ fn bitrate_revision_preserves_empty_counts_without_bootstrapping_either_listing(
 fn stale_bitrate_delivery_rejects_member_rows_but_accepts_unchanged_cards() {
     let now = Instant::now();
     for tracks in [false, true] {
-        let mut model = AlbumModel::default();
-        model.sync(true, QueryRevisions::default(), 2, now);
+        let mut model = listing(false, now);
         if tracks {
             model.select(Some(key("A")), now);
             model.set_tracks_query(Some("needle".into()), now);
@@ -608,11 +606,7 @@ fn stale_bitrate_delivery_rejects_member_rows_but_accepts_unchanged_cards() {
 fn viewport_changed_during_page_load_drives_the_next_request() {
     let now = Instant::now();
     for tracks in [false, true] {
-        let mut model = AlbumModel::default();
-        model.sync(true, QueryRevisions::default(), 2, now);
-        if tracks {
-            model.select(Some(key("A")), now);
-        }
+        let mut model = listing(tracks, now);
         let first = model.prepare().unwrap();
         if tracks {
             assert!(model.demand_tracks(80..82, model.generation()));
@@ -632,11 +626,7 @@ fn viewport_changed_during_page_load_drives_the_next_request() {
 fn hidden_bitrate_revision_preserves_viewport_and_physical_slot_until_delivery() {
     let now = Instant::now();
     for tracks in [false, true] {
-        let mut model = AlbumModel::default();
-        model.sync(true, QueryRevisions::default(), 2, now);
-        if tracks {
-            model.select(Some(key("A")), now);
-        }
+        let mut model = listing(tracks, now);
         let first = model.prepare().unwrap();
         finish(&mut model, first, 100, now);
         if tracks {
@@ -684,8 +674,7 @@ fn hidden_bitrate_revision_preserves_viewport_and_physical_slot_until_delivery()
 fn timed_out_page_keeps_slot_and_never_publishes_late_rows_or_counts() {
     let now = Instant::now();
     for replacement in [false, true] {
-        let mut model = AlbumModel::default();
-        model.sync(true, QueryRevisions::default(), 2, now);
+        let mut model = listing(false, now);
         let first = model.prepare().unwrap();
         model.timeout(
             &first.query,
@@ -718,8 +707,7 @@ fn timed_out_page_keeps_slot_and_never_publishes_late_rows_or_counts() {
 fn cancellation_retains_physical_slot_until_obsolete_delivery() {
     let now = Instant::now();
     for transition in 0..3 {
-        let mut model = AlbumModel::default();
-        model.sync(true, QueryRevisions::default(), 2, now);
+        let mut model = listing(false, now);
         let request = model.prepare().unwrap();
         match transition {
             0 => {
@@ -853,11 +841,7 @@ fn page_retry_preserves_successful_rows_and_count() {
 fn listing_count_follows_current_search_and_clearing() {
     let now = Instant::now();
     for tracks in [false, true] {
-        let mut model = AlbumModel::default();
-        model.sync(true, QueryRevisions::default(), 2, now);
-        if tracks {
-            model.select(Some(key("A")), now);
-        }
+        let mut model = listing(tracks, now);
         for (query, count) in [
             (None, 2),
             (Some("match"), 1),
@@ -894,8 +878,7 @@ fn listing_count_follows_current_search_and_clearing() {
 #[test]
 fn selection_reuses_same_album_and_independently_invalidates_searches() {
     let now = Instant::now();
-    let mut model = AlbumModel::default();
-    model.sync(true, QueryRevisions::default(), 2, now);
+    let mut model = listing(false, now);
     let albums = model.prepare().unwrap();
     finish(&mut model, albums, 0, now);
     assert!(model.select(Some(key("A")), now).reset_tracks);
@@ -921,9 +904,7 @@ fn selection_reuses_same_album_and_independently_invalidates_searches() {
 #[test]
 fn track_switch_and_page_resize_keep_old_worker_from_publishing() {
     let now = Instant::now();
-    let mut model = AlbumModel::default();
-    model.sync(true, QueryRevisions::default(), 2, now);
-    model.select(Some(key("A")), now);
+    let mut model = listing(true, now);
     let old = model.prepare().unwrap();
     model.select(Some(key("B")), now);
     model.sync(true, model.revisions, 4, now);
@@ -948,9 +929,7 @@ fn track_switch_and_page_resize_keep_old_worker_from_publishing() {
 #[test]
 fn failures_survive_hide_and_cancel_until_explicit_retry() {
     let now = Instant::now();
-    let mut model = AlbumModel::default();
-    model.sync(true, QueryRevisions::default(), 2, now);
-    model.select(Some(key("A")), now);
+    let mut model = listing(true, now);
     let request = model.prepare().unwrap();
     model.complete_page(
         &request.query,

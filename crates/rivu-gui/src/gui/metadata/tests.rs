@@ -181,29 +181,51 @@ fn track_peak_reloads_when_a_missing_source_returns_with_the_same_fingerprint(
 fn decoder_choice_does_not_close_or_submit_while_source_is_busy(cx: &mut TestAppContext) {
     use rivu_format::tags::TagEncoding;
 
+    with_metadata_window(cx, |this, window, cx| {
+        this.hint_panel = Some(1);
+        this.hint_choices
+            .open([ChoiceItem::new(DecoderHint::Native, "Native")], 0);
+        this.metadata
+            .begin_source(source::SourceAction::Load(TagEncoding::Declared))
+            .unwrap();
+        this.choose_hint(0, window, cx);
+        assert_eq!(this.hint_panel, Some(1));
+        assert!(!this.metadata.saving(Field::DecoderHint));
+        assert_eq!(
+            this.metadata
+                .display_track_at(cx.background_executor().now())
+                .unwrap()
+                .decoder_hint,
+            DecoderHint::Auto
+        );
+    });
+}
+
+impl Metadata {
+    fn prepare_read(
+        &mut self,
+        visible: bool,
+        cx: &Context<Self>,
+    ) -> Option<read::MetadataReadTask> {
+        self.metadata_read.prepare(
+            &mut self.metadata,
+            visible,
+            Instant::now(),
+            cx.background_executor().now(),
+        )
+    }
+}
+
+fn with_metadata_window(
+    cx: &mut TestAppContext,
+    test: impl FnOnce(&mut Metadata, &mut Window, &mut Context<Metadata>),
+) {
     let (_directory, _runtime, metadata) = fixture(cx);
     let window = cx
         .add_empty_window()
         .update(|window, _| window.window_handle());
     cx.update_window(window, |_, window, cx| {
-        metadata.update(cx, |this, cx| {
-            this.hint_panel = Some(1);
-            this.hint_choices
-                .open([ChoiceItem::new(DecoderHint::Native, "Native")], 0);
-            this.metadata
-                .begin_source(source::SourceAction::Load(TagEncoding::Declared))
-                .unwrap();
-            this.choose_hint(0, window, cx);
-            assert_eq!(this.hint_panel, Some(1));
-            assert!(!this.metadata.saving(Field::DecoderHint));
-            assert_eq!(
-                this.metadata
-                    .display_track_at(cx.background_executor().now())
-                    .unwrap()
-                    .decoder_hint,
-                DecoderHint::Auto
-            );
-        });
+        metadata.update(cx, |this, cx| test(this, window, cx));
     })
     .unwrap();
 }
@@ -272,53 +294,28 @@ fn playback(owner: &mut Metadata, track: Track, cx: &mut Context<Metadata>) {
 
 #[gpui::test]
 fn bitrate_revision_retains_inline_text_and_queues_hidden_reload(cx: &mut TestAppContext) {
-    let (_directory, _runtime, metadata) = fixture(cx);
-    let window = cx
-        .add_empty_window()
-        .update(|window, _| window.window_handle());
-    cx.update_window(window, |_, window, cx| {
-        metadata.update(cx, |this, cx| {
-            artwork_selection(this, track(1, "original"), cx);
-            this.begin_edit(Field::Title, window, cx);
-            this.edit
-                .as_ref()
-                .unwrap()
-                .input
-                .update(cx, |input, cx| input.set_text("local edit", cx));
-            let original = this.track_snapshot().unwrap();
-            let mut state = (*this.state).clone();
-            state.library.bitrate_revision += 1;
-            this.reconcile(Rc::new(state), cx);
-            assert!(Arc::ptr_eq(&this.track_snapshot().unwrap(), &original));
-            assert!(!this.metadata.editable());
-            assert_eq!(
-                this.edit.as_ref().unwrap().input.read(cx).text(),
-                "local edit"
-            );
-            assert_eq!(this.edit.as_ref().unwrap().baseline, "original");
-            assert!(
-                this.metadata_read
-                    .prepare(
-                        &mut this.metadata,
-                        false,
-                        Instant::now(),
-                        cx.background_executor().now()
-                    )
-                    .is_none()
-            );
-            assert!(
-                this.metadata_read
-                    .prepare(
-                        &mut this.metadata,
-                        true,
-                        Instant::now(),
-                        cx.background_executor().now()
-                    )
-                    .is_some()
-            );
-        });
-    })
-    .unwrap();
+    with_metadata_window(cx, |this, window, cx| {
+        artwork_selection(this, track(1, "original"), cx);
+        this.begin_edit(Field::Title, window, cx);
+        this.edit
+            .as_ref()
+            .unwrap()
+            .input
+            .update(cx, |input, cx| input.set_text("local edit", cx));
+        let original = this.track_snapshot().unwrap();
+        let mut state = (*this.state).clone();
+        state.library.bitrate_revision += 1;
+        this.reconcile(Rc::new(state), cx);
+        assert!(Arc::ptr_eq(&this.track_snapshot().unwrap(), &original));
+        assert!(!this.metadata.editable());
+        assert_eq!(
+            this.edit.as_ref().unwrap().input.read(cx).text(),
+            "local edit"
+        );
+        assert_eq!(this.edit.as_ref().unwrap().baseline, "original");
+        assert!(this.prepare_read(false, cx).is_none());
+        assert!(this.prepare_read(true, cx).is_some());
+    });
 }
 
 #[gpui::test]
@@ -336,16 +333,7 @@ fn hidden_playback_advances_without_a_track_query(cx: &mut TestAppContext) {
         let projected = this.state.current_track.as_ref().unwrap();
         assert!(Arc::ptr_eq(&this.track_snapshot().unwrap(), projected));
         this.demand_metadata(cx);
-        assert!(
-            this.metadata_read
-                .prepare(
-                    &mut this.metadata,
-                    true,
-                    Instant::now(),
-                    cx.background_executor().now()
-                )
-                .is_none()
-        );
+        assert!(this.prepare_read(true, cx).is_none());
         assert_eq!(this.metadata.read_state(), &MetadataReadState::Idle);
         assert!(this.metadata.deadline().is_none());
         assert!(this.metadata.editable());
@@ -362,15 +350,7 @@ fn playback_and_explicit_selection_own_target_not_read_completion(cx: &mut TestA
         assert_eq!(this.metadata.identity(), Some(2));
 
         this.request_track(2, cx);
-        let task = this
-            .metadata_read
-            .prepare(
-                &mut this.metadata,
-                true,
-                Instant::now(),
-                cx.background_executor().now(),
-            )
-            .unwrap();
+        let task = this.prepare_read(true, cx).unwrap();
         assert_eq!(task.read.query(), Query::Track { track_id: 2 });
         let revisions = this.state.query_revisions_for(&task.read.query());
         assert!(this.metadata_read.submit(
@@ -431,16 +411,7 @@ fn playback_and_explicit_selection_own_target_not_read_completion(cx: &mut TestA
                 .title,
             "new projected B"
         );
-        assert!(
-            this.metadata_read
-                .prepare(
-                    &mut this.metadata,
-                    true,
-                    Instant::now(),
-                    cx.background_executor().now()
-                )
-                .is_none()
-        );
+        assert!(this.prepare_read(true, cx).is_none());
 
         let mut state = (*this.state).clone();
         state.current_track = None;
@@ -759,42 +730,35 @@ fn late_source_load_cannot_cross_selection_epoch_or_replace_newer_operation(
 #[gpui::test]
 fn newer_inline_edit_rejects_pending_load_values(cx: &mut TestAppContext) {
     use rivu_format::tags::TagEncoding;
-    let (_directory, _runtime, metadata) = fixture(cx);
-    let window = cx
-        .add_empty_window()
-        .update(|window, _| window.window_handle());
-    cx.update_window(window, |_, window, cx| {
-        metadata.update(cx, |this, cx| {
-            let (token, _) = this
-                .metadata
-                .begin_source(source::SourceAction::Load(TagEncoding::Declared))
-                .unwrap();
-            this.begin_edit(Field::Title, window, cx);
-            this.edit
-                .as_ref()
-                .unwrap()
-                .input
-                .update(cx, |input, cx| input.set_text("newer input", cx));
-            this.finish_source_action(token, source_ack(true, false), cx);
-            assert_eq!(
-                this.metadata
-                    .source
-                    .values(
-                        this.metadata
-                            .display_track_at(cx.background_executor().now())
-                            .unwrap()
-                    )
-                    .title,
-                "A"
-            );
-            assert_eq!(
-                this.edit.as_ref().unwrap().input.read(cx).text(),
-                "newer input"
-            );
-            assert!(!this.metadata.source.busy());
-        });
-    })
-    .unwrap();
+    with_metadata_window(cx, |this, window, cx| {
+        let (token, _) = this
+            .metadata
+            .begin_source(source::SourceAction::Load(TagEncoding::Declared))
+            .unwrap();
+        this.begin_edit(Field::Title, window, cx);
+        this.edit
+            .as_ref()
+            .unwrap()
+            .input
+            .update(cx, |input, cx| input.set_text("newer input", cx));
+        this.finish_source_action(token, source_ack(true, false), cx);
+        assert_eq!(
+            this.metadata
+                .source
+                .values(
+                    this.metadata
+                        .display_track_at(cx.background_executor().now())
+                        .unwrap()
+                )
+                .title,
+            "A"
+        );
+        assert_eq!(
+            this.edit.as_ref().unwrap().input.read(cx).text(),
+            "newer input"
+        );
+        assert!(!this.metadata.source.busy());
+    });
 }
 
 #[gpui::test]
@@ -1099,16 +1063,7 @@ fn committed_save_with_projection_warning_waits_for_playback_tags(cx: &mut TestA
         stale.favorite = true;
         playback(this, stale, cx);
         assert!(!this.metadata.editable());
-        assert!(
-            this.metadata_read
-                .prepare(
-                    &mut this.metadata,
-                    true,
-                    Instant::now(),
-                    cx.background_executor().now()
-                )
-                .is_none()
-        );
+        assert!(this.prepare_read(true, cx).is_none());
 
         // An explicit selection has its own read authority, but clearing it
         // must not make the still-stale playback baseline writable.
@@ -1123,16 +1078,7 @@ fn committed_save_with_projection_warning_waits_for_playback_tags(cx: &mut TestA
         assert!(
             matches!(command, Command::SaveSourceTags { expected, .. } if *expected == committed)
         );
-        assert!(
-            this.metadata_read
-                .prepare(
-                    &mut this.metadata,
-                    true,
-                    Instant::now(),
-                    cx.background_executor().now()
-                )
-                .is_none()
-        );
+        assert!(this.prepare_read(true, cx).is_none());
     });
 }
 
@@ -1296,24 +1242,17 @@ fn obsolete_playback_query_results_do_not_report_a_failure(cx: &mut TestAppConte
 
 #[gpui::test]
 fn playback_reload_failure_does_not_touch_a_newer_inline_editor(cx: &mut TestAppContext) {
-    let (_directory, _runtime, metadata) = fixture(cx);
-    let window = cx
-        .add_empty_window()
-        .update(|window, _| window.window_handle());
-    cx.update_window(window, |_, window, cx| {
-        metadata.update(cx, |this, cx| {
-            let reload = this.begin_playback_reload(cx).unwrap();
-            this.begin_edit(Field::Title, window, cx);
-            let input = this.edit.as_ref().unwrap().input.clone();
-            input.update(cx, |input, cx| input.set_text("draft", cx));
-            this.finish_playback_reload(reload, playback_reload_failure("old failure"), cx);
-            let edit = this.edit.as_ref().unwrap();
-            assert_eq!(edit.input.read(cx).text(), "draft");
-            assert_eq!(edit.error, None);
-            assert_eq!(this.error, None);
-        });
-    })
-    .unwrap();
+    with_metadata_window(cx, |this, window, cx| {
+        let reload = this.begin_playback_reload(cx).unwrap();
+        this.begin_edit(Field::Title, window, cx);
+        let input = this.edit.as_ref().unwrap().input.clone();
+        input.update(cx, |input, cx| input.set_text("draft", cx));
+        this.finish_playback_reload(reload, playback_reload_failure("old failure"), cx);
+        let edit = this.edit.as_ref().unwrap();
+        assert_eq!(edit.input.read(cx).text(), "draft");
+        assert_eq!(edit.error, None);
+        assert_eq!(this.error, None);
+    });
 }
 
 #[gpui::test]
@@ -1511,15 +1450,7 @@ fn selected_tag_write_warning_queues_an_authoritative_read(cx: &mut TestAppConte
             "selected"
         );
         assert!(!this.metadata.editable());
-        let task = this
-            .metadata_read
-            .prepare(
-                &mut this.metadata,
-                true,
-                Instant::now(),
-                cx.background_executor().now(),
-            )
-            .unwrap();
+        let task = this.prepare_read(true, cx).unwrap();
         assert_eq!(task.read.query(), Query::Track { track_id: 2 });
         this.clear_selection(cx);
         assert_eq!(
@@ -1536,49 +1467,42 @@ fn selected_tag_write_warning_queues_an_authoritative_read(cx: &mut TestAppConte
 #[gpui::test]
 fn newer_database_read_and_inline_input_survive_old_bulk_completion(cx: &mut TestAppContext) {
     use source::SourceAction;
-    let (_directory, _runtime, metadata) = fixture(cx);
-    let window = cx
-        .add_empty_window()
-        .update(|window, _| window.window_handle());
-    cx.update_window(window, |_, window, cx| {
-        metadata.update(cx, |this, cx| {
-            this.metadata.select(1);
-            this.metadata.source.stage(file_tags());
-            let (token, _) = this.metadata.begin_source(SourceAction::Sync).unwrap();
-            let read = this.metadata.begin_load(1);
-            assert!(
-                this.metadata
-                    .accept_load(read, Some(track(1, "newer database")))
-            );
-            this.begin_edit(Field::Album, window, cx);
-            this.edit
-                .as_ref()
+    with_metadata_window(cx, |this, window, cx| {
+        this.metadata.select(1);
+        this.metadata.source.stage(file_tags());
+        let (token, _) = this.metadata.begin_source(SourceAction::Sync).unwrap();
+        let read = this.metadata.begin_load(1);
+        assert!(
+            this.metadata
+                .accept_load(read, Some(track(1, "newer database")))
+        );
+        this.begin_edit(Field::Album, window, cx);
+        this.edit
+            .as_ref()
+            .unwrap()
+            .input
+            .update(cx, |input, cx| input.set_text("newer album", cx));
+        this.finish_source_action(token, source_ack(true, false), cx);
+        assert_eq!(
+            this.metadata
+                .display_track_at(cx.background_executor().now())
                 .unwrap()
-                .input
-                .update(cx, |input, cx| input.set_text("newer album", cx));
-            this.finish_source_action(token, source_ack(true, false), cx);
-            assert_eq!(
+                .title,
+            "newer database"
+        );
+        assert_eq!(
+            this.metadata.source.values(
                 this.metadata
                     .display_track_at(cx.background_executor().now())
                     .unwrap()
-                    .title,
-                "newer database"
-            );
-            assert_eq!(
-                this.metadata.source.values(
-                    this.metadata
-                        .display_track_at(cx.background_executor().now())
-                        .unwrap()
-                ),
-                file_tags()
-            );
-            assert_eq!(
-                this.edit.as_ref().unwrap().input.read(cx).text(),
-                "newer album"
-            );
-        });
-    })
-    .unwrap();
+            ),
+            file_tags()
+        );
+        assert_eq!(
+            this.edit.as_ref().unwrap().input.read(cx).text(),
+            "newer album"
+        );
+    });
 }
 
 #[gpui::test]
@@ -1623,36 +1547,29 @@ fn selection_and_blur_cancel_without_submitting(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn replaygain_invalid_input_retains_editor_and_zero_gain_is_not_cleared(cx: &mut TestAppContext) {
-    let (_directory, _runtime, metadata) = fixture(cx);
-    let window = cx
-        .add_empty_window()
-        .update(|window, _| window.window_handle());
-    cx.update_window(window, |_, window, cx| {
-        metadata.update(cx, |this, cx| {
-            let field = Field::ReplayGainTrackGain;
-            for text in ["NaN", "inf", "bad"] {
-                this.begin_edit(field, window, cx);
-                this.edit
-                    .as_ref()
-                    .unwrap()
-                    .input
-                    .update(cx, |input, cx| input.set_text(text, cx));
-                this.submit_field(field, cx);
-                assert!(this.edit.as_ref().unwrap().error.is_some());
-                assert_eq!(this.edit.as_ref().unwrap().input.read(cx).text(), text);
-                assert!(!this.metadata.saving(field));
-            }
-            let mut source = track(1, "A");
-            source.replaygain_track_gain = Some(0.0);
-            playback(this, source, cx);
-            this.begin_edit(Field::ReplayGainTrackGain, window, cx);
-            assert_eq!(this.edit.as_ref().unwrap().input.read(cx).text(), "0");
-            this.submit_field(Field::ReplayGainTrackGain, cx);
-            assert!(this.edit.is_none());
-            assert!(!this.metadata.saving(Field::ReplayGainTrackGain));
-        });
-    })
-    .unwrap();
+    with_metadata_window(cx, |this, window, cx| {
+        let field = Field::ReplayGainTrackGain;
+        for text in ["NaN", "inf", "bad"] {
+            this.begin_edit(field, window, cx);
+            this.edit
+                .as_ref()
+                .unwrap()
+                .input
+                .update(cx, |input, cx| input.set_text(text, cx));
+            this.submit_field(field, cx);
+            assert!(this.edit.as_ref().unwrap().error.is_some());
+            assert_eq!(this.edit.as_ref().unwrap().input.read(cx).text(), text);
+            assert!(!this.metadata.saving(field));
+        }
+        let mut source = track(1, "A");
+        source.replaygain_track_gain = Some(0.0);
+        playback(this, source, cx);
+        this.begin_edit(Field::ReplayGainTrackGain, window, cx);
+        assert_eq!(this.edit.as_ref().unwrap().input.read(cx).text(), "0");
+        this.submit_field(Field::ReplayGainTrackGain, cx);
+        assert!(this.edit.is_none());
+        assert!(!this.metadata.saving(Field::ReplayGainTrackGain));
+    });
 }
 
 #[gpui::test]
@@ -1803,16 +1720,7 @@ fn fresh_success_rebases_only_the_submitted_editor_and_keeps_later_text(cx: &mut
             let edit = this.edit.as_ref().unwrap();
             assert_eq!(edit.input.read(cx).text(), "later");
             assert_eq!(edit.baseline, "submitted");
-            assert!(
-                this.metadata_read
-                    .prepare(
-                        &mut this.metadata,
-                        true,
-                        Instant::now(),
-                        cx.background_executor().now()
-                    )
-                    .is_none()
-            );
+            assert!(this.prepare_read(true, cx).is_none());
         })
     })
     .unwrap();
@@ -1837,26 +1745,9 @@ fn save_ack_preserves_newer_details_and_refreshes_an_unchanged_projection(cx: &m
                 .title,
             "newer"
         );
-        let task = this
-            .metadata_read
-            .prepare(
-                &mut this.metadata,
-                true,
-                Instant::now(),
-                cx.background_executor().now(),
-            )
-            .unwrap();
+        let task = this.prepare_read(true, cx).unwrap();
         assert!(matches!(task.read.query(), Query::Track { track_id: 7 }));
-        assert!(
-            this.metadata_read
-                .prepare(
-                    &mut this.metadata,
-                    true,
-                    Instant::now(),
-                    cx.background_executor().now()
-                )
-                .is_none()
-        );
+        assert!(this.prepare_read(true, cx).is_none());
     });
 }
 
@@ -2176,34 +2067,27 @@ fn hidden_artwork_completion_retires_without_loading_replacement(cx: &mut TestAp
 
 #[gpui::test]
 fn stale_inline_submission_preserves_the_dirty_draft(cx: &mut TestAppContext) {
-    let (_directory, _runtime, metadata) = fixture(cx);
-    let window = cx
-        .add_empty_window()
-        .update(|window, _| window.window_handle());
-    cx.update_window(window, |_, window, cx| {
-        metadata.update(cx, |this, cx| {
-            this.metadata.select(1);
-            this.begin_edit(Field::Title, window, cx);
-            let input = this.edit.as_ref().unwrap().input.clone();
-            input.update(cx, |input, cx| input.set_text("draft title", cx));
-            this.metadata.invalidate_at(cx.background_executor().now());
-            this.submit_field(Field::Title, cx);
-            assert_eq!(
-                this.edit.as_ref().unwrap().input.read(cx).text(),
-                "draft title"
-            );
-            assert!(!this.metadata.saving(Field::Title));
-            let deadline = this.metadata.deadline().unwrap();
-            assert!(this.metadata.expire(deadline));
-            this.submit_field(Field::Title, cx);
-            assert_eq!(
-                this.edit.as_ref().unwrap().input.read(cx).text(),
-                "draft title"
-            );
-            assert!(!this.metadata.saving(Field::Title));
-        });
-    })
-    .unwrap();
+    with_metadata_window(cx, |this, window, cx| {
+        this.metadata.select(1);
+        this.begin_edit(Field::Title, window, cx);
+        let input = this.edit.as_ref().unwrap().input.clone();
+        input.update(cx, |input, cx| input.set_text("draft title", cx));
+        this.metadata.invalidate_at(cx.background_executor().now());
+        this.submit_field(Field::Title, cx);
+        assert_eq!(
+            this.edit.as_ref().unwrap().input.read(cx).text(),
+            "draft title"
+        );
+        assert!(!this.metadata.saving(Field::Title));
+        let deadline = this.metadata.deadline().unwrap();
+        assert!(this.metadata.expire(deadline));
+        this.submit_field(Field::Title, cx);
+        assert_eq!(
+            this.edit.as_ref().unwrap().input.read(cx).text(),
+            "draft title"
+        );
+        assert!(!this.metadata.saving(Field::Title));
+    });
 }
 
 #[gpui::test]
@@ -2244,16 +2128,7 @@ fn metadata_retention_wake_expires_without_another_read_or_frame(cx: &mut TestAp
         assert!(this.track_snapshot().is_some());
         assert!(!this.metadata.editable());
         assert!(this.metadata.deadline().is_none());
-        assert!(
-            this.metadata_read
-                .prepare(
-                    &mut this.metadata,
-                    true,
-                    Instant::now(),
-                    cx.background_executor().now()
-                )
-                .is_none()
-        );
+        assert!(this.prepare_read(true, cx).is_none());
     });
 }
 

@@ -259,23 +259,21 @@ fn menu_point(fixture: &Fixture, selector: &'static str, cx: &mut TestAppContext
         .center()
 }
 
-fn open_removable(fixture: &Fixture, cx: &mut TestAppContext) {
-    fixture.app.update(cx, |app, cx| {
-        app.open_object_menu(
-            ContentMenuRequest {
-                source: TrackSource::Tracks(vec![fixture.ids[0]]),
-                position: point(px(10.), px(10.)),
-                play: None,
-            },
-            ContentGuard::None,
-            Some(Command::RemoveTracks {
-                track_ids: vec![fixture.ids[0]],
-            }),
-            None,
-            None,
-            cx,
-        );
-    });
+fn open_removable(app: &mut WindowView, track_id: i64, cx: &mut Context<WindowView>) {
+    app.open_object_menu(
+        ContentMenuRequest {
+            source: TrackSource::Tracks(vec![track_id]),
+            position: point(px(10.), px(10.)),
+            play: None,
+        },
+        ContentGuard::None,
+        Some(Command::RemoveTracks {
+            track_ids: vec![track_id],
+        }),
+        None,
+        None,
+        cx,
+    );
 }
 
 #[gpui::test]
@@ -325,7 +323,9 @@ fn replaced_content_confirmation_rejects_old_mouse_and_fresh_remove_still_works(
     cx: &mut TestAppContext,
 ) {
     let fixture = overlay_fixture(cx);
-    open_removable(&fixture, cx);
+    fixture
+        .app
+        .update(cx, |app, cx| open_removable(app, fixture.ids[0], cx));
     draw_menu(&fixture, cx);
     let remove = menu_point(&fixture, "content-remove", cx);
     click_menu(&fixture, remove, cx);
@@ -353,20 +353,7 @@ fn replaced_content_confirmation_rejects_old_mouse_and_fresh_remove_still_works(
         &fixture,
         confirm,
         |app, cx| {
-            app.open_object_menu(
-                ContentMenuRequest {
-                    source: TrackSource::Tracks(vec![fixture.ids[0]]),
-                    position: point(px(10.), px(10.)),
-                    play: None,
-                },
-                ContentGuard::None,
-                Some(Command::RemoveTracks {
-                    track_ids: vec![fixture.ids[0]],
-                }),
-                None,
-                None,
-                cx,
-            );
+            open_removable(app, fixture.ids[0], cx);
         },
         cx,
     );

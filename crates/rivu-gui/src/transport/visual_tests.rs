@@ -9,6 +9,18 @@ struct Fixture {
     wakes: Receiver<()>,
 }
 
+impl Fixture {
+    async fn wait_for_analysis(&self, ready: impl Fn(&AnalysisFrame) -> bool) {
+        rivu_protocol::transport::timeout(Duration::from_secs(5), async {
+            while !ready(&self.client.analysis.read()) {
+                self.wakes.recv().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+    }
+}
+
 fn fixture() -> Fixture {
     let window = SharedPcmWindow::new().unwrap();
     let reader = SharedPcmWindow::open(&window.share_path()).unwrap();
@@ -100,13 +112,8 @@ fn latest_new_identity_tail_survives_lagged_control_status() {
         write_status(&mut f.server, old, 1, PcmPosition::default())
             .await
             .unwrap();
-        rivu_protocol::transport::timeout(Duration::from_secs(5), async {
-            while f.client.analysis.read().audio_epoch != old.epoch {
-                f.wakes.recv().await.unwrap();
-            }
-        })
-        .await
-        .unwrap();
+        f.wait_for_analysis(|frame| frame.audio_epoch == old.epoch)
+            .await;
         let next = PcmState { epoch: 6, ..old };
         stereo(&f.window, header(next, 0), 0.25, 128);
         let frontier = f.window.frontier();
@@ -200,13 +207,7 @@ async fn subscribe(f: &mut Fixture) {
     )
     .await
     .unwrap();
-    rivu_protocol::transport::timeout(Duration::from_secs(5), async {
-        while f.client.analysis.read().audio_epoch != 2 {
-            f.wakes.recv().await.unwrap();
-        }
-    })
-    .await
-    .unwrap();
+    f.wait_for_analysis(|frame| frame.audio_epoch == 2).await;
 }
 
 /// Next subscription request, decoded. Fails instead of hanging when the
@@ -282,13 +283,8 @@ fn growing_partial_block_wakes_analysis_without_advancing_its_logical_sequence()
         f.client.set_display_demand(demand);
         let token = f.client.state.desired.lock().display_token;
         async_io::block_on(async {
-            rivu_protocol::transport::timeout(Duration::from_secs(5), async {
-                while f.client.analysis.read().display_token != token {
-                    f.wakes.recv().await.unwrap();
-                }
-            })
-            .await
-            .unwrap();
+            f.wait_for_analysis(|frame| frame.display_token == token)
+                .await;
         });
         release.send(()).unwrap();
         assert!(publisher.join().unwrap());
@@ -381,13 +377,8 @@ fn fresh_pcm_publishes_without_gui_permits_and_resumes_after_visibility_changes(
         f.client.set_display_demand(demand);
         assert!(next_subscription(&mut f.server).await.0);
         let token = f.client.state.desired.lock().display_token;
-        rivu_protocol::transport::timeout(Duration::from_secs(5), async {
-            while f.client.analysis.read().display_token != token {
-                f.wakes.recv().await.unwrap();
-            }
-        })
-        .await
-        .unwrap();
+        f.wait_for_analysis(|frame| frame.display_token == token)
+            .await;
         let minimum = f.window.frontier();
         write_status(&mut f.server, state, 3, minimum)
             .await
@@ -425,13 +416,8 @@ fn shared_native_channels_follow_cursor_and_reject_retired_capture() {
         write_status(&mut f.server, state, 1, PcmPosition::default())
             .await
             .unwrap();
-        rivu_protocol::transport::timeout(Duration::from_secs(5), async {
-            while f.client.analysis.read().audio_epoch != state.epoch {
-                f.wakes.recv().await.unwrap();
-            }
-        })
-        .await
-        .unwrap();
+        f.wait_for_analysis(|frame| frame.audio_epoch == state.epoch)
+            .await;
         assert!(f.client.analysis.read().settings.is_none());
         // No earlier successful publication can hide premature ingestion behind
         // the display cadence deadline.
@@ -455,13 +441,8 @@ fn shared_native_channels_follow_cursor_and_reject_retired_capture() {
         // Sending the request precedes local retirement. Observe the revoked
         // staging publication before putting replacement PCM in the window.
         let display_token = f.client.state.desired.lock().display_token;
-        rivu_protocol::transport::timeout(Duration::from_secs(5), async {
-            while f.client.analysis.read().display_token != display_token {
-                f.wakes.recv().await.unwrap();
-            }
-        })
-        .await
-        .unwrap();
+        f.wait_for_analysis(|frame| frame.display_token == display_token)
+            .await;
         let minimum = f.window.frontier();
         let next = PcmState {
             epoch: 6,
@@ -509,13 +490,8 @@ fn subscription_uses_acknowledged_frontier_for_the_first_fft_window() {
         write_status(&mut f.server, state, revision, minimum)
             .await
             .unwrap();
-        rivu_protocol::transport::timeout(Duration::from_secs(5), async {
-            while f.client.analysis.read().audio_epoch != state.epoch {
-                f.wakes.recv().await.unwrap();
-            }
-        })
-        .await
-        .unwrap();
+        f.wait_for_analysis(|frame| frame.audio_epoch == state.epoch)
+            .await;
         assert!(f.client.analysis.read().settings.is_none());
         stereo(&f.window, header(state, 768), 0.25, 256);
         write_status(&mut f.server, state, revision, minimum)
@@ -660,13 +636,8 @@ async fn subscribe_waveform(f: &mut Fixture, track: &Track, generation: u64) -> 
     write_status(&mut f.server, state, revision, PcmPosition::default())
         .await
         .unwrap();
-    rivu_protocol::transport::timeout(Duration::from_secs(5), async {
-        while f.client.analysis.read().audio_epoch != state.epoch {
-            f.wakes.recv().await.unwrap();
-        }
-    })
-    .await
-    .unwrap();
+    f.wait_for_analysis(|frame| frame.audio_epoch == state.epoch)
+        .await;
     (state, revision)
 }
 
@@ -1032,13 +1003,8 @@ fn hidden_waveform_preserves_analysis_wakes_media_positions_and_source_fences() 
         write_status(&mut f.server, stale, revision, PcmPosition::default())
             .await
             .unwrap();
-        rivu_protocol::transport::timeout(Duration::from_secs(5), async {
-            while f.client.analysis.read().audio_epoch != stale.epoch {
-                f.wakes.recv().await.unwrap();
-            }
-        })
-        .await
-        .unwrap();
+        f.wait_for_analysis(|frame| frame.audio_epoch == stale.epoch)
+            .await;
         stereo(&f.window, header(stale, 0), 0.875, 512);
         write_status(&mut f.server, stale, revision, PcmPosition::default())
             .await
@@ -1116,13 +1082,8 @@ fn hidden_waveform_master_disable_and_shutdown_fence_collection_and_full_scans()
         let (enabled, revision) = next_subscription(&mut f.server).await;
         assert!(!enabled, "master disable releases the PCM subscription");
         let token = f.client.state.desired.lock().display_token;
-        rivu_protocol::transport::timeout(Duration::from_secs(5), async {
-            while f.client.analysis.read().display_token != token {
-                f.wakes.recv().await.unwrap();
-            }
-        })
-        .await
-        .unwrap();
+        f.wait_for_analysis(|frame| frame.display_token == token)
+            .await;
         stereo(&f.window, header(state, 512), 0.875, 512);
         write_status(&mut f.server, state, revision, PcmPosition::default())
             .await
@@ -1135,13 +1096,8 @@ fn hidden_waveform_master_disable_and_shutdown_fence_collection_and_full_scans()
             ..Default::default()
         });
         let token = f.client.state.desired.lock().display_token;
-        rivu_protocol::transport::timeout(Duration::from_secs(5), async {
-            while f.client.analysis.read().display_token != token {
-                f.wakes.recv().await.unwrap();
-            }
-        })
-        .await
-        .unwrap();
+        f.wait_for_analysis(|frame| frame.display_token == token)
+            .await;
         assert_eq!(
             f.client
                 .state

@@ -10,6 +10,22 @@ fn revisions(library: u64, structure: u64) -> QueryRevisions {
     }
 }
 
+#[track_caller]
+fn start_uncached_range(
+    library: &mut LibraryBrowser,
+    roots: &[std::path::PathBuf],
+) -> (u64, Slice) {
+    publish_row(library, LibraryNode::Track(1), 2);
+    library
+        .start_range_selection(&LibraryNode::Track(30), 31, false, revisions(7, 3), 20)
+        .unwrap();
+    let RangeStep::Query { token, slice } = library.advance_range(revisions(7, 3), roots).unwrap()
+    else {
+        panic!("uncached range needs a batch")
+    };
+    (token, slice)
+}
+
 fn range_stamp(revisions: QueryRevisions) -> QueryStamp {
     Query::DirectoryPage {
         path: Default::default(),
@@ -363,14 +379,7 @@ fn navigation_tracks_prepared_and_uncached_targets_until_commit_or_cancel() {
 #[test]
 fn cancelled_owner_range_releases_its_batch_before_loading_the_replacement() {
     let (mut library, branch, roots) = grouped(100, 20);
-    publish_row(&mut library, LibraryNode::Track(1), 2);
-    library
-        .start_range_selection(&LibraryNode::Track(30), 31, false, revisions(7, 3), 20)
-        .unwrap();
-    let RangeStep::Query { token, slice } = library.advance_range(revisions(7, 3), &roots).unwrap()
-    else {
-        panic!("uncached range needs a batch")
-    };
+    let (token, slice) = start_uncached_range(&mut library, &roots);
     library.prepare_query("replacement".into());
     let forest = TreeBranch::default();
     library.prepare_directory(forest.clone(), 0, 20, 3);
@@ -1255,14 +1264,7 @@ fn retained_tree_ancestor_validation_rejects_relocated_identity() {
 #[test]
 fn range_freshness_ignores_unrelated_publications() {
     let (mut library, _, roots) = grouped(100, 20);
-    publish_row(&mut library, LibraryNode::Track(1), 2);
-    library
-        .start_range_selection(&LibraryNode::Track(30), 31, false, revisions(7, 3), 20)
-        .unwrap();
-    let RangeStep::Query { token, slice } = library.advance_range(revisions(7, 3), &roots).unwrap()
-    else {
-        panic!("uncached range needs a batch")
-    };
+    let (token, slice) = start_uncached_range(&mut library, &roots);
     let mut current = revisions(7, 3);
     current.playlist = 17;
     current.queue = 19;
@@ -1291,14 +1293,7 @@ fn range_freshness_ignores_unrelated_publications() {
 #[test]
 fn failed_range_waits_for_an_explicit_selection_retry() {
     let (mut library, _, roots) = grouped(100, 20);
-    publish_row(&mut library, LibraryNode::Track(1), 2);
-    library
-        .start_range_selection(&LibraryNode::Track(30), 31, false, revisions(7, 3), 20)
-        .unwrap();
-    let RangeStep::Query { token, slice } = library.advance_range(revisions(7, 3), &roots).unwrap()
-    else {
-        panic!("uncached range needs a batch")
-    };
+    let (token, slice) = start_uncached_range(&mut library, &roots);
     assert!(
         library
             .complete_range(
@@ -1333,14 +1328,7 @@ fn failed_range_waits_for_an_explicit_selection_retry() {
 #[test]
 fn range_timeout_stops_loading_but_holds_batch_until_physical_completion() {
     let (mut library, _, roots) = grouped(100, 20);
-    publish_row(&mut library, LibraryNode::Track(1), 2);
-    library
-        .start_range_selection(&LibraryNode::Track(30), 31, false, revisions(7, 3), 20)
-        .unwrap();
-    let RangeStep::Query { token, slice } = library.advance_range(revisions(7, 3), &roots).unwrap()
-    else {
-        panic!("uncached range needs a batch")
-    };
+    let (token, slice) = start_uncached_range(&mut library, &roots);
     assert!(
         library
             .publish_range(

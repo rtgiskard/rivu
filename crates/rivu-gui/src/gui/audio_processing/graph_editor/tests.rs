@@ -55,10 +55,7 @@ fn fixture(
     });
     let handle = window.into();
     draw(cx, handle);
-    cx.update_window(handle, |_, window, cx| {
-        input.read(cx).focus_handle(cx).focus(window, cx);
-    })
-    .unwrap();
+    focus_input(cx, handle, &input);
     (directory, runtime, processing, handle)
 }
 
@@ -91,6 +88,29 @@ fn node_point(processing: &Entity<AudioProcessing>, id: u64, cx: &TestAppContext
     })
 }
 
+// Keep the press and release in separate window updates.
+fn click_and_draw(cx: &mut TestAppContext, handle: AnyWindowHandle, position: Point<Pixels>) {
+    press(cx, handle, position);
+    release_and_draw(cx, handle, position);
+}
+
+fn is_painted(cx: &mut TestAppContext, handle: AnyWindowHandle, selector: &'static str) -> bool {
+    gpui::VisualTestContext::from_window(handle, cx)
+        .debug_bounds(selector)
+        .is_some()
+}
+
+fn control_center(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    selector: &'static str,
+) -> Point<Pixels> {
+    gpui::VisualTestContext::from_window(handle, cx)
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("missing control {selector}"))
+        .center()
+}
+
 fn press(cx: &mut TestAppContext, handle: AnyWindowHandle, position: Point<Pixels>) {
     cx.update_window(handle, |_, window, cx| {
         test_support::press_left(window, cx, position)
@@ -98,12 +118,29 @@ fn press(cx: &mut TestAppContext, handle: AnyWindowHandle, position: Point<Pixel
     .unwrap();
 }
 
-fn release(cx: &mut TestAppContext, handle: AnyWindowHandle, position: Point<Pixels>) {
+fn release_and_draw(cx: &mut TestAppContext, handle: AnyWindowHandle, position: Point<Pixels>) {
     cx.update_window(handle, |_, window, cx| {
         test_support::release_left(window, cx, position)
     })
     .unwrap();
     draw(cx, handle);
+}
+
+fn focus_input(cx: &mut TestAppContext, handle: AnyWindowHandle, input: &Entity<Input>) {
+    cx.update_window(handle, |_, window, cx| {
+        input.read(cx).focus_handle(cx).focus(window, cx);
+    })
+    .unwrap();
+}
+
+async fn command_key(
+    cx: &mut TestAppContext,
+    processing: &Entity<AudioProcessing>,
+    handle: AnyWindowHandle,
+    key_name: &str,
+) {
+    key(cx, handle, key_name);
+    wait_for_commands(cx, processing, handle).await;
 }
 
 fn key(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str) {
@@ -162,6 +199,11 @@ fn accepted_graph_ack_without_fresh_read_cannot_settle_undo(cx: &mut TestAppCont
         assert_eq!(this.graph_editor.undo.len(), 1);
         assert_eq!(this.graph_editor.redo.len(), 1);
     });
+}
+
+#[track_caller]
+fn node_field(this: &AudioProcessing, id: u64, expected: GraphField) -> FieldKey {
+    *this.fields.keys().find(|key| matches!(key, FieldKey::Graph(NodeField { node, field, .. }) if *node == id && *field == expected)).expect("missing node input")
 }
 
 fn stage_pending_draft(this: &mut AudioProcessing, cx: &mut Context<AudioProcessing>) -> FieldKey {
@@ -389,20 +431,7 @@ fn profile_action_preserves_drafts_added_after_render(cx: &mut TestAppContext) {
         this.reconcile(this.context.snapshot(), cx);
         this.graph_select(3, cx);
         let rendered = Rc::clone(&this.state);
-        let key = *this
-            .fields
-            .keys()
-            .find(|key| {
-                matches!(
-                    key,
-                    FieldKey::Graph(NodeField {
-                        node: 3,
-                        field: GraphField::Denoise(DenoiseField::Strength),
-                        ..
-                    })
-                )
-            })
-            .unwrap();
+        let key = node_field(this, 3, GraphField::Denoise(DenoiseField::Strength));
         this.stage_graph_text(key, "0.25".into(), cx);
         this.activate_graph_profile(3, &rendered, cx);
         assert!(this.graph_editor.pending.is_none());
@@ -502,20 +531,7 @@ fn stale_chooser_failure_cannot_pollute_new_draft_or_release_new_request(cx: &mu
     let (_directory, _runtime, processing, _handle) = fixture(cx);
     processing.update(cx, |this, cx| {
         this.graph_select(3, cx);
-        let key = *this
-            .fields
-            .keys()
-            .find(|key| {
-                matches!(
-                    key,
-                    FieldKey::Graph(NodeField {
-                        node: 3,
-                        field: GraphField::Neural(NeuralField::Worker),
-                        ..
-                    })
-                )
-            })
-            .unwrap();
+        let key = node_field(this, 3, GraphField::Neural(NeuralField::Worker));
         this.stage_graph_text(key, "python".into(), cx);
         let revision = this.state.system.config.processing_graph.revision;
         let generation = this.graph_editor.draft_stamps[&key].generation;
@@ -658,46 +674,13 @@ async fn replacing_node_kind_drops_obsolete_drafts_before_new_edits(cx: &mut Tes
         ),
     ] {
         processing.update(cx, |this, cx| {
-            let key = *this
-                .fields
-                .keys()
-                .find(|key| {
-                    matches!(
-                        key,
-                        FieldKey::Graph(NodeField {
-                            node: 3,
-                            field: GraphField::Neural(NeuralField::Threads),
-                            ..
-                        })
-                    )
-                })
-                .unwrap();
+            let key = node_field(this, 3, GraphField::Neural(NeuralField::Threads));
             this.stage_graph_text(key, "8".into(), cx);
         });
-        let revision = runtime.handle.config_snapshot().processing_graph.revision;
-        let ack = futures::executor::block_on(runtime.handle.request_command(
-            Command::ProcessingGraphEdit {
-                expected_revision: revision,
-                edit: Box::new(GraphEdit::Replace { id: 3, kind }),
-            },
-        ));
-        assert!(ack.is_success(), "{:?}", ack.error());
+        replace_backend_node(&runtime, kind);
         processing.update(cx, |this, cx| {
             this.reconcile(this.context.snapshot(), cx);
-            let key = *this
-                .fields
-                .keys()
-                .find(|key| {
-                    matches!(
-                        key,
-                        FieldKey::Graph(NodeField {
-                            node: 3,
-                            field: GraphField::Neural(NeuralField::Threads),
-                            ..
-                        })
-                    )
-                })
-                .unwrap();
+            let key = node_field(this, 3, GraphField::Neural(NeuralField::Threads));
             assert_eq!(this.fields[&key].input.read(cx).text(), threads.to_string());
             assert!(!this.fields[&key].dirty);
             this.stage_graph_text(key, "4".into(), cx);
@@ -721,8 +704,7 @@ async fn clicking_nodes_moves_keyboard_ownership_and_delete_respects_source_prot
     let (_directory, runtime, processing, handle) = fixture(cx);
     let original = runtime.handle.config_snapshot().processing_graph.clone();
     let output = node_point(&processing, 2, cx);
-    press(cx, handle, output);
-    release(cx, handle, output);
+    click_and_draw(cx, handle, output);
     cx.update_window(handle, |root, window, cx| {
         let root = root.downcast::<GraphWindow>().unwrap();
         assert!(!root.read(cx).input.read(cx).is_focused(window));
@@ -730,26 +712,20 @@ async fn clicking_nodes_moves_keyboard_ownership_and_delete_respects_source_prot
     .unwrap();
     // A different card must replace the previous card's keyboard target.
     let source = node_point(&processing, 1, cx);
-    press(cx, handle, source);
-    release(cx, handle, source);
-    key(cx, handle, "delete");
-    wait_for_commands(cx, &processing, handle).await;
+    click_and_draw(cx, handle, source);
+    command_key(cx, &processing, handle, "delete").await;
     assert_eq!(runtime.handle.config_snapshot().processing_graph, original);
-    press(cx, handle, output);
-    release(cx, handle, output);
-    key(cx, handle, "delete");
-    wait_for_commands(cx, &processing, handle).await;
+    click_and_draw(cx, handle, output);
+    command_key(cx, &processing, handle, "delete").await;
     let graph = &runtime.handle.config_snapshot().processing_graph;
     assert_eq!(graph.nodes.iter().map(|n| n.id).collect::<Vec<_>>(), [1, 3]);
     assert!(graph.edges.is_empty());
     assert_eq!(graph.revision, 1);
-    key(cx, handle, "ctrl-z");
-    wait_for_commands(cx, &processing, handle).await;
+    command_key(cx, &processing, handle, "ctrl-z").await;
     let restored = &runtime.handle.config_snapshot().processing_graph;
     assert_eq!(restored.nodes, original.nodes);
     assert_eq!(restored.edges, original.edges);
-    key(cx, handle, "ctrl-y");
-    wait_for_commands(cx, &processing, handle).await;
+    command_key(cx, &processing, handle, "ctrl-y").await;
     assert_eq!(
         runtime
             .handle
@@ -761,12 +737,9 @@ async fn clicking_nodes_moves_keyboard_ownership_and_delete_respects_source_prot
             .collect::<Vec<_>>(),
         [1, 3]
     );
-    key(cx, handle, "ctrl-z");
-    wait_for_commands(cx, &processing, handle).await;
-    press(cx, handle, output);
-    release(cx, handle, output);
-    key(cx, handle, "ctrl-d");
-    wait_for_commands(cx, &processing, handle).await;
+    command_key(cx, &processing, handle, "ctrl-z").await;
+    click_and_draw(cx, handle, output);
+    command_key(cx, &processing, handle, "ctrl-d").await;
     processing.read_with(cx, |this, _| {
         assert_eq!(this.graph_editor.selected, Some(4))
     });
@@ -779,8 +752,7 @@ async fn clicking_nodes_moves_keyboard_ownership_and_delete_respects_source_prot
             .iter()
             .any(|n| n.id == 4)
     );
-    key(cx, handle, "delete");
-    wait_for_commands(cx, &processing, handle).await;
+    command_key(cx, &processing, handle, "delete").await;
     let after_duplicate_delete = &runtime.handle.config_snapshot().processing_graph;
     assert_eq!(after_duplicate_delete.nodes, original.nodes);
     assert_eq!(after_duplicate_delete.edges, original.edges);
@@ -796,7 +768,7 @@ async fn port_press_keeps_drag_idle_and_escape_preserves_the_selected_output(
         + point(px(NODE_WIDTH - 92.), px(HEADER + PORT_ROW * 1.5 - 16.));
     press(cx, handle, port);
     processing.read_with(cx, |this, _| assert!(this.graph_editor.pointer.is_none()));
-    release(cx, handle, port);
+    release_and_draw(cx, handle, port);
     processing.read_with(cx, |this, _| {
         assert_eq!(
             this.graph_editor.connecting,
@@ -815,7 +787,7 @@ async fn port_press_keeps_drag_idle_and_escape_preserves_the_selected_output(
     let input = node_point(&processing, 2, cx) + point(px(-68.), px(HEADER + PORT_ROW * 0.5 - 16.));
     press(cx, handle, input);
     processing.read_with(cx, |this, _| assert!(this.graph_editor.pointer.is_none()));
-    release(cx, handle, input);
+    release_and_draw(cx, handle, input);
     processing.read_with(cx, |this, _| {
         assert_eq!(this.graph_editor.selected, Some(2))
     });
@@ -823,10 +795,8 @@ async fn port_press_keeps_drag_idle_and_escape_preserves_the_selected_output(
         + point(px(NODE_WIDTH - 92.), px(HEADER + PORT_ROW * 0.5 - 16.));
     let free_input =
         node_point(&processing, 3, cx) + point(px(-68.), px(HEADER + PORT_ROW * 0.5 - 16.));
-    press(cx, handle, output);
-    release(cx, handle, output);
-    press(cx, handle, free_input);
-    release(cx, handle, free_input);
+    click_and_draw(cx, handle, output);
+    click_and_draw(cx, handle, free_input);
     wait_for_commands(cx, &processing, handle).await;
     let graph = &runtime.handle.config_snapshot().processing_graph;
     assert_eq!(graph.nodes, original.nodes);
@@ -847,6 +817,16 @@ async fn port_press_keeps_drag_idle_and_escape_preserves_the_selected_output(
         assert_eq!(this.graph_editor.selected, Some(3))
     });
 }
+fn open_workbench(
+    cx: &mut TestAppContext,
+    processing: &Entity<AudioProcessing>,
+    size: gpui::Size<Pixels>,
+) -> AnyWindowHandle {
+    let processing = processing.clone();
+    cx.open_window(size, move |_, _| WorkbenchWindow(processing))
+        .into()
+}
+
 struct WorkbenchWindow(Entity<AudioProcessing>);
 
 impl Render for WorkbenchWindow {
@@ -861,11 +841,7 @@ fn master_switch_queues_relative_intents_independently_of_eq(cx: &mut TestAppCon
     cx.update(Input::init);
     let (_directory, _runtime, processing) = owner_fixture(cx);
     processing.update(cx, |this, _| this.command_active = true);
-    let window = cx.open_window(size(px(900.), px(700.)), {
-        let processing = processing.clone();
-        move |_, _| WorkbenchWindow(processing)
-    });
-    let handle = window.into();
+    let handle = open_workbench(cx, &processing, size(px(900.), px(700.)));
     for (eq_enabled, bypassed) in [(false, false), (true, false), (false, true), (true, true)] {
         processing.update(cx, |this, cx| {
             let config = Arc::make_mut(&mut Rc::make_mut(&mut this.state).system.config);
@@ -874,13 +850,9 @@ fn master_switch_queues_relative_intents_independently_of_eq(cx: &mut TestAppCon
             cx.notify();
         });
         draw(cx, handle);
-        let position = gpui::VisualTestContext::from_window(handle, cx)
-            .debug_bounds("processing-bypass-7")
-            .unwrap()
-            .center();
+        let position = control_center(cx, handle, "processing-bypass-7");
         for _ in 0..2 {
-            press(cx, handle, position);
-            release(cx, handle, position);
+            click_and_draw(cx, handle, position);
         }
         processing.update(cx, |this, _| {
             assert_eq!(this.commands.len(), 2);
@@ -910,11 +882,7 @@ fn effect_switches_queue_relative_intents_from_one_projection(cx: &mut TestAppCo
         config.denoise.impulse.enabled = false;
         config.neural.speech_post_filter = false;
     });
-    let window = cx.open_window(size(px(1000.), px(1400.)), {
-        let processing = processing.clone();
-        move |_, _| WorkbenchWindow(processing)
-    });
-    let handle = window.into();
+    let handle = open_workbench(cx, &processing, size(px(1000.), px(1400.)));
     for (page, selector, target) in [
         (
             Page::Restoration,
@@ -937,13 +905,9 @@ fn effect_switches_queue_relative_intents_from_one_projection(cx: &mut TestAppCo
             cx.notify();
         });
         draw(cx, handle);
-        let position = gpui::VisualTestContext::from_window(handle, cx)
-            .debug_bounds(selector)
-            .unwrap()
-            .center();
+        let position = control_center(cx, handle, selector);
         for _ in 0..2 {
-            press(cx, handle, position);
-            release(cx, handle, position);
+            click_and_draw(cx, handle, position);
         }
         processing.update(cx, |this, _| {
             assert_eq!(this.commands.len(), 2);
@@ -976,11 +940,7 @@ fn mode_and_device_choices_preserve_queued_return_to_published_selection(cx: &mu
             .apply(&mut config.neural, "cpu")
             .unwrap();
     });
-    let window = cx.open_window(size(px(1000.), px(1400.)), {
-        let processing = processing.clone();
-        move |_, _| WorkbenchWindow(processing)
-    });
-    let handle = window.into();
+    let handle = open_workbench(cx, &processing, size(px(1000.), px(1400.)));
     let mode_choices = [
         ("off", "denoise-mode-off"),
         ("stationary", "denoise-mode-stationary"),
@@ -1002,12 +962,8 @@ fn mode_and_device_choices_preserve_queued_return_to_published_selection(cx: &mu
         });
         draw(cx, handle);
         for (_, selector) in choices {
-            let position = gpui::VisualTestContext::from_window(handle, cx)
-                .debug_bounds(selector)
-                .unwrap()
-                .center();
-            press(cx, handle, position);
-            release(cx, handle, position);
+            let position = control_center(cx, handle, selector);
+            click_and_draw(cx, handle, position);
         }
         processing.update(cx, |this, _| {
             assert_eq!(this.commands.len(), 3, "every absolute selection is queued");
@@ -1155,11 +1111,7 @@ fn retained_results_keep_actions_and_export_focus_across_terminal_phases(cx: &mu
             Some(vec![rivu_protocol::model::AudioExportFormat::Wav]);
         this.page = Page::Results;
     });
-    let window = cx.open_window(size(px(1200.), px(900.)), {
-        let processing = processing.clone();
-        move |_, _| WorkbenchWindow(processing)
-    });
-    let handle = window.into();
+    let handle = open_workbench(cx, &processing, size(px(1200.), px(900.)));
     draw(cx, handle);
     processing.update(cx, |this, cx| {
         let baseline = Rc::clone(&this.state);
@@ -1183,19 +1135,12 @@ fn retained_results_keep_actions_and_export_focus_across_terminal_phases(cx: &mu
         this.reconcile(baseline, cx);
     });
     draw(cx, handle);
-    let position = gpui::VisualTestContext::from_window(handle, cx)
-        .debug_bounds("graph-export-7-1-1-0")
-        .unwrap()
-        .center();
-    press(cx, handle, position);
-    release(cx, handle, position);
+    let position = control_center(cx, handle, "graph-export-7-1-1-0");
+    click_and_draw(cx, handle, position);
     let input = processing.read_with(cx, |this, _| {
         this.fields[&FieldKey::ExportPath].input.clone()
     });
-    cx.update_window(handle, |_, window, cx| {
-        input.read(cx).focus_handle(cx).focus(window, cx);
-    })
-    .unwrap();
+    focus_input(cx, handle, &input);
     for key in ["o", "u", "t", ".", "w", "a", "v"] {
         cx.update_window(handle, |_, window, cx| {
             window.refresh();
@@ -1220,12 +1165,8 @@ fn retained_results_keep_actions_and_export_focus_across_terminal_phases(cx: &mu
         cx.notify();
     });
     draw(cx, handle);
-    let position = gpui::VisualTestContext::from_window(handle, cx)
-        .debug_bounds("graph-audition-7-1-1-0")
-        .unwrap()
-        .center();
-    press(cx, handle, position);
-    release(cx, handle, position);
+    let position = control_center(cx, handle, "graph-audition-7-1-1-0");
+    click_and_draw(cx, handle, position);
     processing.read_with(cx, |this, _| {
         assert!(this.commands.is_empty());
         assert!(
@@ -1233,12 +1174,8 @@ fn retained_results_keep_actions_and_export_focus_across_terminal_phases(cx: &mu
             "disabled native action never reaches the command guard"
         );
     });
-    let position = gpui::VisualTestContext::from_window(handle, cx)
-        .debug_bounds("graph-export-7-1-1-0")
-        .unwrap()
-        .center();
-    press(cx, handle, position);
-    release(cx, handle, position);
+    let position = control_center(cx, handle, "graph-export-7-1-1-0");
+    click_and_draw(cx, handle, position);
     processing.update(cx, |this, cx| {
         assert!(this.page == Page::Export);
         assert!(
@@ -1258,10 +1195,7 @@ fn retained_results_keep_actions_and_export_focus_across_terminal_phases(cx: &mu
     let mut input = processing.read_with(cx, |this, _| {
         this.fields[&FieldKey::ExportPath].input.clone()
     });
-    cx.update_window(handle, |_, window, cx| {
-        input.read(cx).focus_handle(cx).focus(window, cx);
-    })
-    .unwrap();
+    focus_input(cx, handle, &input);
     // Cancellation and audition/export failure change the receipt, not the frozen graph.
     for phase in [ProcessingPhase::Cancelled, ProcessingPhase::Failed] {
         processing.update(cx, |this, _| {
@@ -1295,16 +1229,8 @@ fn retained_results_keep_actions_and_export_focus_across_terminal_phases(cx: &mu
             ("graph-audition-7-1-1-0", "graph-audition-7-2-1-0"),
             ("graph-export-7-1-1-0", "graph-export-7-2-1-0"),
         ] {
-            assert!(
-                gpui::VisualTestContext::from_window(handle, cx)
-                    .debug_bounds(present)
-                    .is_some()
-            );
-            assert!(
-                gpui::VisualTestContext::from_window(handle, cx)
-                    .debug_bounds(absent)
-                    .is_none()
-            );
+            assert!(is_painted(cx, handle, present));
+            assert!(!is_painted(cx, handle, absent));
         }
         processing.update(cx, |this, cx| {
             this.page = Page::Export;
@@ -1314,10 +1240,7 @@ fn retained_results_keep_actions_and_export_focus_across_terminal_phases(cx: &mu
         input = processing.read_with(cx, |this, _| {
             this.fields[&FieldKey::ExportPath].input.clone()
         });
-        cx.update_window(handle, |_, window, cx| {
-            input.read(cx).focus_handle(cx).focus(window, cx);
-        })
-        .unwrap();
+        focus_input(cx, handle, &input);
     }
     // Leaving Export retires its input; lost frozen resources remove Results actions.
     processing.update(cx, |this, _| {
@@ -1337,11 +1260,7 @@ fn retained_results_keep_actions_and_export_focus_across_terminal_phases(cx: &mu
         assert!(!input.read(cx).is_focused(window));
     })
     .unwrap();
-    assert!(
-        gpui::VisualTestContext::from_window(handle, cx)
-            .debug_bounds("graph-audition-7-1-1-0")
-            .is_none()
-    );
+    assert!(!is_painted(cx, handle, "graph-audition-7-1-1-0"));
 
     // Independent stem actions also follow owner-published outputs, not terminal phase.
     for phase in [ProcessingPhase::Cancelled, ProcessingPhase::Failed] {
@@ -1373,17 +1292,9 @@ fn retained_results_keep_actions_and_export_focus_across_terminal_phases(cx: &mu
             "processing-audition-7-Accompaniment",
             "processing-audition-7-Mix",
         ] {
-            assert!(
-                gpui::VisualTestContext::from_window(handle, cx)
-                    .debug_bounds(label)
-                    .is_some()
-            );
+            assert!(is_painted(cx, handle, label));
         }
-        assert!(
-            gpui::VisualTestContext::from_window(handle, cx)
-                .debug_bounds("processing-audition-7-Denoised")
-                .is_none()
-        );
+        assert!(!is_painted(cx, handle, "processing-audition-7-Denoised"));
     }
     processing.update(cx, |this, _| {
         Arc::make_mut(
@@ -1400,9 +1311,5 @@ fn retained_results_keep_actions_and_export_focus_across_terminal_phases(cx: &mu
         window.draw(cx).clear(cx);
     })
     .unwrap();
-    assert!(
-        gpui::VisualTestContext::from_window(handle, cx)
-            .debug_bounds("processing-audition-7-Vocals")
-            .is_none()
-    );
+    assert!(!is_painted(cx, handle, "processing-audition-7-Vocals"));
 }

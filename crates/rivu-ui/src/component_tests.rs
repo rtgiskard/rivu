@@ -64,7 +64,7 @@ fn press(cx: &mut TestAppContext, window: AnyWindowHandle, key: &str) {
     draw(cx, window);
 }
 
-fn keyboard_controls(cx: &mut TestAppContext, disabled: bool) -> (FocusScope, AnyWindowHandle) {
+fn keyboard_controls(cx: &mut TestAppContext, disabled: bool, advances: usize) -> AnyWindowHandle {
     cx.update(crate::theme::init_test);
     let scope = cx.update(FocusScope::new);
     let window = cx.add_window({
@@ -77,51 +77,42 @@ fn keyboard_controls(cx: &mut TestAppContext, disabled: bool) -> (FocusScope, An
     });
     let handle = window.into();
     draw(cx, handle);
-    (scope, handle)
+    cx.update_window(handle, |_, window, cx| {
+        scope.handle().focus(window, cx);
+        for _ in 0..advances {
+            scope.advance(false, window, cx);
+        }
+    })
+    .unwrap();
+    draw(cx, handle);
+    handle
+}
+
+fn activation_counts(cx: &mut TestAppContext, handle: AnyWindowHandle) -> [usize; 4] {
+    cx.update_window(handle, |root, _, cx| {
+        root.downcast::<KeyboardControls>().unwrap().read(cx).counts
+    })
+    .unwrap()
 }
 
 #[test]
 fn native_menu_focus_wraps_skips_disabled_and_activates_shared_controls() {
     let mut cx = TestAppContext::single();
-    let (scope, handle) = keyboard_controls(&mut cx, true);
-    cx.update_window(handle, |_, window, cx| {
-        scope.handle().focus(window, cx);
-        scope.advance(false, window, cx);
-    })
-    .unwrap();
-    draw(&mut cx, handle);
-    press(&mut cx, handle, "enter");
-    press(&mut cx, handle, "down");
-    press(&mut cx, handle, "space");
-    press(&mut cx, handle, "down");
-    press(&mut cx, handle, "enter");
-    press(&mut cx, handle, "up");
-    press(&mut cx, handle, "space");
+    let handle = keyboard_controls(&mut cx, true, 1);
+    for key in ["enter", "down", "space", "down", "enter", "up", "space"] {
+        press(&mut cx, handle, key);
+    }
     // Reverse Tab wraps at the first item; forward Tab wraps at the last item.
-    press(&mut cx, handle, "shift-tab");
-    press(&mut cx, handle, "enter");
-    press(&mut cx, handle, "shift-tab");
-    press(&mut cx, handle, "space");
-    press(&mut cx, handle, "tab");
-    press(&mut cx, handle, "enter");
-    let counts = cx
-        .update_window(handle, |root, _, cx| {
-            root.downcast::<KeyboardControls>().unwrap().read(cx).counts
-        })
-        .unwrap();
-    assert_eq!(counts, [4, 0, 3, 0]);
+    for key in ["shift-tab", "enter", "shift-tab", "space", "tab", "enter"] {
+        press(&mut cx, handle, key);
+    }
+    assert_eq!(activation_counts(&mut cx, handle), [4, 0, 3, 0]);
 }
 
 #[test]
 fn modified_arrows_do_not_move_menu_focus_or_turn_into_activation() {
     let mut cx = TestAppContext::single();
-    let (scope, handle) = keyboard_controls(&mut cx, true);
-    cx.update_window(handle, |_, window, cx| {
-        scope.handle().focus(window, cx);
-        scope.advance(false, window, cx);
-    })
-    .unwrap();
-    draw(&mut cx, handle);
+    let handle = keyboard_controls(&mut cx, true, 1);
     let focused = cx
         .update_window(handle, |_, window, cx| window.focused(cx).unwrap())
         .unwrap();
@@ -130,30 +121,16 @@ fn modified_arrows_do_not_move_menu_focus_or_turn_into_activation() {
         cx.update_window(handle, |_, window, _| assert!(focused.is_focused(window)))
             .unwrap();
     }
-    press(&mut cx, handle, "enter");
-    press(&mut cx, handle, "tab");
-    press(&mut cx, handle, "space");
-    press(&mut cx, handle, "shift-tab");
-    press(&mut cx, handle, "enter");
-    let counts = cx
-        .update_window(handle, |root, _, cx| {
-            root.downcast::<KeyboardControls>().unwrap().read(cx).counts
-        })
-        .unwrap();
-    assert_eq!(counts, [2, 0, 1, 0]);
+    for key in ["enter", "tab", "space", "shift-tab", "enter"] {
+        press(&mut cx, handle, key);
+    }
+    assert_eq!(activation_counts(&mut cx, handle), [2, 0, 1, 0]);
 }
 
 #[test]
 fn menu_tab_skips_the_newly_disabled_control() {
     let mut cx = TestAppContext::single();
-    let (scope, handle) = keyboard_controls(&mut cx, false);
-    cx.update_window(handle, |_, window, cx| {
-        scope.handle().focus(window, cx);
-        scope.advance(false, window, cx);
-        scope.advance(false, window, cx);
-    })
-    .unwrap();
-    draw(&mut cx, handle);
+    let handle = keyboard_controls(&mut cx, false, 2);
     cx.update_window(handle, |root, _, cx| {
         root.downcast::<KeyboardControls>()
             .unwrap()
@@ -166,12 +143,7 @@ fn menu_tab_skips_the_newly_disabled_control() {
     draw(&mut cx, handle);
     press(&mut cx, handle, "tab");
     press(&mut cx, handle, "space");
-    let counts = cx
-        .update_window(handle, |root, _, cx| {
-            root.downcast::<KeyboardControls>().unwrap().read(cx).counts
-        })
-        .unwrap();
-    assert_eq!(counts, [0, 0, 1, 0]);
+    assert_eq!(activation_counts(&mut cx, handle), [0, 0, 1, 0]);
 }
 
 type RevealBounds = std::rc::Rc<std::cell::Cell<[gpui::Bounds<gpui::Pixels>; 8]>>;
@@ -957,12 +929,8 @@ fn row_action_regions_preserve_native_focus_click_and_keyboard_without_selecting
                 cx,
             );
             window.dispatch_event(
-                gpui::MouseMoveEvent {
-                    position: position - gpui::point(gpui::px(64.), gpui::px(0.)),
-                    pressed_button: Some(gpui::MouseButton::Left),
-                    ..Default::default()
-                }
-                .to_platform_input(),
+                crate::test_events::left_drag(position - gpui::point(gpui::px(64.), gpui::px(0.)))
+                    .to_platform_input(),
                 cx,
             );
             assert!(!cx.has_active_drag());
@@ -984,11 +952,9 @@ fn row_action_regions_preserve_native_focus_click_and_keyboard_without_selecting
                 cx,
             );
             window.dispatch_event(
-                gpui::MouseMoveEvent {
-                    position: row_position - gpui::point(gpui::px(64.), gpui::px(0.)),
-                    pressed_button: Some(gpui::MouseButton::Left),
-                    ..Default::default()
-                }
+                crate::test_events::left_drag(
+                    row_position - gpui::point(gpui::px(64.), gpui::px(0.)),
+                )
                 .to_platform_input(),
                 cx,
             );
@@ -1057,6 +1023,7 @@ fn deferred_row_drop_targets_reject_pointer_outside_list_viewport() {
         let window = cx.add_window(|_, _| ClippedDropTarget { drops: 0 });
         let root = window.root(&mut cx).unwrap();
         let handle = window.into();
+        let target = gpui::point(gpui::px(40.), gpui::px(y));
         draw(&mut cx, handle);
         cx.update_window(handle, |_, window, cx| {
             window.dispatch_event(
@@ -1068,12 +1035,7 @@ fn deferred_row_drop_targets_reject_pointer_outside_list_viewport() {
                 cx,
             );
             window.dispatch_event(
-                gpui::MouseMoveEvent {
-                    pressed_button: Some(gpui::MouseButton::Left),
-                    position: gpui::point(gpui::px(40.), gpui::px(y)),
-                    ..Default::default()
-                }
-                .to_platform_input(),
+                crate::test_events::left_drag(target).to_platform_input(),
                 cx,
             );
             assert!(cx.has_active_drag());
@@ -1081,14 +1043,10 @@ fn deferred_row_drop_targets_reject_pointer_outside_list_viewport() {
         .unwrap();
         draw(&mut cx, handle);
         cx.update_window(handle, |_, window, cx| {
-            window.simulate_mouse_move(gpui::point(gpui::px(40.), gpui::px(y)), cx);
+            window.simulate_mouse_move(target, cx);
             window.draw(cx).clear(cx);
             window.dispatch_event(
-                crate::test_events::up(
-                    gpui::MouseButton::Left,
-                    gpui::point(gpui::px(40.), gpui::px(y)),
-                )
-                .to_platform_input(),
+                crate::test_events::up(gpui::MouseButton::Left, target).to_platform_input(),
                 cx,
             );
         })

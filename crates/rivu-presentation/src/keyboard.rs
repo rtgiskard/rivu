@@ -829,7 +829,7 @@ mod tests {
 
     #[test]
     fn terminal_tabs_traverse_pages_including_search_and_preserve_gui_bindings() {
-        for context in [
+        let terminal_pages = [
             Context::TuiQueue,
             Context::TuiTree,
             Context::TuiPlaylists,
@@ -837,14 +837,11 @@ mod tests {
             Context::TuiRecent,
             Context::TuiSearchQuery,
             Context::TuiSearchResults,
-            Context::Gui,
-            Context::GuiLibrary,
-            Context::GuiQueue,
-            Context::GuiPlaylistTracks,
-            Context::GuiHistory,
-            Context::GuiPlaylists,
-            Context::GuiAlbums,
-        ] {
+        ];
+        let gui_pages = GUI_CONTEXTS
+            .into_iter()
+            .filter(|&context| context != Context::GuiHelp);
+        for context in terminal_pages.into_iter().chain(gui_pages) {
             for modifiers in [Modifiers::default(), SHIFT] {
                 assert_eq!(resolve("tab", modifiers, context), Some(Action::Traverse));
             }
@@ -854,16 +851,7 @@ mod tests {
                 assert_eq!(resolve("tab", modifiers, context), None);
             }
         }
-        for context in [
-            Context::TuiQueue,
-            Context::TuiTree,
-            Context::TuiPlaylists,
-            Context::TuiPlaylistTracks,
-            Context::TuiRecent,
-            Context::TuiSearchQuery,
-            Context::TuiSearchResults,
-            Context::TuiHelp,
-        ] {
+        for context in terminal_pages.into_iter().chain([Context::TuiHelp]) {
             for key in ["t", "P"] {
                 assert_eq!(resolve(key, Modifiers::default(), context), None);
             }

@@ -3,19 +3,19 @@ use crate::gui::{
     ContentMenuRequest, WindowView,
     layout::persistence::{LayoutPersistence, LoadedLayouts},
 };
-use crate::test_support::ConfigFixture;
+use crate::test_support::{ConfigFixture, CoreRuntime};
 use gpui::{
     AnyWindowHandle, InputEvent, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext,
     VisualTestContext, px,
 };
-use rivu_protocol::model::{Page, PlaylistSummary, Query};
+use rivu_protocol::model::{Page, PlaylistEntryRow, PlaylistSummary, Query};
 use rivu_protocol::response::ViewResponse;
 
 pub(super) fn fixture(
     cx: &mut TestAppContext,
 ) -> (
     tempfile::TempDir,
-    crate::test_support::CoreRuntime,
+    CoreRuntime,
     LayoutPersistence,
     Entity<WindowView>,
     AnyWindowHandle,
@@ -36,19 +36,7 @@ pub(super) fn fixture(
     let runtime = crate::test_support::CoreRuntime::start(directory.path(), &path).unwrap();
     // Startup initially publishes only configuration. Wait for the real
     // catalog before constructing menu state and its enabled tab stops.
-    let ViewResponse::PlaylistSummaries(ready) = runtime
-        .handle
-        .query(Query::PlaylistSummaries {
-            query: None,
-            offset: 0,
-            limit: 1,
-        })
-        .result
-        .unwrap()
-    else {
-        panic!("expected playlist summaries");
-    };
-    assert_eq!(ready.total, 72);
+    assert_eq!(summaries(&runtime, 1).total, 72);
     let save = LayoutPersistence::new(LoadedLayouts::load(directory.path().join("layouts.json")));
     let handle = runtime.handle.clone();
     let save_handle = save.handle();
@@ -86,6 +74,70 @@ pub(super) fn fixture(
     });
     let app = window.root(cx).unwrap();
     (directory, runtime, save, app, window.into())
+}
+
+#[track_caller]
+fn summaries(runtime: &CoreRuntime, limit: usize) -> Page<PlaylistSummary> {
+    let ViewResponse::PlaylistSummaries(page) = runtime
+        .handle
+        .query(Query::PlaylistSummaries {
+            query: None,
+            offset: 0,
+            limit,
+        })
+        .result
+        .unwrap()
+    else {
+        panic!("expected playlist summaries");
+    };
+    page
+}
+
+#[track_caller]
+fn entries(runtime: &CoreRuntime, playlist_id: i64, limit: usize) -> Page<PlaylistEntryRow> {
+    let ViewResponse::PlaylistEntries(page) = runtime
+        .handle
+        .query(Query::PlaylistEntries {
+            playlist_id,
+            query: None,
+            offset: 0,
+            limit,
+        })
+        .result
+        .unwrap()
+    else {
+        panic!("expected playlist entries");
+    };
+    page
+}
+
+#[track_caller]
+fn add_tracks(runtime: &CoreRuntime, track_ids: Vec<i64>) {
+    assert!(
+        futures::executor::block_on(runtime.handle.request_command(Command::AddPlaylist {
+            playlist_id: 1,
+            track_ids,
+        }))
+        .is_success()
+    );
+}
+
+// The fixture starts muted. Acknowledging this volume command fences earlier commands on the same queue.
+#[track_caller]
+fn sync_commands_with_muted_volume(runtime: &CoreRuntime) {
+    let ack = futures::executor::block_on(
+        runtime
+            .handle
+            .request_command(Command::Volume { value: 0.0 }),
+    );
+    assert!(ack.is_success(), "{:?}", ack.error());
+}
+
+#[track_caller]
+fn assert_destination(runtime: &CoreRuntime, playlist_id: i64) {
+    let page = entries(runtime, playlist_id, 10);
+    assert_eq!(page.total, 1);
+    assert_eq!(page.rows[0].track_id, 1);
 }
 
 fn page(
@@ -195,43 +247,13 @@ fn content_playlist_keyboard_reaches_targets_beyond_three_screens(cx: &mut TestA
     );
     key(handle, "enter", cx);
     assert!(app.read_with(cx, |app, _| app.content_menu.is_none()));
-    let ack = futures::executor::block_on(
-        runtime
-            .handle
-            .request_command(Command::Volume { value: 0.0 }),
-    );
-    assert!(ack.is_success());
-    let ViewResponse::PlaylistSummaries(page) = runtime
-        .handle
-        .query(Query::PlaylistSummaries {
-            query: None,
-            offset: 0,
-            limit: 100,
-        })
-        .result
-        .unwrap()
-    else {
-        panic!("expected playlist summaries");
-    };
+    sync_commands_with_muted_volume(&runtime);
+    let page = summaries(&runtime, 100);
     assert_eq!(page.total, 72);
     for target in page.rows {
         assert_eq!(target.entry_count, usize::from(target.id == 72));
     }
-    let ViewResponse::PlaylistEntries(page) = runtime
-        .handle
-        .query(Query::PlaylistEntries {
-            playlist_id: 72,
-            query: None,
-            offset: 0,
-            limit: 10,
-        })
-        .result
-        .unwrap()
-    else {
-        panic!("expected destination entries");
-    };
-    assert_eq!(page.total, 1);
-    assert_eq!(page.rows[0].track_id, 1);
+    assert_destination(&runtime, 72);
 }
 
 #[gpui::test]
@@ -246,18 +268,7 @@ fn content_playlist_unloaded_target_cannot_submit_and_back_restores_trigger(
     key(handle, "end", cx);
     key(handle, "enter", cx);
     assert!(app.read_with(cx, |app, _| app.content_menu.is_some()));
-    let ViewResponse::PlaylistSummaries(unchanged) = runtime
-        .handle
-        .query(Query::PlaylistSummaries {
-            query: None,
-            offset: 0,
-            limit: 100,
-        })
-        .result
-        .unwrap()
-    else {
-        panic!("expected playlist summaries");
-    };
+    let unchanged = summaries(&runtime, 100);
     assert!(unchanged.rows.iter().all(|target| target.entry_count == 0));
     page(&app, 60, 12, 72, cx);
     draw(handle, cx);
@@ -312,27 +323,8 @@ fn content_playlist_home_end_and_page_keys_scroll_logical_targets(cx: &mut TestA
             .is_some()
     );
     key(handle, "enter", cx);
-    let ack = futures::executor::block_on(
-        runtime
-            .handle
-            .request_command(Command::Volume { value: 0.0 }),
-    );
-    assert!(ack.is_success());
-    let ViewResponse::PlaylistEntries(entries) = runtime
-        .handle
-        .query(Query::PlaylistEntries {
-            playlist_id: 1,
-            query: None,
-            offset: 0,
-            limit: 10,
-        })
-        .result
-        .unwrap()
-    else {
-        panic!("expected destination entries");
-    };
-    assert_eq!(entries.total, 1);
-    assert_eq!(entries.rows[0].track_id, 1);
+    sync_commands_with_muted_volume(&runtime);
+    assert_destination(&runtime, 1);
 }
 
 #[gpui::test]
@@ -363,46 +355,16 @@ fn content_playlist_changed_record_cannot_submit_the_old_index(cx: &mut TestAppC
     draw(handle, cx);
     key(handle, "enter", cx);
     assert!(app.read_with(cx, |app, _| app.content_menu.is_some()));
-    let ViewResponse::PlaylistSummaries(unchanged) = runtime
-        .handle
-        .query(Query::PlaylistSummaries {
-            query: None,
-            offset: 0,
-            limit: 100,
-        })
-        .result
-        .unwrap()
-    else {
-        panic!("expected playlist summaries");
-    };
+    let unchanged = summaries(&runtime, 100);
     assert!(unchanged.rows.iter().all(|target| target.entry_count == 0));
     // Explicitly selecting the replacement makes its own stable ID eligible.
     key(handle, "home", cx);
     key(handle, "enter", cx);
-    let ack = futures::executor::block_on(
-        runtime
-            .handle
-            .request_command(Command::Volume { value: 0.0 }),
-    );
-    assert!(ack.is_success());
-    let ViewResponse::PlaylistEntries(entries) = runtime
-        .handle
-        .query(Query::PlaylistEntries {
-            playlist_id: 2,
-            query: None,
-            offset: 0,
-            limit: 10,
-        })
-        .result
-        .unwrap()
-    else {
-        panic!("expected destination entries");
-    };
-    assert_eq!(entries.total, 1);
-    assert_eq!(entries.rows[0].track_id, 1);
+    sync_commands_with_muted_volume(&runtime);
+    assert_destination(&runtime, 2);
 }
 
-fn open_row_menu(app: &Entity<WindowView>, id: i64, cx: &mut TestAppContext) {
+fn open_row_menu(app: &Entity<WindowView>, id: i64, cx: &mut impl gpui::AppContext) {
     app.update(cx, |app, cx| {
         app.playlists.update(cx, |playlists, cx| {
             playlists.playlist_action = Some(PlaylistAction::Menu(
@@ -429,40 +391,8 @@ fn replace_and_click_row(
     // Test mode draws dirty windows at effect flush. Replace and dispatch
     // atomically so both mouse events still traverse the previous frame.
     cx.update_window(handle, |_, window, cx| {
-        app.update(cx, |app, cx| {
-            app.playlists.update(cx, |playlists, cx| {
-                playlists.playlist_action = Some(PlaylistAction::Menu(
-                    PlaylistTarget {
-                        id,
-                        name: format!("Target {id}"),
-                        focus: cx.focus_handle(),
-                    },
-                    gpui::point(px(10.), px(10.)),
-                ));
-                cx.notify();
-            });
-            cx.notify();
-        });
-        window.dispatch_event(
-            gpui::MouseDownEvent {
-                button: gpui::MouseButton::Left,
-                position,
-                click_count: 1,
-                ..Default::default()
-            }
-            .to_platform_input(),
-            cx,
-        );
-        window.dispatch_event(
-            gpui::MouseUpEvent {
-                button: gpui::MouseButton::Left,
-                position,
-                click_count: 1,
-                ..Default::default()
-            }
-            .to_platform_input(),
-            cx,
-        );
+        open_row_menu(app, id, cx);
+        dispatch_click(window, position, cx);
     })
     .unwrap();
 }
@@ -473,28 +403,53 @@ fn click_row(
     cx: &mut TestAppContext,
 ) {
     cx.update_window(handle, |_, window, cx| {
-        window.dispatch_event(
-            gpui::MouseDownEvent {
-                button: gpui::MouseButton::Left,
-                position,
-                click_count: 1,
-                ..Default::default()
-            }
-            .to_platform_input(),
-            cx,
-        );
-        window.dispatch_event(
-            gpui::MouseUpEvent {
-                button: gpui::MouseButton::Left,
-                position,
-                click_count: 1,
-                ..Default::default()
-            }
-            .to_platform_input(),
-            cx,
-        );
+        dispatch_click(window, position, cx);
     })
     .unwrap();
+}
+
+fn dispatch_click(window: &mut Window, position: gpui::Point<gpui::Pixels>, cx: &mut gpui::App) {
+    window.dispatch_event(
+        gpui::MouseDownEvent {
+            button: gpui::MouseButton::Left,
+            position,
+            click_count: 1,
+            ..Default::default()
+        }
+        .to_platform_input(),
+        cx,
+    );
+    window.dispatch_event(
+        gpui::MouseUpEvent {
+            button: gpui::MouseButton::Left,
+            position,
+            click_count: 1,
+            ..Default::default()
+        }
+        .to_platform_input(),
+        cx,
+    );
+}
+
+fn rendered_center(
+    handle: AnyWindowHandle,
+    id: &'static str,
+    cx: &mut TestAppContext,
+) -> gpui::Point<gpui::Pixels> {
+    draw(handle, cx);
+    VisualTestContext::from_window(handle, cx)
+        .debug_bounds(id)
+        .unwrap()
+        .center()
+}
+
+fn open_delete_confirmation(
+    handle: AnyWindowHandle,
+    cx: &mut TestAppContext,
+) -> gpui::Point<gpui::Pixels> {
+    let delete = rendered_center(handle, "playlist-row-delete", cx);
+    click_row(handle, delete, cx);
+    rendered_center(handle, "playlist-action-confirm", cx)
 }
 
 #[gpui::test]
@@ -502,20 +457,10 @@ fn playlist_append_rejects_a_changed_rendered_revision(cx: &mut TestAppContext) 
     let (_directory, runtime, _save, app, handle) = fixture(cx);
     let append_position = |cx: &mut TestAppContext| {
         open_row_menu(&app, 1, cx);
-        draw(handle, cx);
-        VisualTestContext::from_window(handle, cx)
-            .debug_bounds("playlist-row-queue")
-            .unwrap()
-            .center()
+        rendered_center(handle, "playlist-row-queue", cx)
     };
     let stale_append = append_position(cx);
-    assert!(
-        futures::executor::block_on(runtime.handle.request_command(Command::AddPlaylist {
-            playlist_id: 1,
-            track_ids: vec![1, 1],
-        }))
-        .is_success()
-    );
+    add_tracks(&runtime, vec![1, 1]);
     // The Core changes after rendering, without a new GUI frame.
     click_row(handle, stale_append, cx);
     app.read_with(cx, |app, cx| {
@@ -523,15 +468,7 @@ fn playlist_append_rejects_a_changed_rendered_revision(cx: &mut TestAppContext) 
         assert_eq!(app.error.as_deref(), Some("Source changed. Try again."));
     });
     let queue_total = || {
-        // Wait for any previously submitted command to finish.
-        assert!(
-            futures::executor::block_on(
-                runtime
-                    .handle
-                    .request_command(Command::Volume { value: 0.0 }),
-            )
-            .is_success()
-        );
+        sync_commands_with_muted_volume(&runtime);
         runtime.handle.gui_snapshot().queue.total
     };
     assert_eq!(queue_total(), 0);
@@ -545,11 +482,7 @@ fn playlist_append_rejects_a_changed_rendered_revision(cx: &mut TestAppContext) 
 fn playlist_old_play_mouse_frame_cannot_consume_replacement_menu(cx: &mut TestAppContext) {
     let (_directory, _runtime, _save, app, handle) = fixture(cx);
     open_row_menu(&app, 1, cx);
-    draw(handle, cx);
-    let play = VisualTestContext::from_window(handle, cx)
-        .debug_bounds("playlist-row-play")
-        .unwrap()
-        .center();
+    let play = rendered_center(handle, "playlist-row-play", cx);
     replace_and_click_row(&app, handle, 2, play, cx);
     app.read_with(cx, |app, cx| {
         assert!(matches!(&app.playlists.read(cx).playlist_action,
@@ -559,11 +492,7 @@ fn playlist_old_play_mouse_frame_cannot_consume_replacement_menu(cx: &mut TestAp
     assert!(app.read_with(cx, |app, cx| {
         app.playlists.read(cx).playlist_action.is_some()
     }));
-    draw(handle, cx);
-    let play = VisualTestContext::from_window(handle, cx)
-        .debug_bounds("playlist-row-play")
-        .unwrap()
-        .center();
+    let play = rendered_center(handle, "playlist-row-play", cx);
     click_row(handle, play, cx);
     assert!(app.read_with(cx, |app, cx| {
         app.playlists.read(cx).playlist_action.is_none()
@@ -583,72 +512,20 @@ fn playlist_old_delete_confirmation_cannot_delete_reopened_target(cx: &mut TestA
         });
     });
     open_row_menu(&app, 1, cx);
-    draw(handle, cx);
-    let delete = VisualTestContext::from_window(handle, cx)
-        .debug_bounds("playlist-row-delete")
-        .unwrap()
-        .center();
-    click_row(handle, delete, cx);
-    draw(handle, cx);
-    let confirm = VisualTestContext::from_window(handle, cx)
-        .debug_bounds("playlist-action-confirm")
-        .unwrap()
-        .center();
+    let confirm = open_delete_confirmation(handle, cx);
     // Reopening the same ID is a different instance, not a continuation.
     replace_and_click_row(&app, handle, 1, confirm, cx);
     assert!(app.read_with(cx, |app, cx| matches!(
         app.playlists.read(cx).playlist_action,
         Some(PlaylistAction::Menu(..))
     )));
-    let ack = futures::executor::block_on(
-        runtime
-            .handle
-            .request_command(Command::Volume { value: 0.0 }),
-    );
-    assert!(ack.is_success());
-    let ViewResponse::PlaylistSummaries(page) = runtime
-        .handle
-        .query(Query::PlaylistSummaries {
-            query: None,
-            offset: 0,
-            limit: 100,
-        })
-        .result
-        .unwrap()
-    else {
-        panic!("playlist summaries")
-    };
+    sync_commands_with_muted_volume(&runtime);
+    let page = summaries(&runtime, 100);
     assert_eq!(page.total, 72);
-    draw(handle, cx);
-    let delete = VisualTestContext::from_window(handle, cx)
-        .debug_bounds("playlist-row-delete")
-        .unwrap()
-        .center();
-    click_row(handle, delete, cx);
-    draw(handle, cx);
-    let confirm = VisualTestContext::from_window(handle, cx)
-        .debug_bounds("playlist-action-confirm")
-        .unwrap()
-        .center();
+    let confirm = open_delete_confirmation(handle, cx);
     click_row(handle, confirm, cx);
-    let ack = futures::executor::block_on(
-        runtime
-            .handle
-            .request_command(Command::Volume { value: 0.0 }),
-    );
-    assert!(ack.is_success());
-    let ViewResponse::PlaylistSummaries(page) = runtime
-        .handle
-        .query(Query::PlaylistSummaries {
-            query: None,
-            offset: 0,
-            limit: 100,
-        })
-        .result
-        .unwrap()
-    else {
-        panic!("playlist summaries")
-    };
+    sync_commands_with_muted_volume(&runtime);
+    let page = summaries(&runtime, 100);
     assert_eq!(page.total, 71);
     assert!(page.rows.iter().all(|row| row.id != 1));
     app.update(cx, |app, cx| app.refresh(cx));
@@ -659,29 +536,11 @@ fn playlist_old_delete_confirmation_cannot_delete_reopened_target(cx: &mut TestA
 
 pub(super) fn select_source_entry(
     app: &Entity<WindowView>,
-    runtime: &crate::test_support::CoreRuntime,
+    runtime: &CoreRuntime,
     cx: &mut TestAppContext,
 ) -> i64 {
-    assert!(
-        futures::executor::block_on(runtime.handle.request_command(Command::AddPlaylist {
-            playlist_id: 1,
-            track_ids: vec![1],
-        }))
-        .is_success()
-    );
-    let ViewResponse::PlaylistEntries(page) = runtime
-        .handle
-        .query(Query::PlaylistEntries {
-            playlist_id: 1,
-            query: None,
-            offset: 0,
-            limit: 20,
-        })
-        .result
-        .unwrap()
-    else {
-        panic!("expected playlist entries");
-    };
+    add_tracks(runtime, vec![1]);
+    let page = entries(runtime, 1, 20);
     let entry = page.rows[0].id;
     app.update(cx, |app, cx| {
         app.playlists.update(cx, |playlists, cx| {
@@ -717,24 +576,9 @@ fn playlist_owner_expires_both_retained_pages_without_render_or_completion(
             playlists.browser.playlists.invalidate_summaries(now);
             playlists.browser.playlists.prepare_entries(1, now);
             playlists.schedule_refresh_wake(cx);
-            assert!(
-                playlists
-                    .browser
-                    .playlists()
-                    .summaries()
-                    .rows
-                    .display(0, now)
-                    .is_some()
-            );
-            assert!(
-                playlists
-                    .browser
-                    .playlists()
-                    .entries()
-                    .rows
-                    .display(0, now)
-                    .is_some()
-            );
+            let browser = playlists.browser.playlists();
+            assert!(browser.summaries().rows.display(0, now).is_some());
+            assert!(browser.entries().rows.display(0, now).is_some());
             playlists.select_playlist_container(2, "Target 2".into(), 1, cx);
             assert_eq!(playlists.browser.playlists().selected(), Some(1));
         });
@@ -759,17 +603,7 @@ fn rejected_playlist_deletion_keeps_selected_playlist_and_entry(cx: &mut TestApp
     let (_directory, mut runtime, _save, app, handle) = fixture(cx);
     let entry = select_source_entry(&app, &runtime, cx);
     open_row_menu(&app, 1, cx);
-    draw(handle, cx);
-    let delete = VisualTestContext::from_window(handle, cx)
-        .debug_bounds("playlist-row-delete")
-        .unwrap()
-        .center();
-    click_row(handle, delete, cx);
-    draw(handle, cx);
-    let confirm = VisualTestContext::from_window(handle, cx)
-        .debug_bounds("playlist-action-confirm")
-        .unwrap()
-        .center();
+    let confirm = open_delete_confirmation(handle, cx);
     runtime.disconnect_frontend();
     click_row(handle, confirm, cx);
     app.read_with(cx, |app, cx| {
@@ -803,41 +637,12 @@ fn stale_playlist_remove_reports_failure_without_removing_entry(cx: &mut TestApp
         });
     })
     .unwrap();
-    draw(handle, cx);
-    let remove = VisualTestContext::from_window(handle, cx)
-        .debug_bounds("playlist-entry-remove")
-        .unwrap()
-        .center();
-    assert!(
-        futures::executor::block_on(runtime.handle.request_command(Command::AddPlaylist {
-            playlist_id: 1,
-            track_ids: vec![1],
-        }))
-        .is_success()
-    );
+    let remove = rendered_center(handle, "playlist-entry-remove", cx);
+    add_tracks(&runtime, vec![1]);
     click_row(handle, remove, cx);
     assert!(app.read_with(cx, |app, _| app.error.is_some()));
-    assert!(
-        futures::executor::block_on(
-            runtime
-                .handle
-                .request_command(Command::Volume { value: 0.0 })
-        )
-        .is_success()
-    );
-    let ViewResponse::PlaylistEntries(page) = runtime
-        .handle
-        .query(Query::PlaylistEntries {
-            playlist_id: 1,
-            query: None,
-            offset: 0,
-            limit: 20,
-        })
-        .result
-        .unwrap()
-    else {
-        panic!("expected playlist entries");
-    };
+    sync_commands_with_muted_volume(&runtime);
+    let page = entries(&runtime, 1, 20);
     assert_eq!(page.total, 2);
     assert_eq!(page.rows[0].id, entry);
 }
@@ -872,30 +677,8 @@ fn playlist_add_current_without_a_track_is_skipped_by_menu_keyboard(cx: &mut Tes
 #[gpui::test]
 fn playlist_row_deduplicate_preserves_first_identity_and_closes_menu(cx: &mut TestAppContext) {
     let (_directory, runtime, _save, app, handle) = fixture(cx);
-    assert!(
-        futures::executor::block_on(runtime.handle.request_command(Command::AddPlaylist {
-            playlist_id: 1,
-            track_ids: vec![1, 1, 1],
-        }))
-        .is_success()
-    );
-    let entries = || {
-        let ViewResponse::PlaylistEntries(page) = runtime
-            .handle
-            .query(Query::PlaylistEntries {
-                playlist_id: 1,
-                query: None,
-                offset: 0,
-                limit: 10,
-            })
-            .result
-            .unwrap()
-        else {
-            panic!("expected playlist entries");
-        };
-        page.rows
-    };
-    let before = entries();
+    add_tracks(&runtime, vec![1, 1, 1]);
+    let before = entries(&runtime, 1, 10).rows;
     assert_eq!(before.len(), 3);
     app.update(cx, |app, cx| {
         app.playlists.update(cx, |playlists, cx| {
@@ -920,13 +703,8 @@ fn playlist_row_deduplicate_preserves_first_identity_and_closes_menu(cx: &mut Te
     assert!(app.read_with(cx, |app, cx| {
         app.playlists.read(cx).playlist_action.is_none()
     }));
-    let ack = futures::executor::block_on(
-        runtime
-            .handle
-            .request_command(Command::Volume { value: 0.0 }),
-    );
-    assert!(ack.is_success());
-    let after = entries();
+    sync_commands_with_muted_volume(&runtime);
+    let after = entries(&runtime, 1, 10).rows;
     assert_eq!(after.len(), 1);
     assert_eq!(after[0].id, before[0].id);
     assert_eq!(after[0].position, 0);

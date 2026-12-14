@@ -65,3 +65,11 @@ fn chooser_result<T>(
         Err(error) => Err(error),
     }
 }
+
+#[cfg(test)]
+fn init_panel_appearance(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        crate::gui::appearance::theme::set_theme(rivu_presentation::theme::Theme::default(), cx);
+        crate::gui::appearance::fonts::publish(&gpui::font("sans-serif"), 12, cx);
+    });
+}

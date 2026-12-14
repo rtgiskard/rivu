@@ -1,4 +1,4 @@
-use super::test_support::{click, draw};
+use super::test_support::{click, draw, press_left, release_left};
 use super::*;
 use crate::test_support::CoreRuntime;
 use core::prelude::v1::test;
@@ -16,7 +16,9 @@ fn test_format(sample_rate: u32, channels: usize) -> EqualizerFormat {
 
 #[gpui::test]
 fn offline_midi_snapshot_allows_eq_edits_without_fabricating_response(cx: &mut TestAppContext) {
-    let (_directory, _runtime, owner, editor, _handle) = fixture_with_owner(cx);
+    let scene = fixture_with_owner(cx);
+    let owner = &scene.owner;
+    let editor = &scene.editor;
     let mut track = rivu_protocol::test_support::artwork_track("source.mid".into());
     track.sample_rate = 0;
     track.channels = 0;
@@ -96,7 +98,10 @@ fn midi_eq_uses_current_decoded_rate_and_channels(cx: &mut TestAppContext) {
         AudioOutputState, AudioSourceFormat, AudioStreamFormat, PlaybackStatus, ReplayGainStatus,
     };
 
-    let (_directory, _runtime, owner, editor, handle) = fixture_with_owner(cx);
+    let scene = fixture_with_owner(cx);
+    let owner = &scene.owner;
+    let editor = &scene.editor;
+    let handle = scene.handle;
     let mut state = owner.read_with(cx, |owner, _| (*owner.state).clone());
     let mut track = rivu_protocol::test_support::artwork_track("source.mid".into());
     track.sample_rate = 0;
@@ -187,7 +192,11 @@ fn midi_eq_uses_current_decoded_rate_and_channels(cx: &mut TestAppContext) {
 fn eq_switch_locks_only_eq_edits_while_master_bypass_preserves_editability(
     cx: &mut TestAppContext,
 ) {
-    let (_directory, runtime, owner, editor, handle) = fixture_with_owner(cx);
+    let scene = fixture_with_owner(cx);
+    let owner = &scene.owner;
+    let runtime = &scene.runtime;
+    let editor = &scene.editor;
+    let handle = scene.handle;
     let original = runtime.handle.config_snapshot().equalizer.clone();
     assert!(
         futures::executor::block_on(
@@ -217,7 +226,7 @@ fn eq_switch_locks_only_eq_edits_while_master_bypass_preserves_editability(
             }
         ));
     });
-    acknowledge_front(cx, &runtime, &owner, true);
+    acknowledge_front(cx, runtime, owner, true);
     draw(cx, handle);
     editor.update(cx, |editor, cx| {
         assert!(editor.input_locked());
@@ -231,17 +240,21 @@ fn eq_switch_locks_only_eq_edits_while_master_bypass_preserves_editability(
     assert!(runtime.handle.config_snapshot().processing_bypassed);
 
     click(cx, handle, "eq-enable-7");
-    acknowledge_front(cx, &runtime, &owner, true);
+    acknowledge_front(cx, runtime, owner, true);
     draw(cx, handle);
     editor.update(cx, |editor, cx| editor.eq(EqualizerEdit::PreampDb(3.5), cx));
-    acknowledge_front(cx, &runtime, &owner, true);
+    acknowledge_front(cx, runtime, owner, true);
     assert_eq!(runtime.handle.config_snapshot().equalizer.preamp_db, 3.5);
     assert!(runtime.handle.config_snapshot().processing_bypassed);
 }
 
 #[gpui::test]
 fn off_curve_bands_keep_real_frequencies_and_boundary_overlap_cycling(cx: &mut TestAppContext) {
-    let (_directory, runtime, owner, editor, handle) = fixture_with_owner(cx);
+    let scene = fixture_with_owner(cx);
+    let owner = &scene.owner;
+    let runtime = &scene.runtime;
+    let editor = &scene.editor;
+    let handle = scene.handle;
     let config = EqualizerConfig {
         enabled: true,
         bands: [1., 10., 96_000.]
@@ -253,14 +266,11 @@ fn off_curve_bands_keep_real_frequencies_and_boundary_overlap_cycling(cx: &mut T
             .collect(),
         ..Default::default()
     };
-    assert!(
-        futures::executor::block_on(runtime.handle.request_command(Command::EqualizerEdit {
-            expected_revision: runtime.handle.gui_snapshot().revisions.configuration,
-            edit: EqualizerEdit::Replace {
-                config: config.clone()
-            },
-        }))
-        .is_success()
+    external_eq_edit(
+        runtime,
+        EqualizerEdit::Replace {
+            config: config.clone(),
+        },
     );
     owner.update(cx, |owner, cx| {
         owner.command_active = true;
@@ -323,7 +333,10 @@ fn band_slider_mapping_round_trips_and_clamps_supported_parameters() {
 #[gpui::test]
 fn frequency_controls_distinguish_unknown_and_low_stream_rates(cx: &mut TestAppContext) {
     for rate in [None, Some(0), Some(1), Some(2), Some(3), Some(48_001)] {
-        let (_directory, _runtime, owner, editor, handle) = fixture_with_owner(cx);
+        let scene = fixture_with_owner(cx);
+        let owner = &scene.owner;
+        let editor = &scene.editor;
+        let handle = scene.handle;
         editor.update(cx, |editor, cx| {
             editor.format = rate.map(|sample_rate| EqualizerFormat {
                 track_id: 99,
@@ -336,11 +349,7 @@ fn frequency_controls_distinguish_unknown_and_low_stream_rates(cx: &mut TestAppC
             cx.notify();
         });
         draw(cx, handle);
-        let input = editor.read_with(cx, |editor, _| {
-            editor.fields[&EqField::Band(0, BandField::FrequencyHz)]
-                .input
-                .clone()
-        });
+        let input = field_input(cx, editor, &EqField::Band(0, BandField::FrequencyHz));
         if matches!(rate, Some(1..=2)) {
             assert!(
                 VisualTestContext::from_window(handle, cx)
@@ -385,9 +394,7 @@ fn frequency_controls_distinguish_unknown_and_low_stream_rates(cx: &mut TestAppC
                 });
             }
             if rate.is_some_and(|rate| rate > 0) {
-                let node = VisualTestContext::from_window(handle, cx)
-                    .debug_bounds("eq-node-7-0")
-                    .unwrap();
+                let node = control_bounds(cx, handle, "eq-node-7-0");
                 assert!(f32::from(node.origin.x).is_finite());
                 assert!(f32::from(node.origin.y).is_finite());
             } else {
@@ -402,10 +409,10 @@ fn frequency_controls_distinguish_unknown_and_low_stream_rates(cx: &mut TestAppC
 fn low_rate_curve_pointer_keeps_preview_in_the_supported_frequency_interval(
     cx: &mut TestAppContext,
 ) {
-    let (_directory, _runtime, owner, editor, handle) = fixture_with_owner(cx);
-    owner.update(cx, |owner, _| {
-        owner.command_active = true;
-    });
+    let scene = queued_fixture(cx);
+    let owner = &scene.owner;
+    let editor = &scene.editor;
+    let handle = scene.handle;
     editor.update(cx, |editor, cx| {
         editor.format = Some(test_format(3, 2));
         editor.sync_fields(cx);
@@ -413,30 +420,10 @@ fn low_rate_curve_pointer_keeps_preview_in_the_supported_frequency_interval(
         cx.notify();
     });
     draw(cx, handle);
-    let position = VisualTestContext::from_window(handle, cx)
-        .debug_bounds("eq-node-7-0")
-        .unwrap()
-        .center();
-    dispatch_pointer_event(
-        cx,
-        handle,
-        MouseDownEvent {
-            button: MouseButton::Left,
-            position,
-            ..Default::default()
-        },
-    );
-    dispatch_pointer_event(
-        cx,
-        handle,
-        MouseMoveEvent {
-            position: position + point(px(-100.), px(0.)),
-            pressed_button: Some(MouseButton::Left),
-            ..Default::default()
-        },
-    );
-    cx.update_window(handle, |_, window, cx| window.simulate_next_frame(cx))
-        .unwrap();
+    let position = control_bounds(cx, handle, "eq-node-7-0").center();
+    dispatch_pointer(cx, handle, press_left, position);
+    dispatch_pointer(cx, handle, drag_left, position + point(px(-100.), px(0.)));
+    next_frame(cx, handle);
     editor.read_with(cx, |editor, cx| {
         let frequency = editor.fields[&EqField::Band(0, BandField::FrequencyHz)]
             .input
@@ -457,10 +444,11 @@ fn retired_slider_events_cannot_edit_a_replacement_or_hidden_band(cx: &mut TestA
         "remove", "remap", "select", "hide", "layout", "reopen", "block", "revision", "geometry",
         "kind",
     ] {
-        let (_directory, runtime, owner, editor, handle) = fixture_with_owner(cx);
-        owner.update(cx, |owner, _| {
-            owner.command_active = true;
-        });
+        let scene = queued_fixture(cx);
+        let owner = &scene.owner;
+        let runtime = &scene.runtime;
+        let editor = &scene.editor;
+        let handle = scene.handle;
         if transition == "remap" {
             click(cx, handle, "eq-node-7-2");
         }
@@ -469,10 +457,7 @@ fn retired_slider_events_cannot_edit_a_replacement_or_hidden_band(cx: &mut TestA
         } else {
             "eq-slider-band.0.gain_db"
         };
-        let position = VisualTestContext::from_window(handle, cx)
-            .debug_bounds(selector)
-            .unwrap()
-            .center();
+        let position = control_bounds(cx, handle, selector).center();
         let (retired_slider, retired_step) = editor.read_with(cx, |editor, _| {
             let key = EqField::Band(editor.band, BandField::GainDb);
             (
@@ -497,16 +482,7 @@ fn retired_slider_events_cannot_edit_a_replacement_or_hidden_band(cx: &mut TestA
                     } else {
                         EqualizerEdit::RemoveBand { index: 0 }
                     };
-                    assert!(
-                        futures::executor::block_on(runtime.handle.request_command(
-                            Command::EqualizerEdit {
-                                expected_revision:
-                                    runtime.handle.gui_snapshot().revisions.configuration,
-                                edit
-                            }
-                        ))
-                        .is_success()
-                    );
+                    external_eq_edit(runtime, edit);
                     owner.update(cx, |owner, cx| {
                         owner.reconcile(owner.context.snapshot(), cx)
                     });
@@ -599,7 +575,7 @@ fn retired_slider_events_cannot_edit_a_replacement_or_hidden_band(cx: &mut TestA
                 owner.reconcile(owner.context.snapshot(), cx);
                 let config = owner.state.system.config.equalizer.clone();
                 assert_eq!(
-                    owner.equalizer_editor(PANEL, EqTarget::Monitor, &config, window, cx),
+                    &owner.equalizer_editor(PANEL, EqTarget::Monitor, &config, window, cx),
                     editor
                 );
             });
@@ -616,7 +592,7 @@ fn retired_slider_events_cannot_edit_a_replacement_or_hidden_band(cx: &mut TestA
             );
             continue;
         }
-        acknowledge_front(cx, &runtime, &owner, true);
+        acknowledge_front(cx, runtime, owner, true);
         draw(cx, handle);
         press(cx, handle, "end");
         editor.read_with(cx, |editor, cx| {
@@ -629,7 +605,7 @@ fn retired_slider_events_cannot_edit_a_replacement_or_hidden_band(cx: &mut TestA
                 "fresh slider after {transition}"
             );
         });
-        acknowledge_front(cx, &runtime, &owner, true);
+        acknowledge_front(cx, runtime, owner, true);
         draw(cx, handle);
         click(cx, handle, "eq-step-band.0.frequency_hz-less");
         editor.read_with(cx, |editor, cx| {
@@ -642,7 +618,7 @@ fn retired_slider_events_cannot_edit_a_replacement_or_hidden_band(cx: &mut TestA
                 "fresh step after {transition}"
             );
         });
-        acknowledge_front(cx, &runtime, &owner, true);
+        acknowledge_front(cx, runtime, owner, true);
         assert!(owner.read_with(cx, |owner, _| owner.commands.is_empty()));
         assert_eq!(
             runtime.handle.gui_snapshot().system.config.equalizer.bands[0].frequency_hz,
@@ -654,8 +630,11 @@ fn retired_slider_events_cannot_edit_a_replacement_or_hidden_band(cx: &mut TestA
 
 #[gpui::test]
 fn numeric_display_does_not_quantize_untouched_configuration_or_user_text(cx: &mut TestAppContext) {
-    let (_directory, runtime, owner, editor, handle) = fixture_with_owner(cx);
-    owner.update(cx, |owner, _| owner.command_active = true);
+    let scene = queued_fixture(cx);
+    let owner = &scene.owner;
+    let runtime = &scene.runtime;
+    let editor = &scene.editor;
+    let handle = scene.handle;
     let input = editor.read_with(cx, |editor, _| {
         assert_eq!(editor.config.bands[0].q, std::f64::consts::FRAC_1_SQRT_2);
         editor.fields[&EqField::Band(0, BandField::Q)].input.clone()
@@ -677,7 +656,7 @@ fn numeric_display_does_not_quantize_untouched_configuration_or_user_text(cx: &m
         assert!(matches!(&owner.commands.front().unwrap().command,
             Command::EqualizerEdit { edit: EqualizerEdit::BandField { index: 0, field: EqBandEdit::Q(value) }, .. } if *value == 0.8123456789));
     });
-    acknowledge_front(cx, &runtime, &owner, true);
+    acknowledge_front(cx, runtime, owner, true);
     editor.read_with(cx, |editor, cx| {
         assert!(!editor.fields[&EqField::Band(0, BandField::Q)].dirty);
         assert_eq!(
@@ -693,11 +672,11 @@ fn numeric_display_does_not_quantize_untouched_configuration_or_user_text(cx: &m
 
 #[gpui::test]
 fn band_numbers_validate_and_submit_only_on_enter(cx: &mut TestAppContext) {
-    let (_directory, _runtime, owner, editor, handle) = fixture_with_owner(cx);
-    owner.update(cx, |owner, _| owner.command_active = true);
-    let input = editor.read_with(cx, |editor, _| {
-        editor.fields[&EqField::Band(0, BandField::Q)].input.clone()
-    });
+    let scene = queued_fixture(cx);
+    let owner = &scene.owner;
+    let editor = &scene.editor;
+    let handle = scene.handle;
+    let input = field_input(cx, editor, &EqField::Band(0, BandField::Q));
     for (text, expected) in [("-", 0), ("21", 0), ("1e", 0), ("2.5", 1)] {
         enter_number(cx, handle, &input, text);
         assert!(owner.read_with(cx, |owner, _| owner.commands.is_empty()));
@@ -717,8 +696,10 @@ fn band_numbers_validate_and_submit_only_on_enter(cx: &mut TestAppContext) {
 fn graph_drag_links_numeric_preview_and_cancellation_restores_committed_text(
     cx: &mut TestAppContext,
 ) {
-    use gpui::InputEvent as _;
-    let (_directory, _runtime, owner, editor, handle) = fixture_with_owner(cx);
+    let scene = fixture_with_owner(cx);
+    let owner = &scene.owner;
+    let editor = &scene.editor;
+    let handle = scene.handle;
     use crate::gui::layout::{Layout, Node, Panel};
     let mut panels = crate::gui::workspace::WorkspacePanels::default();
     let layout = Layout {
@@ -739,29 +720,10 @@ fn graph_drag_links_numeric_preview_and_cancellation_restores_committed_text(
     panels.reconcile(&layout);
     owner.update(cx, |owner, cx| owner.sync_panels(&panels, true, cx));
     owner.update(cx, |owner, _| owner.command_active = true);
-    let position = VisualTestContext::from_window(handle, cx)
-        .debug_bounds("eq-node-7-0")
-        .unwrap()
-        .center();
+    let position = control_bounds(cx, handle, "eq-node-7-0").center();
     cx.update_window(handle, |_, window, cx| {
-        window.dispatch_event(
-            MouseDownEvent {
-                button: MouseButton::Left,
-                position,
-                ..Default::default()
-            }
-            .to_platform_input(),
-            cx,
-        );
-        window.dispatch_event(
-            MouseMoveEvent {
-                position: position + point(px(40.), px(-18.)),
-                pressed_button: Some(MouseButton::Left),
-                ..Default::default()
-            }
-            .to_platform_input(),
-            cx,
-        );
+        press_left(window, cx, position);
+        drag_left(window, cx, position + point(px(40.), px(-18.)));
         window.simulate_next_frame(cx);
         editor.update(cx, |editor, cx| {
             let drag = editor.drag.as_ref().unwrap();
@@ -836,23 +798,13 @@ fn graph_drag_links_numeric_preview_and_cancellation_restores_committed_text(
 
 #[gpui::test]
 fn slider_geometry_changes_cancel_capture_without_committing(cx: &mut TestAppContext) {
-    use gpui::InputEvent as _;
-    let (_directory, _runtime, owner, editor, handle) = fixture_with_owner(cx);
-    owner.update(cx, |owner, _| owner.command_active = true);
-    let position = VisualTestContext::from_window(handle, cx)
-        .debug_bounds("eq-slider-band.0.gain_db")
-        .unwrap()
-        .center();
+    let scene = queued_fixture(cx);
+    let owner = &scene.owner;
+    let editor = &scene.editor;
+    let handle = scene.handle;
+    let position = control_bounds(cx, handle, "eq-slider-band.0.gain_db").center();
     cx.update_window(handle, |_, window, cx| {
-        window.dispatch_event(
-            MouseDownEvent {
-                button: MouseButton::Left,
-                position,
-                ..Default::default()
-            }
-            .to_platform_input(),
-            cx,
-        );
+        press_left(window, cx, position);
         editor.update(cx, |editor, cx| {
             assert!(editor.field_drag.is_some());
             editor.geometry_epoch = editor.geometry_epoch.wrapping_add(1);
@@ -870,42 +822,34 @@ fn slider_geometry_changes_cancel_capture_without_committing(cx: &mut TestAppCon
 
 #[gpui::test]
 fn slider_escape_discards_preview_and_late_release(cx: &mut TestAppContext) {
-    let (_directory, _runtime, owner, editor, handle) = fixture_with_owner(cx);
-    owner.update(cx, |owner, _| owner.command_active = true);
-    let bounds = VisualTestContext::from_window(handle, cx)
-        .debug_bounds("eq-slider-band.0.gain_db")
-        .unwrap();
+    let scene = queued_fixture(cx);
+    let owner = &scene.owner;
+    let editor = &scene.editor;
+    let handle = scene.handle;
+    let bounds = control_bounds(cx, handle, "eq-slider-band.0.gain_db");
     let position = slider_point(bounds, 0.75);
-    dispatch_pointer_event(
-        cx,
-        handle,
-        MouseDownEvent {
-            button: MouseButton::Left,
-            position,
-            ..Default::default()
-        },
-    );
-    cx.update_window(handle, |_, window, cx| window.simulate_next_frame(cx))
-        .unwrap();
+    dispatch_pointer(cx, handle, press_left, position);
+    next_frame(cx, handle);
     let key = EqField::Band(0, BandField::GainDb);
     editor.read_with(cx, |editor, cx| {
         assert_eq!(editor.fields[&key].input.read(cx).text(), "12");
     });
     press(cx, handle, "escape");
-    dispatch_pointer_event(
-        cx,
-        handle,
-        MouseUpEvent {
-            button: MouseButton::Left,
-            position,
-            ..Default::default()
-        },
-    );
+    dispatch_pointer(cx, handle, release_left, position);
     editor.read_with(cx, |editor, cx| {
         assert!(editor.field_drag.is_none());
         assert_eq!(editor.fields[&key].input.read(cx).text(), "-8");
     });
     assert!(owner.read_with(cx, |owner, _| owner.commands.is_empty()));
+}
+
+#[track_caller]
+fn external_eq_edit(runtime: &CoreRuntime, edit: EqualizerEdit) {
+    let ack = futures::executor::block_on(runtime.handle.request_command(Command::EqualizerEdit {
+        expected_revision: runtime.handle.gui_snapshot().revisions.configuration,
+        edit,
+    }));
+    assert!(ack.is_success(), "{:?}", ack.error());
 }
 
 // Keep dispatch paused, execute the actual queued command in Core, then
@@ -936,6 +880,22 @@ fn acknowledge_front(
     cx.run_until_parked();
 }
 
+fn field_input(
+    cx: &TestAppContext,
+    editor: &Entity<EqualizerEditor>,
+    key: &EqField,
+) -> Entity<Input> {
+    editor.read_with(cx, |editor, _| editor.fields[key].input.clone())
+}
+
+fn select_number(cx: &mut TestAppContext, handle: AnyWindowHandle, input: &Entity<Input>) {
+    cx.update_window(handle, |_, window, cx| {
+        input.update(cx, |input, cx| input.focus_and_select_all(window, cx));
+    })
+    .unwrap();
+    draw(cx, handle);
+}
+
 fn enter_number(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
@@ -955,23 +915,23 @@ fn enter_number(
 
 #[gpui::test]
 fn stale_monitor_edit_rejection_keeps_numeric_draft(cx: &mut TestAppContext) {
-    let (_directory, runtime, owner, editor, handle) = fixture_with_owner(cx);
-    owner.update(cx, |owner, _| owner.command_active = true);
-    let input = editor.read_with(cx, |editor, _| {
-        editor.fields[&EqField::Band(0, BandField::Q)].input.clone()
-    });
+    let scene = queued_fixture(cx);
+    let owner = &scene.owner;
+    let runtime = &scene.runtime;
+    let editor = &scene.editor;
+    let handle = scene.handle;
+    let input = field_input(cx, editor, &EqField::Band(0, BandField::Q));
     enter_number(cx, handle, &input, "2.5");
     press(cx, handle, "enter");
     assert_eq!(owner.read_with(cx, |owner, _| owner.commands.len()), 1);
-    let ack = futures::executor::block_on(runtime.handle.request_command(Command::EqualizerEdit {
-        expected_revision: runtime.handle.gui_snapshot().revisions.configuration,
-        edit: EqualizerEdit::BandField {
+    external_eq_edit(
+        runtime,
+        EqualizerEdit::BandField {
             index: 0,
             field: EqBandEdit::GainDb(4.0),
         },
-    }));
-    assert!(ack.is_success());
-    acknowledge_front(cx, &runtime, &owner, false);
+    );
+    acknowledge_front(cx, runtime, owner, false);
     editor.read_with(cx, |editor, cx| {
         let field = &editor.fields[&EqField::Band(0, BandField::Q)];
         assert!(field.dirty);
@@ -986,14 +946,17 @@ fn stale_monitor_edit_rejection_keeps_numeric_draft(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn successful_old_ack_does_not_overwrite_or_submit_new_numeric_text(cx: &mut TestAppContext) {
-    let (_directory, runtime, owner, editor, handle) = fixture_with_owner(cx);
-    owner.update(cx, |owner, _| owner.command_active = true);
+    let scene = queued_fixture(cx);
+    let owner = &scene.owner;
+    let runtime = &scene.runtime;
+    let editor = &scene.editor;
+    let handle = scene.handle;
     let key = EqField::Band(0, BandField::Q);
-    let input = editor.read_with(cx, |editor, _| editor.fields[&key].input.clone());
+    let input = field_input(cx, editor, &key);
     enter_number(cx, handle, &input, "1.1");
     press(cx, handle, "enter");
     enter_number(cx, handle, &input, "3.3");
-    acknowledge_front(cx, &runtime, &owner, true);
+    acknowledge_front(cx, runtime, owner, true);
     assert!(owner.read_with(cx, |owner, _| owner.commands.is_empty()));
     editor.read_with(cx, |editor, cx| {
         assert_eq!(editor.config.bands[0].q, 1.1);
@@ -1001,7 +964,7 @@ fn successful_old_ack_does_not_overwrite_or_submit_new_numeric_text(cx: &mut Tes
         assert!(editor.fields[&key].dirty);
     });
     press(cx, handle, "enter");
-    acknowledge_front(cx, &runtime, &owner, true);
+    acknowledge_front(cx, runtime, owner, true);
     editor.read_with(cx, |editor, _| {
         assert_eq!(editor.config.bands[0].q, 3.3);
         assert!(!editor.fields[&key].dirty);
@@ -1012,11 +975,12 @@ fn successful_old_ack_does_not_overwrite_or_submit_new_numeric_text(cx: &mut Tes
 fn late_numeric_ack_displays_latest_core_value_but_preserves_matching_precision(
     cx: &mut TestAppContext,
 ) {
-    let (_directory, runtime, owner, editor, handle) = fixture_with_owner(cx);
-    owner.update(cx, |owner, _| owner.command_active = true);
-    let input = editor.read_with(cx, |editor, _| {
-        editor.fields[&EqField::Band(0, BandField::Q)].input.clone()
-    });
+    let scene = queued_fixture(cx);
+    let owner = &scene.owner;
+    let runtime = &scene.runtime;
+    let editor = &scene.editor;
+    let handle = scene.handle;
+    let input = field_input(cx, editor, &EqField::Band(0, BandField::Q));
     for (text, external, authoritative) in [
         ("0.8123456789", EqBandEdit::Q(0.923456789), 0.923456789),
         ("0.8345678901", EqBandEdit::GainDb(1.25), 0.8345678901),
@@ -1032,15 +996,12 @@ fn late_numeric_ack_displays_latest_core_value_but_preserves_matching_precision(
         );
         // Core accepts the local number, then another client updates Core
         // before this editor receives its successful local acknowledgement.
-        assert!(
-            futures::executor::block_on(runtime.handle.request_command(Command::EqualizerEdit {
-                expected_revision: runtime.handle.gui_snapshot().revisions.configuration,
-                edit: EqualizerEdit::BandField {
-                    index: 0,
-                    field: external
-                },
-            }))
-            .is_success()
+        external_eq_edit(
+            runtime,
+            EqualizerEdit::BandField {
+                index: 0,
+                field: external,
+            },
         );
         owner.update(cx, |owner, cx| {
             owner.reconcile(owner.context.snapshot(), cx);
@@ -1139,8 +1100,12 @@ fn node_reset_restores_default_implementation_and_retires_inspector_drafts(
 ) {
     use super::super::graph_editor::{GraphField, NodeField};
     use rivu_format::config::processing_graph::EqImplementation;
-    let (_directory, runtime, owner, editor, handle) = fixture_with_owner(cx);
-    let id = select_node_target(cx, &runtime, &owner, &editor);
+    let scene = fixture_with_owner(cx);
+    let owner = &scene.owner;
+    let runtime = &scene.runtime;
+    let editor = &scene.editor;
+    let handle = scene.handle;
+    let id = select_node_target(cx, runtime, owner, editor);
     let snapshot = runtime.handle.gui_snapshot();
     assert!(
         futures::executor::block_on(
@@ -1195,7 +1160,7 @@ fn node_reset_restores_default_implementation_and_retires_inspector_drafts(
                     },
                 } if *target == id)));
     });
-    acknowledge_front(cx, &runtime, &owner, true);
+    acknowledge_front(cx, runtime, owner, true);
     let after = runtime.handle.gui_snapshot();
     let mut expected = before;
     expected.revision += 1;
@@ -1221,8 +1186,12 @@ fn node_reset_restores_default_implementation_and_retires_inspector_drafts(
 
 #[gpui::test]
 fn fir_node_plots_realized_kernel_and_refreshes_when_only_taps_change(cx: &mut TestAppContext) {
-    let (_directory, runtime, owner, editor, handle) = fixture_with_owner(cx);
-    let id = select_node_target(cx, &runtime, &owner, &editor);
+    let scene = fixture_with_owner(cx);
+    let owner = &scene.owner;
+    let runtime = &scene.runtime;
+    let editor = &scene.editor;
+    let handle = scene.handle;
+    let id = select_node_target(cx, runtime, owner, editor);
     let notch = EqualizerConfig {
         enabled: true,
         bands: vec![EqBand {
@@ -1341,12 +1310,14 @@ fn fir_node_plots_realized_kernel_and_refreshes_when_only_taps_change(cx: &mut T
 fn accepted_node_revision_rebases_latest_draft_but_external_revision_never_replays_it(
     cx: &mut TestAppContext,
 ) {
-    let (_directory, runtime, owner, editor, handle) = fixture_with_owner(cx);
-    let id = select_node_target(cx, &runtime, &owner, &editor);
+    let scene = fixture_with_owner(cx);
+    let owner = &scene.owner;
+    let runtime = &scene.runtime;
+    let editor = &scene.editor;
+    let handle = scene.handle;
+    let id = select_node_target(cx, runtime, owner, editor);
     draw(cx, handle);
-    let input = editor.read_with(cx, |editor, _| {
-        editor.fields[&EqField::Band(0, BandField::Q)].input.clone()
-    });
+    let input = field_input(cx, editor, &EqField::Band(0, BandField::Q));
     enter_number(cx, handle, &input, "1.2");
     press(cx, handle, "enter");
     // The real parent reconciles while the graph command is still in flight.
@@ -1356,7 +1327,7 @@ fn accepted_node_revision_rebases_latest_draft_but_external_revision_never_repla
     });
     draw(cx, handle);
     enter_number(cx, handle, &input, "2.3");
-    acknowledge_front(cx, &runtime, &owner, true);
+    acknowledge_front(cx, runtime, owner, true);
     assert!(owner.read_with(cx, |owner, _| owner.commands.is_empty()));
     editor.read_with(cx, |editor, _| {
         assert_eq!(
@@ -1417,19 +1388,41 @@ fn accepted_node_revision_rebases_latest_draft_but_external_revision_never_repla
     assert!(owner.read_with(cx, |owner, _| owner.commands.is_empty()));
     enter_number(cx, handle, &input, "4.5");
     press(cx, handle, "enter");
-    acknowledge_front(cx, &runtime, &owner, true);
+    acknowledge_front(cx, runtime, owner, true);
     editor.read_with(cx, |editor, _| assert_eq!(editor.config.bands[0].q, 4.5));
 }
 
-fn dispatch_pointer_event(
+fn control_bounds(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
-    event: impl gpui::InputEvent,
+    selector: &'static str,
+) -> Bounds<Pixels> {
+    VisualTestContext::from_window(handle, cx)
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("missing control {selector}"))
+}
+
+fn dispatch_pointer(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    dispatch: impl FnOnce(&mut Window, &mut gpui::App, Point<Pixels>),
+    position: Point<Pixels>,
 ) {
-    cx.update_window(handle, |_, window, cx| {
-        window.dispatch_event(event.to_platform_input(), cx);
-    })
-    .unwrap();
+    cx.update_window(handle, |_, window, cx| dispatch(window, cx, position))
+        .unwrap();
+}
+
+fn drag_left(window: &mut Window, cx: &mut gpui::App, position: Point<Pixels>) {
+    use gpui::InputEvent as _;
+    window.dispatch_event(
+        MouseMoveEvent {
+            position,
+            pressed_button: Some(MouseButton::Left),
+            ..Default::default()
+        }
+        .to_platform_input(),
+        cx,
+    );
 }
 
 fn slider_point(bounds: Bounds<Pixels>, fraction: f32) -> Point<Pixels> {
@@ -1441,21 +1434,15 @@ fn slider_point(bounds: Bounds<Pixels>, fraction: f32) -> Point<Pixels> {
 
 #[gpui::test]
 fn node_revision_invalidates_slider_release_before_editor_reconcile(cx: &mut TestAppContext) {
-    let (_directory, runtime, owner, editor, handle) = fixture_with_owner(cx);
-    let id = select_node_target(cx, &runtime, &owner, &editor);
+    let scene = fixture_with_owner(cx);
+    let owner = &scene.owner;
+    let runtime = &scene.runtime;
+    let editor = &scene.editor;
+    let handle = scene.handle;
+    let id = select_node_target(cx, runtime, owner, editor);
     draw(cx, handle);
-    let bounds = VisualTestContext::from_window(handle, cx)
-        .debug_bounds("eq-slider-band.0.gain_db")
-        .unwrap();
-    dispatch_pointer_event(
-        cx,
-        handle,
-        MouseDownEvent {
-            button: MouseButton::Left,
-            position: slider_point(bounds, 0.25),
-            ..Default::default()
-        },
-    );
+    let bounds = control_bounds(cx, handle, "eq-slider-band.0.gain_db");
+    dispatch_pointer(cx, handle, press_left, slider_point(bounds, 0.25));
     draw(cx, handle);
     assert!(
         futures::executor::block_on(
@@ -1472,15 +1459,7 @@ fn node_revision_invalidates_slider_release_before_editor_reconcile(cx: &mut Tes
         .is_success()
     );
     // Release can see the authoritative snapshot before the view reconciles.
-    dispatch_pointer_event(
-        cx,
-        handle,
-        MouseUpEvent {
-            button: MouseButton::Left,
-            position: slider_point(bounds, 0.9),
-            ..Default::default()
-        },
-    );
+    dispatch_pointer(cx, handle, release_left, slider_point(bounds, 0.9));
     draw(cx, handle);
     assert!(owner.read_with(cx, |owner, _| owner.commands.is_empty()));
     editor.read_with(cx, |editor, cx| {
@@ -1525,58 +1504,21 @@ fn parent_inspector_slider_previews_then_commits_only_the_release_value(cx: &mut
         let bounds = owner.graph_editor.bounds.get().unwrap().0;
         bounds.origin + point(px(24. + 120. + 200.), px(24. + 120. + 16.))
     });
-    dispatch_pointer_event(
-        cx,
-        handle,
-        MouseDownEvent {
-            button: MouseButton::Left,
-            position: node_position,
-            ..Default::default()
-        },
-    );
-    dispatch_pointer_event(
-        cx,
-        handle,
-        MouseUpEvent {
-            button: MouseButton::Left,
-            position: node_position,
-            ..Default::default()
-        },
-    );
+    dispatch_pointer(cx, handle, press_left, node_position);
+    dispatch_pointer(cx, handle, release_left, node_position);
     draw(cx, handle);
-    let bounds = VisualTestContext::from_window(handle, cx)
-        .debug_bounds("eq-slider-band.0.gain_db")
-        .unwrap();
-    dispatch_pointer_event(
-        cx,
-        handle,
-        MouseDownEvent {
-            button: MouseButton::Left,
-            position: slider_point(bounds, 0.25),
-            ..Default::default()
-        },
-    );
+    let bounds = control_bounds(cx, handle, "eq-slider-band.0.gain_db");
+    dispatch_pointer(cx, handle, press_left, slider_point(bounds, 0.25));
     draw(cx, handle);
     assert_eq!(
-        VisualTestContext::from_window(handle, cx)
-            .debug_bounds("eq-slider-band.0.gain_db")
-            .unwrap(),
+        control_bounds(cx, handle, "eq-slider-band.0.gain_db"),
         bounds
     );
     for fraction in [0.5, 0.6, 0.75] {
-        dispatch_pointer_event(
-            cx,
-            handle,
-            MouseMoveEvent {
-                position: slider_point(bounds, fraction),
-                pressed_button: Some(MouseButton::Left),
-                ..Default::default()
-            },
-        );
+        dispatch_pointer(cx, handle, drag_left, slider_point(bounds, fraction));
     }
     assert!(editor.read_with(cx, |editor, _| editor.response_frame_pending));
-    cx.update_window(handle, |_, window, cx| window.simulate_next_frame(cx))
-        .unwrap();
+    next_frame(cx, handle);
     editor.read_with(cx, |editor, cx| {
         assert!(editor.field_drag.is_some());
         assert_eq!(
@@ -1593,25 +1535,9 @@ fn parent_inspector_slider_previews_then_commits_only_the_release_value(cx: &mut
         target_config(&state, EqTarget::Node(id)).unwrap().bands[0].gain_db,
         -8.
     );
-    dispatch_pointer_event(
-        cx,
-        handle,
-        MouseMoveEvent {
-            position: slider_point(bounds, 0.8),
-            pressed_button: Some(MouseButton::Left),
-            ..Default::default()
-        },
-    );
+    dispatch_pointer(cx, handle, drag_left, slider_point(bounds, 0.8));
     assert!(editor.read_with(cx, |editor, _| editor.response_frame_pending));
-    dispatch_pointer_event(
-        cx,
-        handle,
-        MouseUpEvent {
-            button: MouseButton::Left,
-            position: slider_point(bounds, 0.9),
-            ..Default::default()
-        },
-    );
+    dispatch_pointer(cx, handle, release_left, slider_point(bounds, 0.9));
     draw(cx, handle);
     assert_eq!(owner.read_with(cx, |owner, _| owner.commands.len()), 1);
     acknowledge_front(cx, &runtime, &owner, true);
@@ -1626,8 +1552,10 @@ fn parent_inspector_slider_previews_then_commits_only_the_release_value(cx: &mut
 #[gpui::test]
 fn graph_response_frames_coalesce_and_retire_with_their_drag(cx: &mut TestAppContext) {
     for transition in ["cancel", "hide", "replace", "restart"] {
-        let (_directory, _runtime, owner, editor, handle) = fixture_with_owner(cx);
-        owner.update(cx, |owner, _| owner.command_active = true);
+        let scene = queued_fixture(cx);
+        let owner = &scene.owner;
+        let editor = &scene.editor;
+        let handle = scene.handle;
         editor.update(cx, |editor, cx| {
             // Supply the headless fixture's plotting format; pointer fences
             // still use its real, unchanged no-stream snapshot.
@@ -1637,37 +1565,22 @@ fn graph_response_frames_coalesce_and_retire_with_their_drag(cx: &mut TestAppCon
             cx.notify();
         });
         draw(cx, handle);
-        let position = VisualTestContext::from_window(handle, cx)
-            .debug_bounds("eq-node-7-0")
-            .unwrap()
-            .center();
-        dispatch_pointer_event(
-            cx,
-            handle,
-            MouseDownEvent {
-                button: MouseButton::Left,
-                position,
-                ..Default::default()
-            },
-        );
+        let position = control_bounds(cx, handle, "eq-node-7-0").center();
+        dispatch_pointer(cx, handle, press_left, position);
         let computations = editor.read_with(cx, |editor, _| editor.response_computations);
         for step in 1..=8 {
-            dispatch_pointer_event(
+            dispatch_pointer(
                 cx,
                 handle,
-                MouseMoveEvent {
-                    position: position + point(px(step as f32 * 5.), px(-18.)),
-                    pressed_button: Some(MouseButton::Left),
-                    ..Default::default()
-                },
+                drag_left,
+                position + point(px(step as f32 * 5.), px(-18.)),
             );
         }
         editor.read_with(cx, |editor, _| {
             assert!(editor.response_frame_pending);
             assert_eq!(editor.response_computations, computations);
         });
-        cx.update_window(handle, |_, window, cx| window.simulate_next_frame(cx))
-            .unwrap();
+        next_frame(cx, handle);
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.response_computations, computations + 1);
             assert!(!editor.response_frame_pending);
@@ -1682,50 +1595,25 @@ fn graph_response_frames_coalesce_and_retire_with_their_drag(cx: &mut TestAppCon
             assert_eq!(*editor.response, expected);
         });
         draw(cx, handle);
-        dispatch_pointer_event(
-            cx,
-            handle,
-            MouseMoveEvent {
-                position: position + point(px(55.), px(-25.)),
-                pressed_button: Some(MouseButton::Left),
-                ..Default::default()
-            },
-        );
+        dispatch_pointer(cx, handle, drag_left, position + point(px(55.), px(-25.)));
         assert!(editor.read_with(cx, |editor, _| editor.response_frame_pending));
         match transition {
             "hide" => editor.update(cx, |editor, cx| editor.deactivate(cx)),
             "replace" => {
                 let mut config = editor.read_with(cx, |editor, _| editor.config.clone());
                 config.preamp_db = 2.;
-                reconcile_config(cx, &editor, &config, 0);
+                reconcile_config(cx, editor, &config, 0);
             }
             _ => editor.update(cx, |editor, cx| editor.cancel_pointer(cx)),
         }
         let computations = editor.read_with(cx, |editor, _| editor.response_computations);
         if transition == "restart" {
-            dispatch_pointer_event(
-                cx,
-                handle,
-                MouseDownEvent {
-                    button: MouseButton::Left,
-                    position,
-                    ..Default::default()
-                },
-            );
-            dispatch_pointer_event(
-                cx,
-                handle,
-                MouseMoveEvent {
-                    position: position + point(px(15.), px(-8.)),
-                    pressed_button: Some(MouseButton::Left),
-                    ..Default::default()
-                },
-            );
+            dispatch_pointer(cx, handle, press_left, position);
+            dispatch_pointer(cx, handle, drag_left, position + point(px(15.), px(-8.)));
             assert!(editor.read_with(cx, |editor, _| editor.response_frame_pending));
         }
         let response = editor.read_with(cx, |editor, _| Arc::clone(&editor.response));
-        cx.update_window(handle, |_, window, cx| window.simulate_next_frame(cx))
-            .unwrap();
+        next_frame(cx, handle);
         editor.read_with(cx, |editor, _| {
             assert!(!editor.response_frame_pending);
             if transition == "restart" {
@@ -1744,41 +1632,20 @@ fn graph_response_frames_coalesce_and_retire_with_their_drag(cx: &mut TestAppCon
 
 #[gpui::test]
 fn graph_release_commits_once_without_overwriting_dirty_numeric_text(cx: &mut TestAppContext) {
-    use gpui::InputEvent as _;
-    let (_directory, runtime, owner, editor, handle) = fixture_with_owner(cx);
-    owner.update(cx, |owner, _| owner.command_active = true);
-    let input = editor.read_with(cx, |editor, _| {
-        editor.fields[&EqField::Band(0, BandField::GainDb)]
-            .input
-            .clone()
-    });
+    let scene = queued_fixture(cx);
+    let owner = &scene.owner;
+    let runtime = &scene.runtime;
+    let editor = &scene.editor;
+    let handle = scene.handle;
+    let input = field_input(cx, editor, &EqField::Band(0, BandField::GainDb));
     enter_number(cx, handle, &input, "-");
-    let position = VisualTestContext::from_window(handle, cx)
-        .debug_bounds("eq-node-7-0")
-        .unwrap()
-        .center();
+    let position = control_bounds(cx, handle, "eq-node-7-0").center();
     let end = position + point(px(40.), px(-18.));
     let release = end + point(px(0.), px(-7.));
     let mut expected_gain = 0.;
     cx.update_window(handle, |_, window, cx| {
-        window.dispatch_event(
-            MouseDownEvent {
-                button: MouseButton::Left,
-                position,
-                ..Default::default()
-            }
-            .to_platform_input(),
-            cx,
-        );
-        window.dispatch_event(
-            MouseMoveEvent {
-                position: end,
-                pressed_button: Some(MouseButton::Left),
-                ..Default::default()
-            }
-            .to_platform_input(),
-            cx,
-        );
+        press_left(window, cx, position);
+        drag_left(window, cx, end);
         assert_eq!(
             editor.read(cx).fields[&EqField::Band(0, BandField::GainDb)]
                 .input
@@ -1791,24 +1658,8 @@ fn graph_release_commits_once_without_overwriting_dirty_numeric_text(cx: &mut Te
             - ((release.y - position.y) / editor.read(cx).drag.as_ref().unwrap().bounds.size.height)
                 as f64
                 * 48.;
-        window.dispatch_event(
-            MouseUpEvent {
-                button: MouseButton::Left,
-                position: release,
-                ..Default::default()
-            }
-            .to_platform_input(),
-            cx,
-        );
-        window.dispatch_event(
-            MouseUpEvent {
-                button: MouseButton::Left,
-                position: release,
-                ..Default::default()
-            }
-            .to_platform_input(),
-            cx,
-        );
+        release_left(window, cx, release);
+        release_left(window, cx, release);
         let response = Arc::clone(&editor.read(cx).response);
         window.simulate_next_frame(cx);
         assert!(Arc::ptr_eq(&response, &editor.read(cx).response));
@@ -1816,22 +1667,16 @@ fn graph_release_commits_once_without_overwriting_dirty_numeric_text(cx: &mut Te
     .unwrap();
     draw(cx, handle);
     assert_eq!(owner.read_with(cx, |owner, _| owner.commands.len()), 1);
-    let released_center = VisualTestContext::from_window(handle, cx)
-        .debug_bounds("eq-node-7-0")
-        .unwrap()
-        .center();
+    let released_center = control_bounds(cx, handle, "eq-node-7-0").center();
     assert!((released_center.y - release.y).abs() < px(1.));
     assert_eq!(
         editor.read_with(cx, |editor, _| editor.config.bands[0].gain_db),
         -8.
     );
-    acknowledge_front(cx, &runtime, &owner, true);
+    acknowledge_front(cx, runtime, owner, true);
     draw(cx, handle);
     assert_eq!(
-        VisualTestContext::from_window(handle, cx)
-            .debug_bounds("eq-node-7-0")
-            .unwrap()
-            .center(),
+        control_bounds(cx, handle, "eq-node-7-0").center(),
         released_center
     );
     editor.read_with(cx, |editor, cx| {
@@ -1854,7 +1699,9 @@ fn graph_release_commits_once_without_overwriting_dirty_numeric_text(cx: &mut Te
 
 #[gpui::test]
 fn reset_restores_successfully_loaded_preset_after_parameter_edits(cx: &mut TestAppContext) {
-    let (_directory, runtime, owner, _editor, _handle) = fixture_with_owner(cx);
+    let scene = fixture_with_owner(cx);
+    let owner = &scene.owner;
+    let runtime = &scene.runtime;
     let preset = owner.read_with(cx, |owner, _| {
         owner.context.snapshot().system.config.equalizer_presets[1].clone()
     });
@@ -1891,16 +1738,14 @@ fn reset_restores_successfully_loaded_preset_after_parameter_edits(cx: &mut Test
 fn reset_waits_for_issued_command_and_clears_parameter_intents_before_late_ack(
     cx: &mut TestAppContext,
 ) {
-    let (_directory, runtime, owner, editor, handle) = fixture_with_owner(cx);
+    let scene = fixture_with_owner(cx);
+    let owner = &scene.owner;
+    let runtime = &scene.runtime;
+    let editor = &scene.editor;
+    let handle = scene.handle;
     owner.update(cx, |parent, _| parent.command_active = true);
-    let gain = editor.read_with(cx, |editor, _| {
-        editor.fields[&EqField::Band(0, BandField::GainDb)]
-            .input
-            .clone()
-    });
-    let q = editor.read_with(cx, |editor, _| {
-        editor.fields[&EqField::Band(0, BandField::Q)].input.clone()
-    });
+    let gain = field_input(cx, editor, &EqField::Band(0, BandField::GainDb));
+    let q = field_input(cx, editor, &EqField::Band(0, BandField::Q));
     enter_number(cx, handle, &gain, "1");
     press(cx, handle, "enter");
     enter_number(cx, handle, &gain, "2");
@@ -1941,7 +1786,7 @@ fn reset_waits_for_issued_command_and_clears_parameter_intents_before_late_ack(
         assert!(!editor.fields[&EqField::Band(0, BandField::GainDb)].dirty);
         assert!(!editor.fields[&EqField::Band(0, BandField::Q)].dirty);
     });
-    acknowledge_front(cx, &runtime, &owner, true);
+    acknowledge_front(cx, runtime, owner, true);
     editor.read_with(cx, |editor, _| {
         assert_eq!(
             editor.config,
@@ -1960,67 +1805,36 @@ fn reset_waits_for_issued_command_and_clears_parameter_intents_before_late_ack(
 fn vertical_curve_drag_preserves_exact_frequency_and_ignored_axis_release_is_noop(
     cx: &mut TestAppContext,
 ) {
-    use gpui::InputEvent as _;
-    let (_directory, runtime, owner, editor, handle) = fixture_with_owner(cx);
-    owner.update(cx, |owner, _| owner.command_active = true);
+    let scene = queued_fixture(cx);
+    let owner = &scene.owner;
+    let runtime = &scene.runtime;
+    let editor = &scene.editor;
+    let handle = scene.handle;
     for kind in [FilterKind::Peak, FilterKind::LowPass] {
         let mut band = editor.read_with(cx, |editor, _| editor.config.bands[0].clone());
         band.frequency_hz = 333.333_333_333;
         band.kind = kind;
-        assert!(
-            futures::executor::block_on(runtime.handle.request_command(Command::EqualizerEdit {
-                expected_revision: runtime.handle.gui_snapshot().revisions.configuration,
-                edit: EqualizerEdit::Band { index: 0, band },
-            }))
-            .is_success()
-        );
+        external_eq_edit(runtime, EqualizerEdit::Band { index: 0, band });
         owner.update(cx, |owner, cx| {
             owner.reconcile(owner.context.snapshot(), cx)
         });
         draw(cx, handle);
-        let position = VisualTestContext::from_window(handle, cx)
-            .debug_bounds("eq-node-7-0")
-            .unwrap()
-            .center();
+        let position = control_bounds(cx, handle, "eq-node-7-0").center();
         let end = position + point(px(0.), px(-18.));
         cx.update_window(handle, |_, window, cx| {
-            window.dispatch_event(
-                MouseDownEvent {
-                    button: MouseButton::Left,
-                    position,
-                    ..Default::default()
-                }
-                .to_platform_input(),
-                cx,
-            );
-            window.dispatch_event(
-                MouseMoveEvent {
-                    position: end,
-                    pressed_button: Some(MouseButton::Left),
-                    ..Default::default()
-                }
-                .to_platform_input(),
-                cx,
-            );
+            press_left(window, cx, position);
+            drag_left(window, cx, end);
             assert_eq!(
                 editor.read(cx).drag.as_ref().unwrap().frequency,
                 333.333_333_333
             );
-            window.dispatch_event(
-                MouseUpEvent {
-                    button: MouseButton::Left,
-                    position: end,
-                    ..Default::default()
-                }
-                .to_platform_input(),
-                cx,
-            );
+            release_left(window, cx, end);
         })
         .unwrap();
         draw(cx, handle);
         if kind == FilterKind::Peak {
             assert_eq!(owner.read_with(cx, |owner, _| owner.commands.len()), 1);
-            acknowledge_front(cx, &runtime, &owner, true);
+            acknowledge_front(cx, runtime, owner, true);
         } else {
             assert!(owner.read_with(cx, |owner, _| owner.commands.is_empty()));
         }
@@ -2085,15 +1899,24 @@ fn editor_fixture(
     (directory, runtime, processing, editor)
 }
 
-fn fixture_with_owner(
-    cx: &mut TestAppContext,
-) -> (
-    tempfile::TempDir,
-    CoreRuntime,
-    Entity<AudioProcessing>,
-    Entity<EqualizerEditor>,
-    AnyWindowHandle,
-) {
+struct EditorFixture {
+    editor: Entity<EqualizerEditor>,
+    owner: Entity<AudioProcessing>,
+    handle: AnyWindowHandle,
+    runtime: CoreRuntime,
+    _directory: tempfile::TempDir,
+}
+
+// Hold dispatch so tests can deliver acknowledgements between edits.
+fn queued_fixture(cx: &mut TestAppContext) -> EditorFixture {
+    let fixture = fixture_with_owner(cx);
+    fixture
+        .owner
+        .update(cx, |owner, _| owner.command_active = true);
+    fixture
+}
+
+fn fixture_with_owner(cx: &mut TestAppContext) -> EditorFixture {
     let (directory, runtime, processing, editor) = editor_fixture(cx);
     let window = cx.open_window(size(px(1200.), px(900.)), {
         let editor = editor.clone();
@@ -2103,7 +1926,13 @@ fn fixture_with_owner(
     cx.update_window(handle, |_, window, _| window.activate_window())
         .unwrap();
     draw(cx, handle);
-    (directory, runtime, processing, editor, handle)
+    EditorFixture {
+        _directory: directory,
+        runtime,
+        owner: processing,
+        editor,
+        handle,
+    }
 }
 
 fn fixture(
@@ -2114,7 +1943,13 @@ fn fixture(
     Entity<EqualizerEditor>,
     AnyWindowHandle,
 ) {
-    let (directory, runtime, processing, editor, handle) = fixture_with_owner(cx);
+    let EditorFixture {
+        _directory: directory,
+        runtime,
+        owner: processing,
+        editor,
+        handle,
+    } = fixture_with_owner(cx);
     // Existing control tests reconcile snapshots explicitly instead of
     // starting native command workers.
     drop(processing);
@@ -2152,6 +1987,14 @@ impl Render for PresetWindow {
     }
 }
 
+fn focus_first(cx: &mut TestAppContext, handle: AnyWindowHandle, scope: &rivu_ui::FocusScope) {
+    cx.update_window(handle, |_, window, cx| {
+        scope.handle().focus(window, cx);
+        scope.advance(false, window, cx);
+    })
+    .unwrap();
+}
+
 fn preset_window(
     cx: &mut TestAppContext,
     owner: &Entity<AudioProcessing>,
@@ -2182,7 +2025,9 @@ fn preset_window(
 
 #[gpui::test]
 fn preset_choices_follow_names_across_candidate_reordering(cx: &mut TestAppContext) {
-    let (_directory, _runtime, owner, _editor, handle) = fixture_with_owner(cx);
+    let scene = fixture_with_owner(cx);
+    let owner = &scene.owner;
+    let handle = scene.handle;
     cx.update_window(handle, |_, window, cx| {
         owner.update(cx, |owner, cx| {
             owner.command_active = true;
@@ -2358,11 +2203,7 @@ fn preset_keyboard_management_restores_origin_and_disabled_trigger_is_inert(
         cx.notify();
     });
     draw(cx, handle);
-    cx.update_window(handle, |_, window, cx| {
-        scope.handle().focus(window, cx);
-        scope.advance(false, window, cx);
-    })
-    .unwrap();
+    focus_first(cx, handle, &scope);
     draw(cx, handle);
     press(cx, handle, "enter");
     assert_eq!(
@@ -2379,11 +2220,7 @@ fn preset_keyboard_management_restores_origin_and_disabled_trigger_is_inert(
     });
     draw(cx, handle);
     assert!(owner.read_with(cx, |owner, _| owner.preset_popup.is_none()));
-    cx.update_window(handle, |_, window, cx| {
-        scope.handle().focus(window, cx);
-        scope.advance(false, window, cx);
-    })
-    .unwrap();
+    focus_first(cx, handle, &scope);
     draw(cx, handle);
     press(cx, handle, "enter");
     click(cx, handle, "preset-outside");
@@ -2405,11 +2242,7 @@ fn preset_keyboard_management_restores_origin_and_disabled_trigger_is_inert(
         owner.reconcile(Rc::new(state), cx);
     });
     draw(cx, handle);
-    cx.update_window(handle, |_, window, cx| {
-        scope.handle().focus(window, cx);
-        scope.advance(false, window, cx);
-    })
-    .unwrap();
+    focus_first(cx, handle, &scope);
     draw(cx, handle);
     press(cx, handle, "enter");
     assert_eq!(
@@ -2428,13 +2261,16 @@ fn preset_keyboard_management_restores_origin_and_disabled_trigger_is_inert(
 
 #[gpui::test]
 fn gain_ime_commit_and_blur_leave_a_draft_until_enter(cx: &mut TestAppContext) {
-    let (_directory, runtime, owner, editor, handle) = fixture_with_owner(cx);
-    owner.update(cx, |owner, _| owner.command_active = true);
+    let scene = queued_fixture(cx);
+    let owner = &scene.owner;
+    let runtime = &scene.runtime;
+    let editor = &scene.editor;
+    let handle = scene.handle;
     for (key, text, unmark) in [
         (EqField::PreampDb, "6", true),
         (EqField::OutputGainDb, "-3", false),
     ] {
-        let input = editor.read_with(cx, |editor, _| editor.fields[&key].input.clone());
+        let input = field_input(cx, editor, &key);
         cx.update_window(handle, |_, window, cx| {
             input.update(cx, |input, cx| {
                 input.focus_and_select_all(window, cx);
@@ -2463,7 +2299,7 @@ fn gain_ime_commit_and_blur_leave_a_draft_until_enter(cx: &mut TestAppContext) {
         .unwrap();
         press(cx, handle, "enter");
         assert_eq!(owner.read_with(cx, |owner, _| owner.commands.len()), 1);
-        acknowledge_front(cx, &runtime, &owner, true);
+        acknowledge_front(cx, runtime, owner, true);
         editor.read_with(cx, |editor, cx| {
             assert!(!editor.fields[&key].dirty);
             assert_eq!(input.read(cx).text(), text);
@@ -2475,6 +2311,11 @@ fn gain_ime_commit_and_blur_leave_a_draft_until_enter(cx: &mut TestAppContext) {
             assert_eq!(value, text.parse::<f64>().unwrap());
         });
     }
+}
+
+fn next_frame(cx: &mut TestAppContext, handle: AnyWindowHandle) -> usize {
+    cx.update_window(handle, |_, window, cx| window.simulate_next_frame(cx))
+        .unwrap()
 }
 
 fn press(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str) {
@@ -2498,9 +2339,7 @@ fn press(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str) {
     draw(cx, handle);
     // Opening a FocusScope advances from its sentinel after the new surface
     // is painted; TestAppContext has no platform frame loop to deliver it.
-    let callbacks = cx
-        .update_window(handle, |_, window, cx| window.simulate_next_frame(cx))
-        .unwrap();
+    let callbacks = next_frame(cx, handle);
     if callbacks > 0 {
         draw(cx, handle);
     }
@@ -2508,8 +2347,10 @@ fn press(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str) {
 
 #[gpui::test]
 fn delete_removes_only_the_focused_curve_node(cx: &mut TestAppContext) {
-    let (_directory, _runtime, owner, editor, handle) = fixture_with_owner(cx);
-    owner.update(cx, |owner, _| owner.command_active = true);
+    let scene = queued_fixture(cx);
+    let owner = &scene.owner;
+    let editor = &scene.editor;
+    let handle = scene.handle;
     click(cx, handle, "eq-node-7-2");
     press(cx, handle, "delete");
     owner.read_with(cx, |owner, _| {
@@ -2525,16 +2366,8 @@ fn delete_removes_only_the_focused_curve_node(cx: &mut TestAppContext) {
 
     // Focusing an input must keep Delete within its native editing path,
     // even though the curve node remains selected.
-    let input = editor.read_with(cx, |editor, _| {
-        editor.fields[&EqField::Band(2, BandField::FrequencyHz)]
-            .input
-            .clone()
-    });
-    cx.update_window(handle, |_, window, cx| {
-        input.update(cx, |input, cx| input.focus_and_select_all(window, cx));
-    })
-    .unwrap();
-    draw(cx, handle);
+    let input = field_input(cx, editor, &EqField::Band(2, BandField::FrequencyHz));
+    select_number(cx, handle, &input);
     press(cx, handle, "delete");
     assert_eq!(owner.read_with(cx, |owner, _| owner.commands.len()), 1);
 
@@ -2771,8 +2604,6 @@ fn disabling_equalizer_preserves_drafts_and_locks_native_inputs_and_field_action
 fn disabled_equalizer_allows_graph_selection_but_cannot_start_or_move_drag(
     cx: &mut TestAppContext,
 ) {
-    use gpui::InputEvent as _;
-
     let (_directory, _runtime, editor, handle) = fixture(cx);
     let mut config = editor.read_with(cx, |editor, _| editor.config.clone());
     for enabled in [false, true] {
@@ -2781,33 +2612,14 @@ fn disabled_equalizer_allows_graph_selection_but_cannot_start_or_move_drag(
         draw(cx, handle);
         click(cx, handle, "eq-node-7-2");
         assert_selected(cx, &editor, handle, 2);
-        let position = VisualTestContext::from_window(handle, cx)
-            .debug_bounds("eq-node-7-2")
-            .unwrap()
-            .center();
+        let position = control_bounds(cx, handle, "eq-node-7-2").center();
         cx.update_window(handle, |_, window, cx| {
-            window.dispatch_event(
-                MouseDownEvent {
-                    button: MouseButton::Left,
-                    position,
-                    ..Default::default()
-                }
-                .to_platform_input(),
-                cx,
-            );
+            press_left(window, cx, position);
             editor.read_with(cx, |editor, _| {
                 assert_eq!(editor.drag.is_some(), enabled);
             });
             if !enabled {
-                window.dispatch_event(
-                    MouseMoveEvent {
-                        position: position + point(px(24.), px(-12.)),
-                        pressed_button: Some(MouseButton::Left),
-                        ..Default::default()
-                    }
-                    .to_platform_input(),
-                    cx,
-                );
+                drag_left(window, cx, position + point(px(24.), px(-12.)));
                 editor.read_with(cx, |editor, _| {
                     assert_eq!(editor.config, config);
                     assert!(editor.drag.is_none());
@@ -2817,15 +2629,7 @@ fn disabled_equalizer_allows_graph_selection_but_cannot_start_or_move_drag(
                 // that reenabling restores the real pointer-down entry.
                 editor.update(cx, |editor, cx| editor.cancel_pointer(cx));
             }
-            window.dispatch_event(
-                MouseUpEvent {
-                    button: MouseButton::Left,
-                    position: position + point(px(24.), px(-12.)),
-                    ..Default::default()
-                }
-                .to_platform_input(),
-                cx,
-            );
+            release_left(window, cx, position + point(px(24.), px(-12.)));
         })
         .unwrap();
         draw(cx, handle);
@@ -2838,16 +2642,8 @@ fn graph_click_selects_properties_and_preserves_other_band_draft_keys(cx: &mut T
     let (_directory, _runtime, editor, handle) = fixture(cx);
     click(cx, handle, "eq-node-7-2");
     assert_selected(cx, &editor, handle, 2);
-    let input = editor.read_with(cx, |editor, _| {
-        editor.fields[&EqField::Band(2, BandField::GainDb)]
-            .input
-            .clone()
-    });
-    cx.update_window(handle, |_, window, cx| {
-        input.update(cx, |input, cx| input.focus_and_select_all(window, cx));
-    })
-    .unwrap();
-    draw(cx, handle);
+    let input = field_input(cx, &editor, &EqField::Band(2, BandField::GainDb));
+    select_number(cx, handle, &input);
     cx.simulate_keystrokes(handle, "4 . 7 5");
     draw(cx, handle);
     editor.read_with(cx, |editor, cx| {
@@ -2868,10 +2664,7 @@ fn graph_click_selects_properties_and_preserves_other_band_draft_keys(cx: &mut T
     click(cx, handle, "eq-node-7-2");
     assert_selected(cx, &editor, handle, 2);
     assert_eq!(
-        editor.read_with(cx, |editor, _| editor.fields
-            [&EqField::Band(2, BandField::GainDb)]
-            .input
-            .clone()),
+        field_input(cx, &editor, &EqField::Band(2, BandField::GainDb)),
         input
     );
 }
@@ -2931,18 +2724,8 @@ fn enter_band_count(
     handle: AnyWindowHandle,
     text: &str,
 ) {
-    use gpui::EntityInputHandler as _;
-    let input = editor.read_with(cx, |editor, _| {
-        editor.fields[&EqField::BandCount].input.clone()
-    });
-    cx.update_window(handle, |_, window, cx| {
-        input.update(cx, |input, cx| {
-            input.focus_and_select_all(window, cx);
-            input.replace_text_in_range(None, text, window, cx);
-        });
-    })
-    .unwrap();
-    draw(cx, handle);
+    let input = field_input(cx, editor, &EqField::BandCount);
+    enter_number(cx, handle, &input, text);
     press(cx, handle, "enter");
 }
 
@@ -2995,24 +2778,16 @@ fn append_selection_rejects_wrong_count_changed_prefix_and_completed_failure(
 
 #[gpui::test]
 fn total_count_submits_atomically_only_on_enter_and_respects_guards(cx: &mut TestAppContext) {
-    let (_directory, _runtime, owner, editor, handle) = fixture_with_owner(cx);
-    owner.update(cx, |owner, _| owner.command_active = true);
+    let scene = queued_fixture(cx);
+    let owner = &scene.owner;
+    let editor = &scene.editor;
+    let handle = scene.handle;
     for text in ["-1", "33", "1.5", "invalid"] {
-        enter_band_count(cx, &editor, handle, text);
+        enter_band_count(cx, editor, handle, text);
         assert!(owner.read_with(cx, |owner, _| owner.commands.is_empty()));
     }
-    let input = editor.read_with(cx, |editor, _| {
-        editor.fields[&EqField::BandCount].input.clone()
-    });
-    cx.update_window(handle, |_, window, cx| {
-        use gpui::EntityInputHandler as _;
-        input.update(cx, |input, cx| {
-            input.focus_and_select_all(window, cx);
-            input.replace_text_in_range(None, "1", window, cx);
-        });
-    })
-    .unwrap();
-    draw(cx, handle);
+    let input = field_input(cx, editor, &EqField::BandCount);
+    enter_number(cx, handle, &input, "1");
     assert!(owner.read_with(cx, |owner, _| owner.commands.is_empty()));
     press(cx, handle, "enter");
     owner.read_with(cx, |owner, _| {
@@ -3032,7 +2807,7 @@ fn total_count_submits_atomically_only_on_enter_and_respects_guards(cx: &mut Tes
             editor.pending = pending;
             cx.notify();
         });
-        enter_band_count(cx, &editor, handle, "0");
+        enter_band_count(cx, editor, handle, "0");
         assert_eq!(owner.read_with(cx, |owner, _| owner.commands.len()), 1);
     }
 }
@@ -3040,20 +2815,8 @@ fn total_count_submits_atomically_only_on_enter_and_respects_guards(cx: &mut Tes
 #[gpui::test]
 fn reducing_total_count_preserves_prefix_drafts_and_clamps_selection(cx: &mut TestAppContext) {
     let (_directory, _runtime, editor, handle) = fixture(cx);
-    let input = editor.read_with(cx, |editor, _| {
-        editor.fields[&EqField::Band(0, BandField::FrequencyHz)]
-            .input
-            .clone()
-    });
-    cx.update_window(handle, |_, window, cx| {
-        use gpui::EntityInputHandler as _;
-        input.update(cx, |input, cx| {
-            input.focus_and_select_all(window, cx);
-            input.replace_text_in_range(None, "123", window, cx);
-        });
-    })
-    .unwrap();
-    draw(cx, handle);
+    let input = field_input(cx, &editor, &EqField::Band(0, BandField::FrequencyHz));
+    enter_number(cx, handle, &input, "123");
     click(cx, handle, "eq-node-7-2");
     enter_band_count(cx, &editor, handle, "1");
     let mut config = editor.read_with(cx, |editor, _| editor.config.clone());

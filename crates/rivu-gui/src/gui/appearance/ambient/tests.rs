@@ -105,43 +105,15 @@ fn transitions_keep_one_predecessor_and_reject_obsolete_loads(cx: &mut gpui::Tes
     let (_directory, manager, tracks) = sources();
     let atmosphere = cx.new(|_| Atmosphere::new(manager, ArtworkImageRegistry::default()));
     atmosphere.update(cx, |this, cx| {
-        this.sync(
-            Some(&tracks[0]),
-            MaterialPreset::Dissolve,
-            1.,
-            true,
-            true,
-            cx,
-        );
-        this.sync(
-            Some(&tracks[1]),
-            MaterialPreset::Dissolve,
-            1.,
-            true,
-            true,
-            cx,
-        );
+        this.dissolve_to(&tracks[0], cx);
+        this.dissolve_to(&tracks[1], cx);
         assert!(this.previous.source().is_some());
         assert!(this.view.source().is_some());
-        this.sync(
-            Some(&tracks[2]),
-            MaterialPreset::Dissolve,
-            1.,
-            true,
-            true,
-            cx,
-        );
+        this.dissolve_to(&tracks[2], cx);
         assert!(this.previous.source().is_some());
         assert!(this.view.source().is_none());
         // A second pending switch cannot carry the original source forward.
-        this.sync(
-            Some(&tracks[3]),
-            MaterialPreset::Dissolve,
-            1.,
-            true,
-            true,
-            cx,
-        );
+        this.dissolve_to(&tracks[3], cx);
         assert!(this.previous.source().is_none());
         assert!(this.view.source().is_none());
     });
@@ -150,41 +122,13 @@ fn transitions_keep_one_predecessor_and_reject_obsolete_loads(cx: &mut gpui::Tes
         assert_eq!(this.track.as_ref().unwrap().id, tracks[3].id);
         assert!(this.previous.source().is_none());
         assert!(this.view.source().is_none());
-        this.sync(
-            Some(&tracks[0]),
-            MaterialPreset::Dissolve,
-            1.,
-            true,
-            true,
-            cx,
-        );
+        this.dissolve_to(&tracks[0], cx);
         // Missing/error lookup completion clears a single retained source.
-        this.sync(
-            Some(&tracks[2]),
-            MaterialPreset::Dissolve,
-            1.,
-            true,
-            true,
-            cx,
-        );
+        this.dissolve_to(&tracks[2], cx);
         assert!(this.previous.source().is_none());
         assert!(this.view.source().is_none());
-        this.sync(
-            Some(&tracks[0]),
-            MaterialPreset::Dissolve,
-            1.,
-            true,
-            true,
-            cx,
-        );
-        this.sync(
-            Some(&tracks[1]),
-            MaterialPreset::Dissolve,
-            1.,
-            true,
-            true,
-            cx,
-        );
+        this.dissolve_to(&tracks[0], cx);
+        this.dissolve_to(&tracks[1], cx);
         this.sync(
             Some(&tracks[1]),
             MaterialPreset::Dissolve,
@@ -203,14 +147,7 @@ fn transitions_keep_one_predecessor_and_reject_obsolete_loads(cx: &mut gpui::Tes
             cx,
         );
         assert!(this.previous.source().is_none());
-        this.sync(
-            Some(&tracks[1]),
-            MaterialPreset::Dissolve,
-            1.,
-            true,
-            true,
-            cx,
-        );
+        this.dissolve_to(&tracks[1], cx);
         this.sync(
             Some(&tracks[1]),
             MaterialPreset::Dissolve,
@@ -221,22 +158,8 @@ fn transitions_keep_one_predecessor_and_reject_obsolete_loads(cx: &mut gpui::Tes
         );
         assert!(this.previous.source().is_none());
         assert!(this.view.source().is_none());
-        this.sync(
-            Some(&tracks[0]),
-            MaterialPreset::Dissolve,
-            1.,
-            true,
-            true,
-            cx,
-        );
-        this.sync(
-            Some(&tracks[1]),
-            MaterialPreset::Dissolve,
-            1.,
-            true,
-            true,
-            cx,
-        );
+        this.dissolve_to(&tracks[0], cx);
+        this.dissolve_to(&tracks[1], cx);
         this.sync(None, MaterialPreset::Dissolve, 1., true, true, cx);
         assert!(this.previous.source().is_none());
         assert!(this.view.source().is_none());
@@ -253,14 +176,7 @@ fn repaired_path_retries_failed_lookup_without_a_content_identity_switch(
     let mut repaired = tracks[2].clone();
     repaired.path = tracks[0].path.clone();
     atmosphere.update(cx, |this, cx| {
-        this.sync(
-            Some(&tracks[2]),
-            MaterialPreset::Dissolve,
-            1.,
-            true,
-            true,
-            cx,
-        );
+        this.dissolve_to(&tracks[2], cx);
         assert!(this.view.source().is_none());
         let generation = this.generation;
         this.sync(
@@ -301,6 +217,24 @@ impl Render for SourceScene {
             .children(previous.map(gpui::img))
             .children(current.map(gpui::img))
     }
+}
+
+impl Atmosphere {
+    fn dissolve_to(&mut self, track: &Track, cx: &mut Context<Self>) {
+        self.sync(Some(track), MaterialPreset::Dissolve, 1., true, true, cx);
+    }
+}
+
+fn draw_transition(
+    window: &mut gpui::VisualTestContext,
+    atmosphere: &Entity<Atmosphere>,
+    track: &Track,
+) {
+    window.update(|_, cx| {
+        atmosphere.update(cx, |this, cx| this.dissolve_to(track, cx));
+    });
+    draw_sources(window, atmosphere, Duration::from_secs(1), true);
+    window.run_until_parked();
 }
 
 fn draw_sources(
@@ -414,30 +348,10 @@ fn target_decode_readiness_not_lookup_or_switch_time_starts_the_fade(
     let (_directory, manager, tracks) = sources();
     let atmosphere = cx.new(|_| Atmosphere::new(manager, ArtworkImageRegistry::default()));
     let window = cx.add_empty_window();
+    draw_transition(window, &atmosphere, &tracks[0]);
     window.update(|_, cx| {
         atmosphere.update(cx, |this, cx| {
-            this.sync(
-                Some(&tracks[0]),
-                MaterialPreset::Dissolve,
-                1.,
-                true,
-                true,
-                cx,
-            );
-        });
-    });
-    draw_sources(window, &atmosphere, Duration::from_secs(1), true);
-    window.run_until_parked();
-    window.update(|_, cx| {
-        atmosphere.update(cx, |this, cx| {
-            this.sync(
-                Some(&tracks[1]),
-                MaterialPreset::Dissolve,
-                1.,
-                true,
-                true,
-                cx,
-            );
+            this.dissolve_to(&tracks[1], cx);
         });
     });
     assert_eq!(
@@ -468,14 +382,7 @@ fn target_decode_readiness_not_lookup_or_switch_time_starts_the_fade(
             assert!(this.previous.source().is_none());
             assert!(this.view.source().is_none());
             this.release(window, cx);
-            this.sync(
-                Some(&tracks[0]),
-                MaterialPreset::Dissolve,
-                1.,
-                true,
-                true,
-                cx,
-            );
+            this.dissolve_to(&tracks[0], cx);
             assert!(this.previous.source().is_none());
             assert!(this.view.source().is_some());
         });
@@ -487,34 +394,8 @@ fn transition_clock_finishes_and_static_paths_release_previous(cx: &mut gpui::Te
     let (_directory, manager, tracks) = sources();
     let atmosphere = cx.new(|_| Atmosphere::new(manager, ArtworkImageRegistry::default()));
     let window = cx.add_empty_window();
-    window.update(|_, cx| {
-        atmosphere.update(cx, |this, cx| {
-            this.sync(
-                Some(&tracks[0]),
-                MaterialPreset::Dissolve,
-                1.,
-                true,
-                true,
-                cx,
-            );
-        });
-    });
-    draw_sources(window, &atmosphere, Duration::from_secs(1), true);
-    window.run_until_parked();
-    window.update(|_, cx| {
-        atmosphere.update(cx, |this, cx| {
-            this.sync(
-                Some(&tracks[1]),
-                MaterialPreset::Dissolve,
-                1.,
-                true,
-                true,
-                cx,
-            )
-        });
-    });
-    draw_sources(window, &atmosphere, Duration::from_secs(1), true);
-    window.run_until_parked();
+    draw_transition(window, &atmosphere, &tracks[0]);
+    draw_transition(window, &atmosphere, &tracks[1]);
     assert_eq!(
         draw_sources(window, &atmosphere, Duration::from_secs(1), true),
         (true, true, 0.)
@@ -531,16 +412,7 @@ fn transition_clock_finishes_and_static_paths_release_previous(cx: &mut gpui::Te
     );
     for (duration, motion) in [(Duration::ZERO, true), (Duration::from_secs(1), false)] {
         window.update(|_, cx| {
-            atmosphere.update(cx, |this, cx| {
-                this.sync(
-                    Some(&tracks[0]),
-                    MaterialPreset::Dissolve,
-                    1.,
-                    true,
-                    true,
-                    cx,
-                )
-            });
+            atmosphere.update(cx, |this, cx| this.dissolve_to(&tracks[0], cx));
         });
         draw_sources(window, &atmosphere, duration, motion);
         window.run_until_parked();
@@ -549,16 +421,7 @@ fn transition_clock_finishes_and_static_paths_release_previous(cx: &mut gpui::Te
             (false, true, 1.)
         );
         window.update(|_, cx| {
-            atmosphere.update(cx, |this, cx| {
-                this.sync(
-                    Some(&tracks[1]),
-                    MaterialPreset::Dissolve,
-                    1.,
-                    true,
-                    true,
-                    cx,
-                )
-            });
+            atmosphere.update(cx, |this, cx| this.dissolve_to(&tracks[1], cx));
         });
     }
     window.update(|window, cx| {
@@ -581,30 +444,10 @@ fn failed_target_and_reduced_motion_cannot_keep_wrong_art(cx: &mut gpui::TestApp
     std::fs::write(corrupt.path(), b"not an image").unwrap();
     let atmosphere = cx.new(|_| Atmosphere::new(manager, ArtworkImageRegistry::default()));
     let window = cx.add_empty_window();
+    draw_transition(window, &atmosphere, &tracks[0]);
     window.update(|_, cx| {
         atmosphere.update(cx, |this, cx| {
-            this.sync(
-                Some(&tracks[0]),
-                MaterialPreset::Dissolve,
-                1.,
-                true,
-                true,
-                cx,
-            );
-        });
-    });
-    draw_sources(window, &atmosphere, Duration::from_secs(1), true);
-    window.run_until_parked();
-    window.update(|_, cx| {
-        atmosphere.update(cx, |this, cx| {
-            this.sync(
-                Some(&tracks[1]),
-                MaterialPreset::Dissolve,
-                1.,
-                true,
-                true,
-                cx,
-            );
+            this.dissolve_to(&tracks[1], cx);
             this.apply_target(Some(corrupt), true, cx);
         });
     });
@@ -622,22 +465,8 @@ fn failed_target_and_reduced_motion_cannot_keep_wrong_art(cx: &mut gpui::TestApp
             assert!(this.previous.source().is_none());
             // The failed lease remains terminal; it is not reacquired each frame.
             assert!(this.view.source().is_some());
-            this.sync(
-                Some(&tracks[0]),
-                MaterialPreset::Dissolve,
-                1.,
-                true,
-                true,
-                cx,
-            );
-            this.sync(
-                Some(&tracks[1]),
-                MaterialPreset::Dissolve,
-                1.,
-                true,
-                true,
-                cx,
-            );
+            this.dissolve_to(&tracks[0], cx);
+            this.dissolve_to(&tracks[1], cx);
         });
         cx.set_reduce_motion(true);
     });

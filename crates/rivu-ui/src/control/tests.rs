@@ -211,6 +211,18 @@ struct Controls {
     releases: Vec<usize>,
 }
 
+impl Controls {
+    fn new(focus: FocusHandle, grouped: bool) -> Self {
+        Self {
+            focus,
+            grouped,
+            disabled: false,
+            clicks: 0,
+            releases: Vec::new(),
+        }
+    }
+}
+
 impl Render for Controls {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = crate::theme::palette(cx);
@@ -268,11 +280,8 @@ fn disabled_controls_block_pointer_and_native_keyboard_clicks(cx: &mut TestAppCo
 fn assert_disabled_controls(cx: &mut TestAppContext, grouped: bool) {
     let focus = cx.update(|cx| cx.focus_handle());
     let window = cx.add_window(|_, _| Controls {
-        focus: focus.clone(),
         disabled: true,
-        grouped,
-        clicks: 0,
-        releases: Vec::new(),
+        ..Controls::new(focus.clone(), grouped)
     });
     let controls = window.root(cx).unwrap();
     let handle = window.into();
@@ -325,13 +334,7 @@ fn disabling_pressed_controls_cancels_pointer_and_keyboard_activation(cx: &mut T
     for grouped in [false, true] {
         for input in ["pointer", "enter", "space"] {
             let focus = cx.update(|cx| cx.focus_handle());
-            let window = cx.add_window(|_, _| Controls {
-                focus: focus.clone(),
-                disabled: false,
-                grouped,
-                clicks: 0,
-                releases: Vec::new(),
-            });
+            let window = cx.add_window(|_, _| Controls::new(focus.clone(), grouped));
             let controls = window.root(cx).unwrap();
             cx.update_window(window.into(), |_, window, cx| {
                 window.focus(&focus, cx);
@@ -369,11 +372,8 @@ fn disabled_controls_preserve_deferred_window_release(cx: &mut TestAppContext) {
     cx.update(crate::theme::init_test);
     for grouped in [false, true] {
         let window = cx.add_window(|_, cx| Controls {
-            focus: cx.focus_handle(),
             disabled: true,
-            grouped,
-            clicks: 0,
-            releases: Vec::new(),
+            ..Controls::new(cx.focus_handle(), grouped)
         });
         let controls = window.root(cx).unwrap();
         cx.update_window(window.into(), |_, window, cx| {
@@ -425,13 +425,7 @@ fn disabled_controls_preserve_deferred_window_release(cx: &mut TestAppContext) {
 #[gpui::test]
 fn grouped_icons_preserve_boolean_semantics_when_disabled(cx: &mut TestAppContext) {
     cx.update(crate::theme::init_test);
-    let entity = cx.new(|cx| Controls {
-        focus: cx.focus_handle(),
-        disabled: false,
-        grouped: true,
-        clicks: 0,
-        releases: Vec::new(),
-    });
+    let entity = cx.new(|cx| Controls::new(cx.focus_handle(), true));
     entity.update(cx, |_, cx| {
         for enabled in [true, false] {
             for on in [true, false] {
@@ -577,13 +571,7 @@ fn assert_group_tab_navigation(cx: &mut TestAppContext, external_tab_stop: Optio
 #[gpui::test]
 fn icon_names_and_boolean_roles_are_not_visual_glyphs(cx: &mut TestAppContext) {
     cx.update(crate::theme::init_test);
-    let entity = cx.new(|cx| Controls {
-        focus: cx.focus_handle(),
-        disabled: false,
-        grouped: false,
-        clicks: 0,
-        releases: Vec::new(),
-    });
+    let entity = cx.new(|cx| Controls::new(cx.focus_handle(), false));
     entity.update(cx, |_, cx| {
         let icon = IconButton::new("save", "󰆓", "Save changes").build(
             IconButtonStyle::Surface,

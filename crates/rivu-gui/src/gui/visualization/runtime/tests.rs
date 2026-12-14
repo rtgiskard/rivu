@@ -19,6 +19,26 @@ fn fixture(config: &Config) -> (tempfile::TempDir, CoreRuntime) {
     (directory, runtime)
 }
 
+fn timed_frame(sequence: u64, settings: rivu_analysis::AnalysisSettings) -> AnalysisFrame {
+    AnalysisFrame {
+        sequence,
+        generation: 1,
+        sample_rate: 48_000,
+        sample_time: Duration::from_secs(1),
+        settings: Some(settings),
+        ..Default::default()
+    }
+}
+
+fn spectrum_frame(sequence: u64, settings: rivu_analysis::AnalysisSettings) -> AnalysisFrame {
+    AnalysisFrame {
+        spectrum_requested: true,
+        frequencies_hz: vec![100.0, 1000.0],
+        spectrum_db: vec![-12.0, -24.0],
+        ..timed_frame(sequence, settings)
+    }
+}
+
 fn new_owner(runtime: &CoreRuntime, cx: &mut gpui::App) -> Entity<VisualizerRuntime> {
     let waveform = cx.new(|_| visualization::Waveform::new(Arc::clone(&runtime.handle.waveform)));
     cx.new(|cx| {
@@ -327,14 +347,7 @@ fn optional_tab_switch_keeps_other_consumers_running(cx: &mut gpui::TestAppConte
     owner.update(cx, |owner, cx| {
         owner.sync(inputs(&config, &panels), cx);
         let now = Instant::now();
-        owner.staging = AnalysisFrame {
-            sequence: 7,
-            generation: 1,
-            sample_rate: 48_000,
-            sample_time: Duration::from_secs(1),
-            settings: Some(config.as_ref().into()),
-            ..Default::default()
-        };
+        owner.staging = timed_frame(7, config.as_ref().into());
         owner.animation_clock.accept(&owner.staging, now);
         owner.awaiting_replacement = false;
         let generation = owner.frame_generation;
@@ -447,17 +460,7 @@ fn pause_discards_unpresented_input_before_a_queued_display_callback(
         owner.update(cx, |owner, cx| {
             owner.sync(state(PlaybackStatus::Playing), cx);
             let start = Instant::now();
-            owner.staging = AnalysisFrame {
-                sequence: 1,
-                generation: 1,
-                sample_rate: 48_000,
-                sample_time: Duration::from_secs(1),
-                settings: Some(config.as_ref().into()),
-                spectrum_requested: true,
-                frequencies_hz: vec![100.0, 1000.0],
-                spectrum_db: vec![-12.0, -24.0],
-                ..Default::default()
-            };
+            owner.staging = spectrum_frame(1, config.as_ref().into());
             owner.frequency_views.collect(&owner.staging);
             owner.presentation_pending = true;
             owner.present_analysis(start, cx);
@@ -494,17 +497,7 @@ fn pause_sync_keeps_the_displayed_publication(cx: &mut gpui::TestAppContext) {
     let owner = cx.update(|cx| new_owner(&runtime, cx));
     owner.update(cx, |owner, cx| {
         // Cached input is the last publication already drawn by the renderers.
-        owner.staging = AnalysisFrame {
-            sequence: 7,
-            generation: 1,
-            sample_rate: 48_000,
-            sample_time: Duration::from_secs(1),
-            settings: Some((&config).into()),
-            spectrum_requested: true,
-            frequencies_hz: vec![100.0, 1000.0],
-            spectrum_db: vec![-12.0, -24.0],
-            ..Default::default()
-        };
+        owner.staging = spectrum_frame(7, (&config).into());
         owner.staging.visualizer.demand.pcm = true;
         owner.staging.visualizer.pcm = vec![[0.25, -0.5]; 512].into();
         owner.staging.visualizer.band_rms = [0.25, 0.5, 0.75];
@@ -577,17 +570,7 @@ fn cadence_changes_preserve_playing_and_paused_input_but_signal_changes_revoke_i
             for change in 0..4 {
                 owner.sync(inputs(Arc::clone(&config)), cx);
                 let now = Instant::now();
-                owner.staging = AnalysisFrame {
-                    sequence: 7,
-                    generation: 1,
-                    sample_rate: 48_000,
-                    sample_time: Duration::from_secs(1),
-                    settings: Some(config.as_ref().into()),
-                    spectrum_requested: true,
-                    frequencies_hz: vec![100.0, 1000.0],
-                    spectrum_db: vec![-12.0, -24.0],
-                    ..Default::default()
-                };
+                owner.staging = spectrum_frame(7, config.as_ref().into());
                 owner.sequence = 7;
                 owner.awaiting_replacement = false;
                 owner.animation_clock = AnimationClock::default();
@@ -732,14 +715,7 @@ fn data_driven_panels_sleep_between_publications(cx: &mut gpui::TestAppContext) 
             owner.update(cx, |owner, cx| {
                 assert!(!owner.frame_pending, "{style:?} without data");
                 // The frontend wake requests a native frame after staging a publication.
-                owner.staging = AnalysisFrame {
-                    sequence: 1,
-                    generation: 1,
-                    sample_rate: 48_000,
-                    sample_time: Duration::from_secs(1),
-                    settings: Some(config.as_ref().into()),
-                    ..Default::default()
-                };
+                owner.staging = timed_frame(1, config.as_ref().into());
                 owner.presentation_pending = true;
                 owner.request_frame(window, cx);
                 assert!(owner.frame_pending, "fresh publication for {style:?}");
@@ -1062,15 +1038,16 @@ fn confirmed_stop_keeps_a_bounded_fade_but_idle_stop_cannot_create_one(
     assert_eq!(stopped.source_generation, before.source_generation);
     assert_eq!(stopped.playback.stopped_source_generation, None);
     owner.update(cx, |owner, cx| {
-        owner.sync(
+        let stopped_state = || {
             state(
                 PlaybackStatus::Stopped,
                 before.source_generation.wrapping_add(1),
                 before.playback.seek_revision.wrapping_add(3),
                 Some(before.source_generation),
-            ),
-            cx,
-        );
+            )
+        };
+
+        owner.sync(stopped_state(), cx);
         assert!(owner.style_coordinator.idle_fading(Instant::now()));
         assert!(owner.staging.settings.is_none());
         assert!(owner.staging.spectrum_db.is_empty());
@@ -1079,28 +1056,12 @@ fn confirmed_stop_keeps_a_bounded_fade_but_idle_stop_cannot_create_one(
         assert!(owner.style_coordinator.idle_fading(Instant::now()));
         assert!(owner.staging.settings.is_none());
         // Duplicate Stop carries the original receipt and never restarts its clock.
-        owner.sync(
-            state(
-                PlaybackStatus::Stopped,
-                before.source_generation.wrapping_add(1),
-                before.playback.seek_revision.wrapping_add(3),
-                Some(before.source_generation),
-            ),
-            cx,
-        );
+        owner.sync(stopped_state(), cx);
         owner
             .style_coordinator
             .advance_idle_fade(Instant::now() + Duration::from_secs(3));
         assert!(!owner.style_coordinator.idle_fading(Instant::now()));
-        owner.sync(
-            state(
-                PlaybackStatus::Stopped,
-                before.source_generation.wrapping_add(1),
-                before.playback.seek_revision.wrapping_add(3),
-                Some(before.source_generation),
-            ),
-            cx,
-        );
+        owner.sync(stopped_state(), cx);
         assert!(!owner.style_coordinator.idle_fading(Instant::now()));
         owner.frame_requested = false;
     });

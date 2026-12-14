@@ -16,13 +16,9 @@ fn playback_tick_repaints_expired_rows_without_retiring_the_read(cx: &mut gpui::
         browser.available = true;
         browser.visible = true;
         browser.reconcile(std::rc::Rc::new(state), cx);
-        let branch = root_branches(browser, &roots, now).remove(0);
-        browser.library.expand_directory(&branch, true);
+        let branch = expand_first_root(browser, &roots, now);
         let baseline = browser.state.query_revisions(None);
-        let read = browser
-            .prepare_directory_read(branch.clone(), 0, 20, &roots, baseline, now)
-            .read
-            .unwrap();
+        let read = first_read(browser, &branch, &roots, baseline, now);
         browser.complete_directory_read(&read, baseline, track_response(baseline, false), now);
         std::rc::Rc::make_mut(&mut browser.state)
             .library
@@ -86,13 +82,9 @@ fn stalled_library_refresh_expires_without_another_snapshot_or_response(
     with_library(cx, |browser, cx| {
         let now = cx.background_executor().now();
         let roots = vec!["/music".into()];
-        let branch = root_branches(browser, &roots, now).remove(0);
-        browser.library.expand_directory(&branch, true);
+        let branch = expand_first_root(browser, &roots, now);
         let baseline = browser.state.query_revisions(None);
-        let read = browser
-            .prepare_directory_read(branch.clone(), 0, 20, &roots, baseline, now)
-            .read
-            .unwrap();
+        let read = first_read(browser, &branch, &roots, baseline, now);
         browser.complete_directory_read(&read, baseline, track_response(baseline, false), now);
         std::rc::Rc::make_mut(&mut browser.state).library.revision += 1;
         let current = browser.state.query_revisions(None);
@@ -147,13 +139,9 @@ fn retained_rows_reject_actions_and_equal_results_restore_current_callbacks(
     with_library(cx, |browser, cx| {
         let now = cx.background_executor().now();
         let roots = vec!["/music".into()];
-        let branch = root_branches(browser, &roots, now).remove(0);
-        browser.library.expand_directory(&branch, true);
+        let branch = expand_first_root(browser, &roots, now);
         let baseline = browser.state.query_revisions(None);
-        let initial = browser
-            .prepare_directory_read(branch.clone(), 0, 20, &roots, baseline, now)
-            .read
-            .unwrap();
+        let initial = first_read(browser, &branch, &roots, baseline, now);
         browser.complete_directory_read(&initial, baseline, track_response(baseline, false), now);
         let node = library::LibraryNode::Track(7);
         let old_scope = browser.library_row_scope();
@@ -170,10 +158,7 @@ fn retained_rows_reject_actions_and_equal_results_restore_current_callbacks(
         assert!(!browser.library_row_current(&scope, 1, &node));
         assert!(browser.library.navigate_tree_row(1).is_none());
         browser.prepare_directory_read(library::TreeBranch::default(), 0, 20, &roots, current, now);
-        let fresh = browser
-            .prepare_directory_read(branch.clone(), 0, 20, &roots, current, now)
-            .read
-            .unwrap();
+        let fresh = first_read(browser, &branch, &roots, current, now);
         let scope = browser.library_row_scope();
         browser.publish_directory_read(&initial, current, track_response(baseline, false), now);
         assert!(browser.directory_read_current(&fresh, current));
@@ -195,13 +180,9 @@ fn obsolete_directory_demand_parks_quietly_until_retry_or_fresh_authority(
                 browser.library = Default::default();
                 browser.requests = Default::default();
                 let roots = vec!["/music".into()];
-                let branch = root_branches(browser, &roots, now).remove(0);
-                browser.library.expand_directory(&branch, true);
+                let branch = expand_first_root(browser, &roots, now);
                 let revisions = QueryRevisions::default();
-                let old = browser
-                    .prepare_directory_read(branch.clone(), 0, 20, &roots, revisions, now)
-                    .read
-                    .unwrap();
+                let old = first_read(browser, &branch, &roots, revisions, now);
                 assert!(
                     browser
                         .publish_directory_read(
@@ -440,6 +421,30 @@ fn forest_pages_keep_configured_root_order_and_append_other(cx: &mut gpui::TestA
     });
 }
 
+fn expand_first_root(
+    browser: &mut Library,
+    roots: &[std::path::PathBuf],
+    now: std::time::Instant,
+) -> library::TreeBranch {
+    let branch = root_branches(browser, roots, now).remove(0);
+    browser.library.expand_directory(&branch, true);
+    branch
+}
+
+#[track_caller]
+fn first_read(
+    browser: &mut Library,
+    branch: &library::TreeBranch,
+    roots: &[std::path::PathBuf],
+    revisions: QueryRevisions,
+    now: std::time::Instant,
+) -> DirectoryRead {
+    browser
+        .prepare_directory_read(branch.clone(), 0, 20, roots, revisions, now)
+        .read
+        .unwrap()
+}
+
 fn root_branches(
     browser: &mut Library,
     roots: &[std::path::PathBuf],
@@ -512,10 +517,7 @@ fn directory_reads_reject_stale_bitrate_and_source_revisions(cx: &mut gpui::Test
             let roots = vec!["/music".into()];
             let branch = root_branches(browser, &roots, now).remove(0);
             let baseline = browser.state.query_revisions(None);
-            let read = browser
-                .prepare_directory_read(branch.clone(), 0, 20, &roots, baseline, now)
-                .read
-                .unwrap();
+            let read = first_read(browser, &branch, &roots, baseline, now);
             let state = std::rc::Rc::make_mut(&mut browser.state);
             if stale_bitrate {
                 state.library.bitrate_revision += 1;
@@ -541,13 +543,9 @@ fn bitrate_change_retries_only_after_physical_worker_retires(cx: &mut gpui::Test
     with_library(cx, |browser, cx| {
         let now = cx.background_executor().now();
         let roots = vec!["/music".into()];
-        let branch = root_branches(browser, &roots, now).remove(0);
-        browser.library.expand_directory(&branch, true);
+        let branch = expand_first_root(browser, &roots, now);
         let baseline = browser.state.query_revisions(None);
-        let read = browser
-            .prepare_directory_read(branch.clone(), 0, 20, &roots, baseline, now)
-            .read
-            .unwrap();
+        let read = first_read(browser, &branch, &roots, baseline, now);
         let state = std::rc::Rc::make_mut(&mut browser.state);
         state.library.bitrate_revision += 1;
         let latest = browser.state.query_revisions(None);
@@ -594,8 +592,7 @@ fn snapshot_bitrate_reconciliation_preserves_counts_selection_and_geometry(
         config.query_batch_size = 20;
         browser.visible = true;
         browser.reconcile(std::rc::Rc::new(state), cx);
-        let branch = root_branches(browser, &roots, now).remove(0);
-        browser.library.expand_directory(&branch, true);
+        let branch = expand_first_root(browser, &roots, now);
         let baseline = browser.state.query_revisions(None);
         let count = browser
             .prepare_root_count_read(&roots, baseline.structure, now)
@@ -614,10 +611,7 @@ fn snapshot_bitrate_reconciliation_preserves_counts_selection_and_geometry(
                 ])),
             },
         );
-        let read = browser
-            .prepare_directory_read(branch.clone(), 0, 20, &roots, baseline, now)
-            .read
-            .unwrap();
+        let read = first_read(browser, &branch, &roots, baseline, now);
         browser.complete_directory_read(&read, baseline, track_response(baseline, false), now);
         browser.library.selected.insert(7);
         let geometry = browser.library.tree().row_count();
@@ -656,10 +650,7 @@ fn identity_changes_retire_directory_receipts_before_another_page_is_demanded(
             browser.library.prepare_query("seed".into());
             browser.library.expand_directory(&branch, true);
             let revisions = QueryRevisions::default();
-            let old = browser
-                .prepare_directory_read(branch.clone(), 0, 20, &roots, revisions, now)
-                .read
-                .unwrap();
+            let old = first_read(browser, &branch, &roots, revisions, now);
             match change {
                 0 => browser.library.refresh_search("replacement".into()),
                 1 => browser.library.toggle_favorites(),
@@ -728,13 +719,9 @@ fn directory_filters_reject_stale_rows_without_releasing_physical_workers(
     with_library(cx, |browser, cx| {
         let now = cx.background_executor().now();
         let roots = vec!["/music".into()];
-        let branch = root_branches(browser, &roots, now).remove(0);
-        browser.library.expand_directory(&branch, true);
+        let branch = expand_first_root(browser, &roots, now);
         let revisions = QueryRevisions::default();
-        let old = browser
-            .prepare_directory_read(branch.clone(), 0, 20, &roots, revisions, now)
-            .read
-            .unwrap();
+        let old = first_read(browser, &branch, &roots, revisions, now);
         for filter in ["one", "two", "latest"] {
             browser.library.refresh_search(filter.into());
             assert!(
@@ -807,12 +794,7 @@ fn cancelled_directory_and_count_reads_hold_their_worker_gates_until_completion(
         let reads: Vec<_> = branches
             .iter()
             .take(DIRECTORY_WORKERS)
-            .map(|branch| {
-                browser
-                    .prepare_directory_read(branch.clone(), 0, 20, &roots, revisions, now)
-                    .read
-                    .unwrap()
-            })
+            .map(|branch| first_read(browser, branch, &roots, revisions, now))
             .collect();
         let count = browser.prepare_root_count_read(&roots, 0, now).unwrap();
         for _ in 0..8 {
@@ -857,13 +839,9 @@ fn current_directory_page_demand_does_not_queue_a_duplicate(cx: &mut gpui::TestA
     with_library(cx, |browser, cx| {
         let now = cx.background_executor().now();
         let roots = vec!["/music".into()];
-        let branch = root_branches(browser, &roots, now).remove(0);
-        browser.library.expand_directory(&branch, true);
+        let branch = expand_first_root(browser, &roots, now);
         let revisions = QueryRevisions::default();
-        let read = browser
-            .prepare_directory_read(branch.clone(), 0, 20, &roots, revisions, now)
-            .read
-            .unwrap();
+        let read = first_read(browser, &branch, &roots, revisions, now);
         assert!(
             browser
                 .prepare_directory_read(branch.clone(), 19, 20, &roots, revisions, now)
@@ -892,13 +870,9 @@ fn timeout_holds_worker_until_retirement_and_only_explicit_retry_requeues(
     with_library(cx, |browser, cx| {
         let now = cx.background_executor().now();
         let roots = vec!["/music".into()];
-        let branch = root_branches(browser, &roots, now).remove(0);
-        browser.library.expand_directory(&branch, true);
+        let branch = expand_first_root(browser, &roots, now);
         let revisions = QueryRevisions::default();
-        let read = browser
-            .prepare_directory_read(branch.clone(), 0, 20, &roots, revisions, now)
-            .read
-            .unwrap();
+        let read = first_read(browser, &branch, &roots, revisions, now);
         browser.prepare_directory_read(branch.clone(), 0, 20, &roots, revisions, now);
         assert!(
             browser
@@ -993,10 +967,7 @@ fn collapse_discards_queued_descendants_and_rejects_late_callbacks(cx: &mut gpui
             .skip(1)
             .map(|branch| {
                 browser.library.expand_directory(branch, true);
-                browser
-                    .prepare_directory_read(branch.clone(), 0, 20, &roots, revisions, now)
-                    .read
-                    .unwrap()
+                first_read(browser, branch, &roots, revisions, now)
             })
             .collect();
         assert!(

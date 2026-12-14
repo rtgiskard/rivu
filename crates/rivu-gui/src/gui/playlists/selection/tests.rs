@@ -451,6 +451,42 @@ fn navigation_error(message: &str) -> QueryResponse {
     }
 }
 
+#[track_caller]
+fn navigate_from_first(
+    scope: EntryNavigationScope,
+    total: usize,
+) -> (EntrySelection, EntryNavigationJob) {
+    let mut selection = EntrySelection::default();
+    selection.select(identity(0, 0), false);
+    assert!(navigate(&mut selection, scope, total, true, false, false));
+    let job = selection.take_navigation().unwrap();
+    (selection, job)
+}
+
+fn finish_unfiltered(
+    selection: &mut EntrySelection,
+    job: EntryNavigationJob,
+    scope: EntryNavigationScope,
+    response: QueryResponse,
+) -> EntryNavigationEffect {
+    selection.finish_navigation(
+        false,
+        "Unexpected playlist navigation response",
+        job,
+        Some(scope),
+        response,
+    )
+}
+
+fn finish_page(
+    selection: &mut EntrySelection,
+    job: EntryNavigationJob,
+    scope: EntryNavigationScope,
+    total: usize,
+) -> EntryNavigationEffect {
+    finish_unfiltered(selection, job, scope, navigation_response(job, total))
+}
+
 #[test]
 fn bitrate_navigation_retries_latest_payload_without_losing_selection() {
     let scope = navigation_scope();
@@ -458,19 +494,10 @@ fn bitrate_navigation_retries_latest_payload_without_losing_selection() {
         bitrate: 1,
         ..scope
     };
-    let mut selection = EntrySelection::default();
-    selection.select(identity(0, 0), false);
-    assert!(navigate(&mut selection, scope, 20, true, false, false));
-    let old = selection.take_navigation().unwrap();
+    let (mut selection, old) = navigate_from_first(scope, 20);
     assert!(selection.take_navigation().is_none());
     assert_eq!(
-        selection.finish_navigation(
-            false,
-            "Unexpected playlist navigation response",
-            old,
-            Some(current),
-            navigation_response(old, 20),
-        ),
+        finish_page(&mut selection, old, current, 20),
         EntryNavigationEffect::None,
     );
     assert_eq!(selection.active, Some(identity(0, 0)));
@@ -479,13 +506,7 @@ fn bitrate_navigation_retries_latest_payload_without_losing_selection() {
     assert_eq!(retry.scope, current);
     assert!(selection.take_navigation().is_none());
     assert!(matches!(
-        selection.finish_navigation(
-            false,
-            "Unexpected playlist navigation response",
-            retry,
-            Some(current),
-            navigation_response(retry, 20),
-        ),
+        finish_page(&mut selection, retry, current, 20),
         EntryNavigationEffect::Selected { target, .. } if target == identity(1, 1)
     ));
 }
@@ -591,13 +612,7 @@ fn metadata_only_navigation_change_retries_without_losing_selection_or_readiness
         selection.intent = Some(intent);
         let stale = selection.take_navigation().unwrap();
         assert_eq!(
-            selection.finish_navigation(
-                false,
-                "Unexpected playlist navigation response",
-                stale,
-                Some(changed),
-                navigation_response(stale, 20)
-            ),
+            finish_page(&mut selection, stale, changed, 20),
             EntryNavigationEffect::None
         );
         assert_eq!(selection.intent, Some(intent));
@@ -619,13 +634,7 @@ fn metadata_only_navigation_change_retries_without_losing_selection_or_readiness
         assert!(selection.take_navigation().is_none());
         let target = identity(1, 1);
         assert_eq!(
-            selection.finish_navigation(
-                false,
-                "Unexpected playlist navigation response",
-                retry,
-                Some(changed),
-                navigation_response(retry, 20)
-            ),
+            finish_page(&mut selection, retry, changed, 20),
             EntryNavigationEffect::Selected {
                 target,
                 range: shift.then_some(EntryNavigationRange {
@@ -683,11 +692,10 @@ fn metadata_only_change_preserves_newer_navigation_target_intent_and_worker_gate
     assert_eq!(selection.navigation_in_flight, Some(stale));
     assert!(selection.take_navigation().is_none());
     assert_eq!(
-        selection.finish_navigation(
-            false,
-            "Unexpected playlist navigation response",
+        finish_unfiltered(
+            &mut selection,
             stale,
-            Some(changed),
+            changed,
             navigation_error("obsolete worker")
         ),
         EntryNavigationEffect::None
@@ -701,13 +709,7 @@ fn metadata_only_change_preserves_newer_navigation_target_intent_and_worker_gate
     assert_eq!(latest.offset, 2);
     assert!(latest.shift && latest.multi);
     assert_eq!(
-        selection.finish_navigation(
-            false,
-            "Unexpected playlist navigation response",
-            latest,
-            Some(changed),
-            navigation_response(latest, 20)
-        ),
+        finish_page(&mut selection, latest, changed, 20),
         EntryNavigationEffect::Selected {
             target: identity(2, 2),
             range: Some(EntryNavigationRange {
@@ -737,13 +739,7 @@ fn navigation_burst_dispatches_only_first_and_latest_target() {
     assert_eq!(selection.len(), 1);
     assert!(selection.ordered_ids().is_empty());
     assert_eq!(
-        selection.finish_navigation(
-            false,
-            "Unexpected playlist navigation response",
-            first,
-            Some(scope),
-            navigation_response(first, 1_000)
-        ),
+        finish_page(&mut selection, first, scope, 1_000),
         EntryNavigationEffect::None
     );
     assert_eq!(selection.active, Some(identity(0, 0)));
@@ -752,13 +748,7 @@ fn navigation_burst_dispatches_only_first_and_latest_target() {
     assert_eq!(latest.offset, 255);
     assert!(selection.take_navigation().is_none());
     assert_eq!(
-        selection.finish_navigation(
-            false,
-            "Unexpected playlist navigation response",
-            latest,
-            Some(scope),
-            navigation_response(latest, 1_000)
-        ),
+        finish_page(&mut selection, latest, scope, 1_000),
         EntryNavigationEffect::Selected {
             target: identity(255, 255),
             range: None,
@@ -785,13 +775,7 @@ fn navigation_boundaries_do_not_dispatch_duplicate_queries() {
     assert!(navigate(&mut selection, scope, 3, true, false, false));
     let first = selection.take_navigation().unwrap();
     assert_eq!(first.offset, 0);
-    selection.finish_navigation(
-        false,
-        "Unexpected playlist navigation response",
-        first,
-        Some(scope),
-        navigation_response(first, 3),
-    );
+    finish_page(&mut selection, first, scope, 3);
     selection.select(identity(0, 0), false);
     let generation = selection.generation;
     for _ in 0..100 {
@@ -808,13 +792,7 @@ fn navigation_boundaries_do_not_dispatch_duplicate_queries() {
         assert!(selection.take_navigation().is_none());
     }
     assert_eq!(
-        selection.finish_navigation(
-            false,
-            "Unexpected playlist navigation response",
-            first,
-            Some(scope),
-            navigation_response(first, 3)
-        ),
+        finish_page(&mut selection, first, scope, 3),
         EntryNavigationEffect::None
     );
     let last = selection.take_navigation().unwrap();
@@ -823,13 +801,7 @@ fn navigation_boundaries_do_not_dispatch_duplicate_queries() {
         assert!(!navigate(&mut selection, scope, 3, true, false, false));
         assert!(selection.take_navigation().is_none());
     }
-    selection.finish_navigation(
-        false,
-        "Unexpected playlist navigation response",
-        last,
-        Some(scope),
-        navigation_response(last, 3),
-    );
+    finish_page(&mut selection, last, scope, 3);
     selection.select(identity(2, 2), false);
     assert_eq!(selection.ordered_ids(), vec![2]);
     assert!(!navigate(&mut selection, scope, 3, true, false, false));
@@ -850,24 +822,12 @@ fn navigation_uses_latest_modifiers_and_preserves_shift_anchor_and_additive_sele
         let first = selection.take_navigation().unwrap();
         assert!(navigate(&mut selection, scope, 20, true, shift, multi));
         assert_eq!(
-            selection.finish_navigation(
-                false,
-                "Unexpected playlist navigation response",
-                first,
-                Some(scope),
-                navigation_error("superseded")
-            ),
+            finish_unfiltered(&mut selection, first, scope, navigation_error("superseded")),
             EntryNavigationEffect::None
         );
         assert!(selection.error.is_none());
         let latest = selection.take_navigation().unwrap();
-        let effect = selection.finish_navigation(
-            false,
-            "Unexpected playlist navigation response",
-            latest,
-            Some(scope),
-            navigation_response(latest, 20),
-        );
+        let effect = finish_page(&mut selection, latest, scope, 20);
         let target = identity(4, 4);
         if shift {
             let range = EntryNavigationRange {
@@ -924,22 +884,13 @@ fn navigation_uses_latest_modifiers_and_preserves_shift_anchor_and_additive_sele
 #[test]
 fn cancelled_navigation_releases_worker_without_replacing_newer_selection() {
     let scope = navigation_scope();
-    let mut selection = EntrySelection::default();
-    selection.select(identity(0, 0), false);
-    assert!(navigate(&mut selection, scope, 10, true, false, false));
-    let old = selection.take_navigation().unwrap();
+    let (mut selection, old) = navigate_from_first(scope, 10);
     selection.cancel();
     assert!(navigate(&mut selection, scope, 10, true, true, true));
     let generation = selection.generation;
     assert!(selection.take_navigation().is_none());
     assert_eq!(
-        selection.finish_navigation(
-            false,
-            "Unexpected playlist navigation response",
-            old,
-            Some(scope),
-            navigation_response(old, 10)
-        ),
+        finish_page(&mut selection, old, scope, 10),
         EntryNavigationEffect::None
     );
     assert!(selection.current(generation));
@@ -1019,10 +970,7 @@ fn range_and_navigation_share_one_worker_even_after_cancellation() {
     use crate::gui::coordination::manual_actions::ManualIntents;
     let scope = navigation_scope();
     let mut intents = ManualIntents::default();
-    let mut selection = EntrySelection::default();
-    selection.select(identity(0, 0), false);
-    assert!(navigate(&mut selection, scope, 10, true, false, false));
-    let old = selection.take_navigation().unwrap();
+    let (mut selection, old) = navigate_from_first(scope, 10);
     selection.cancel();
     let intent = intents.begin();
     let generation = selection.generation;
@@ -1042,13 +990,7 @@ fn range_and_navigation_share_one_worker_even_after_cancellation() {
     });
     assert!(selection.take_range().is_none());
     assert_eq!(
-        selection.finish_navigation(
-            false,
-            "Unexpected playlist navigation response",
-            old,
-            Some(scope),
-            navigation_response(old, 10)
-        ),
+        finish_page(&mut selection, old, scope, 10),
         EntryNavigationEffect::None
     );
     let range = selection.take_range().unwrap();
@@ -1074,13 +1016,7 @@ fn select_all_navigation_establishes_first_occurrence_before_atomic_range_public
     let job = selection.take_navigation().unwrap();
     assert_eq!(job.offset, 0);
     assert_eq!(
-        selection.finish_navigation(
-            false,
-            "Unexpected playlist navigation response",
-            job,
-            Some(scope),
-            navigation_response(job, 5)
-        ),
+        finish_page(&mut selection, job, scope, 5),
         EntryNavigationEffect::Selected {
             target: identity(0, 0),
             range: Some(EntryNavigationRange {
@@ -1110,10 +1046,7 @@ fn select_all_navigation_establishes_first_occurrence_before_atomic_range_public
 fn cancel_switch_back_and_revision_changes_keep_physical_navigation_gate_until_completion() {
     for transition in 0..5 {
         let mut scope = navigation_scope();
-        let mut selection = EntrySelection::default();
-        selection.select(identity(0, 0), false);
-        assert!(navigate(&mut selection, scope, 10, true, false, false));
-        let old = selection.take_navigation().unwrap();
+        let (mut selection, old) = navigate_from_first(scope, 10);
         assert!(navigate(&mut selection, scope, 10, true, false, false));
         let base = match transition {
             0 => {
@@ -1155,13 +1088,7 @@ fn cancel_switch_back_and_revision_changes_keep_physical_navigation_gate_until_c
         assert!(navigate(&mut selection, scope, 10, true, false, false));
         assert!(selection.take_navigation().is_none());
         assert_eq!(
-            selection.finish_navigation(
-                false,
-                "Unexpected playlist navigation response",
-                old,
-                Some(scope),
-                navigation_error("old worker")
-            ),
+            finish_unfiltered(&mut selection, old, scope, navigation_error("old worker")),
             EntryNavigationEffect::None
         );
         assert!(selection.error.is_none());
@@ -1170,13 +1097,7 @@ fn cancel_switch_back_and_revision_changes_keep_physical_navigation_gate_until_c
         assert_eq!(latest.scope, scope);
         assert_eq!(latest.offset, base.position + 1);
         assert!(selection.take_navigation().is_none());
-        selection.finish_navigation(
-            false,
-            "Unexpected playlist navigation response",
-            latest,
-            Some(scope),
-            navigation_response(latest, 10),
-        );
+        finish_page(&mut selection, latest, scope, 10);
         selection.select(
             identity((base.position + 1) as i64, base.position + 1),
             false,
@@ -1190,22 +1111,13 @@ fn cancel_switch_back_and_revision_changes_keep_physical_navigation_gate_until_c
 #[test]
 fn changed_navigation_scope_discards_error_and_invalidates_latest_intent() {
     let scope = navigation_scope();
-    let mut selection = EntrySelection::default();
-    selection.select(identity(0, 0), false);
-    assert!(navigate(&mut selection, scope, 10, true, false, false));
-    let job = selection.take_navigation().unwrap();
+    let (mut selection, job) = navigate_from_first(scope, 10);
     let changed = EntryNavigationScope {
         revision: scope.revision + 1,
         ..scope
     };
     assert_eq!(
-        selection.finish_navigation(
-            false,
-            "Unexpected playlist navigation response",
-            job,
-            Some(changed),
-            navigation_error("stale")
-        ),
+        finish_unfiltered(&mut selection, job, changed, navigation_error("stale")),
         EntryNavigationEffect::None
     );
     assert!(selection.navigation.is_none());
@@ -1234,13 +1146,7 @@ fn repeated_navigation_failures_require_explicit_retry_and_preserve_unselected_a
         };
         response.result = Err(QueryError::Message("unavailable".into()));
         assert_eq!(
-            selection.finish_navigation(
-                false,
-                "Unexpected playlist navigation response",
-                job,
-                Some(scope),
-                response
-            ),
+            finish_unfiltered(&mut selection, job, scope, response),
             EntryNavigationEffect::Failed("unavailable".into())
         );
         assert!(!selection.busy);
@@ -1267,13 +1173,7 @@ fn repeated_navigation_failures_require_explicit_retry_and_preserve_unselected_a
     }
     assert!(navigate(&mut selection, scope, 30, true, false, false));
     let job = selection.take_navigation().unwrap();
-    selection.finish_navigation(
-        false,
-        "Unexpected playlist navigation response",
-        job,
-        Some(scope),
-        navigation_response(job, 30),
-    );
+    finish_page(&mut selection, job, scope, 30);
     selection.select(identity(20, 20), false);
     assert_eq!(selection.ordered_ids(), vec![20]);
     assert!(selection.ready());
@@ -1286,13 +1186,7 @@ fn failed_navigation_without_identities_retries_to_ready_empty_and_can_navigate_
     assert!(navigate(&mut selection, scope, 3, true, false, false));
     let job = selection.take_navigation().unwrap();
     assert_eq!(
-        selection.finish_navigation(
-            false,
-            "Unexpected playlist navigation response",
-            job,
-            Some(scope),
-            navigation_error("unavailable")
-        ),
+        finish_unfiltered(&mut selection, job, scope, navigation_error("unavailable")),
         EntryNavigationEffect::Failed("unavailable".into())
     );
     selection.invalidate();
@@ -1300,13 +1194,7 @@ fn failed_navigation_without_identities_retries_to_ready_empty_and_can_navigate_
     assert!(selection.ready());
     assert!(navigate(&mut selection, scope, 3, true, false, false));
     let job = selection.take_navigation().unwrap();
-    selection.finish_navigation(
-        false,
-        "Unexpected playlist navigation response",
-        job,
-        Some(scope),
-        navigation_response(job, 3),
-    );
+    finish_page(&mut selection, job, scope, 3);
     selection.select(identity(0, 0), false);
     assert_eq!(selection.ordered_ids(), vec![0]);
     assert!(selection.ready());
@@ -1332,10 +1220,7 @@ fn rejected_navigation_read_settles_only_its_current_intent() {
 fn navigation_success_with_stale_revisions_never_publishes_target() {
     let scope = navigation_scope();
     for stale_domain in 0..6 {
-        let mut selection = EntrySelection::default();
-        selection.select(identity(0, 0), false);
-        assert!(navigate(&mut selection, scope, 10, true, false, false));
-        let job = selection.take_navigation().unwrap();
+        let (mut selection, job) = navigate_from_first(scope, 10);
         let mut response = navigation_response(job, 10);
         match stale_domain {
             0 => response.revisions.playlist_entries = None,
@@ -1374,13 +1259,7 @@ fn navigation_success_with_stale_revisions_never_publishes_target() {
             }
         }
         assert_eq!(
-            selection.finish_navigation(
-                false,
-                "Unexpected playlist navigation response",
-                job,
-                Some(scope),
-                response
-            ),
+            finish_unfiltered(&mut selection, job, scope, response),
             EntryNavigationEffect::Retired
         );
         assert!(selection.error.is_none());
@@ -1400,10 +1279,7 @@ fn navigation_success_with_stale_revisions_never_publishes_target() {
 fn revision_query_error_and_unexpected_navigation_payload_enable_retry_without_reloading() {
     let scope = navigation_scope();
     for unexpected_payload in [false, true] {
-        let mut selection = EntrySelection::default();
-        selection.select(identity(0, 0), false);
-        assert!(navigate(&mut selection, scope, 10, true, false, false));
-        let job = selection.take_navigation().unwrap();
+        let (mut selection, job) = navigate_from_first(scope, 10);
         let mut response = navigation_response(job, 10);
         if unexpected_payload {
             response.result = Ok(ViewResponse::Track(None));
@@ -1411,13 +1287,7 @@ fn revision_query_error_and_unexpected_navigation_payload_enable_retry_without_r
             response.revisions = QueryRevisions::default();
             response.result = Err(QueryError::RevisionChanged);
         }
-        let effect = selection.finish_navigation(
-            false,
-            "Unexpected playlist navigation response",
-            job,
-            Some(scope),
-            response,
-        );
+        let effect = finish_unfiltered(&mut selection, job, scope, response);
         if unexpected_payload {
             assert!(matches!(effect, EntryNavigationEffect::Failed(_)));
             assert!(selection.error.is_some());

@@ -6,10 +6,7 @@ use super::*;
 fn encoded_session_limit_admits_large_small_canvas_before_thumbnail_reuse() {
     let directory = tempfile::tempdir().unwrap();
     let bytes = super::super::tests::large_encoded_bmp();
-    let hash = blake3::hash(&bytes);
-    let path = rivu_metadata::artwork::cache_paths::original_path(directory.path(), hash, "bmp");
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(&path, bytes).unwrap();
+    let (path, hash) = write_original(directory.path(), "bmp", bytes);
     let admitted = rivu_metadata::artwork::DEFAULT_MAX_IMAGE_BYTES;
     let lower = 8 * 1024 * 1024;
     let budget = Budget::new(2);
@@ -32,6 +29,28 @@ fn encoded_session_limit_admits_large_small_canvas_before_thumbnail_reuse() {
     assert_eq!(size(&cached), (256, 128));
     assert_eq!(&cached.as_bytes(0).unwrap()[..4], &[40, 30, 210, 255]);
     assert!(load(&path, lower, budget, 256).is_err());
+}
+
+fn write_original(
+    root: &Path,
+    extension: &str,
+    bytes: impl AsRef<[u8]>,
+) -> (std::path::PathBuf, blake3::Hash) {
+    let hash = blake3::hash(bytes.as_ref());
+    let path = rivu_metadata::artwork::cache_paths::original_path(root, hash, extension);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, bytes).unwrap();
+    (path, hash)
+}
+
+fn load_tier(path: &Path, tier: u32) -> super::super::DecodedArtwork {
+    load(
+        path,
+        rivu_metadata::artwork::DEFAULT_MAX_IMAGE_BYTES,
+        Budget::default(),
+        tier,
+    )
+    .unwrap()
 }
 
 fn png(width: u32, height: u32, pixel: [u8; 4]) -> Vec<u8> {
@@ -60,14 +79,7 @@ fn reload_from_disk(path: &Path, image: Arc<RenderImage>) -> Arc<RenderImage> {
     let released = Arc::downgrade(&image);
     drop(image);
     assert!(released.upgrade().is_none());
-    let cached = load(
-        path,
-        rivu_metadata::artwork::DEFAULT_MAX_IMAGE_BYTES,
-        Budget::default(),
-        256,
-    )
-    .unwrap()
-    .image;
+    let cached = load_tier(path, 256).image;
     assert_eq!(cached.as_bytes(0).unwrap(), expected_pixels);
     cached
 }
@@ -76,17 +88,8 @@ fn reload_from_disk(path: &Path, image: Arc<RenderImage>) -> Arc<RenderImage> {
 fn static_thumbnails_are_lossless_webp_with_correct_channels_alpha_and_aspect() {
     let directory = tempfile::tempdir().unwrap();
     let bytes = png(800, 400, [240, 12, 20, 96]);
-    let hash = blake3::hash(&bytes);
-    let path = rivu_metadata::artwork::cache_paths::original_path(directory.path(), hash, "png");
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(&path, &bytes).unwrap();
-    let loaded = load(
-        &path,
-        rivu_metadata::artwork::DEFAULT_MAX_IMAGE_BYTES,
-        Budget::default(),
-        256,
-    )
-    .unwrap();
+    let (path, hash) = write_original(directory.path(), "png", &bytes);
+    let loaded = load_tier(&path, 256);
     assert!(!loaded.animated);
     assert_eq!(loaded.source_dimensions, (800, 400));
     let image = loaded.image;
@@ -122,10 +125,7 @@ fn source_dimensions_keep_exact_orientation_on_decode_shared_and_disk_tiers() {
     encoder
         .write_image(pixels.as_raw(), 800, 201, image::ExtendedColorType::Rgba8)
         .unwrap();
-    let hash = blake3::hash(&bytes);
-    let path = rivu_metadata::artwork::cache_paths::original_path(directory.path(), hash, "png");
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(&path, bytes).unwrap();
+    let (path, hash) = write_original(directory.path(), "png", bytes);
     let mut workspace = Workspace::default();
     let load_tier = |workspace: &mut Workspace| {
         load_in_workspace(
@@ -200,14 +200,7 @@ fn transparent_color_boundaries_survive_webp_encoding_and_disk_hits() {
         .write_image(pixels.as_raw(), 512, 64, image::ExtendedColorType::Rgba8)
         .unwrap();
     fs::write(&path, &bytes).unwrap();
-    let image = load(
-        &path,
-        rivu_metadata::artwork::DEFAULT_MAX_IMAGE_BYTES,
-        Budget::default(),
-        256,
-    )
-    .unwrap()
-    .image;
+    let image = load_tier(&path, 256).image;
     let mut edge_pixels = 0;
     for pixel in image.as_bytes(0).unwrap().as_chunks::<4>().0 {
         if pixel[3] != 0 && pixel[3] != 255 {
@@ -229,13 +222,7 @@ fn small_originals_are_never_upscaled_or_written_as_redundant_tiers() {
     let path = directory.path().join("source.png");
     fs::write(&path, png(120, 80, [200, 10, 20, 128])).unwrap();
     for tier in [256, 400, 1024, u32::MAX] {
-        let loaded = load(
-            &path,
-            rivu_metadata::artwork::DEFAULT_MAX_IMAGE_BYTES,
-            Budget::default(),
-            tier,
-        )
-        .unwrap();
+        let loaded = load_tier(&path, tier);
         assert!(!loaded.animated);
         assert_eq!(loaded.source_dimensions, (120, 80));
         let image = loaded.image;
@@ -252,19 +239,7 @@ fn each_source_has_only_useful_discrete_files_and_content_changes_get_new_keys()
     let bytes = png(800, 400, [240, 12, 20, 255]);
     fs::write(&path, &bytes).unwrap();
     for (tier, expected) in [(256, (256, 128)), (400, (400, 200)), (1024, (800, 400))] {
-        assert_eq!(
-            size(
-                &load(
-                    &path,
-                    rivu_metadata::artwork::DEFAULT_MAX_IMAGE_BYTES,
-                    Budget::default(),
-                    tier
-                )
-                .unwrap()
-                .image
-            ),
-            expected
-        );
+        assert_eq!(size(&load_tier(&path, tier).image), expected);
     }
     assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 3);
     let hex = blake3::hash(&bytes).to_hex();
@@ -278,14 +253,7 @@ fn each_source_has_only_useful_discrete_files_and_content_changes_get_new_keys()
     }
     let replacement = png(800, 400, [12, 20, 240, 255]);
     fs::write(&path, &replacement).unwrap();
-    let image = load(
-        &path,
-        rivu_metadata::artwork::DEFAULT_MAX_IMAGE_BYTES,
-        Budget::default(),
-        256,
-    )
-    .unwrap()
-    .image;
+    let image = load_tier(&path, 256).image;
     assert!(image.as_bytes(0).unwrap()[0] > 220);
     assert_ne!(
         thumbnail_path(&path, blake3::hash(&bytes), 256),
@@ -298,13 +266,7 @@ fn animations_keep_frames_delays_and_never_create_thumbnail_files() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("source.gif");
     fs::write(&path, super::super::tests::gif()).unwrap();
-    let loaded = load(
-        &path,
-        rivu_metadata::artwork::DEFAULT_MAX_IMAGE_BYTES,
-        Budget::default(),
-        256,
-    )
-    .unwrap();
+    let loaded = load_tier(&path, 256);
     assert!(loaded.animated);
     let image = loaded.image;
     assert_eq!(image.frame_count(), 2);
@@ -337,13 +299,7 @@ fn one_frame_animation_formats_report_original_policy_without_frame_count_infere
     for (name, bytes) in [("single.gif", gif), ("single.webp", webp)] {
         let path = directory.path().join(name);
         fs::write(&path, bytes).unwrap();
-        let loaded = load(
-            &path,
-            rivu_metadata::artwork::DEFAULT_MAX_IMAGE_BYTES,
-            Budget::default(),
-            256,
-        )
-        .unwrap();
+        let loaded = load_tier(&path, 256);
         assert!(loaded.animated);
         assert_eq!(loaded.source_dimensions, (2, 2));
         assert_eq!(loaded.image.frame_count(), 1);
@@ -355,37 +311,16 @@ fn one_frame_animation_formats_report_original_policy_without_frame_count_infere
 fn damaged_or_removed_thumbnails_regenerate_but_never_bypass_source_limits() {
     let directory = tempfile::tempdir().unwrap();
     let bytes = png(800, 400, [220, 22, 35, 255]);
-    let hash = blake3::hash(&bytes);
-    let path = rivu_metadata::artwork::cache_paths::original_path(directory.path(), hash, "png");
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(&path, &bytes).unwrap();
+    let (path, hash) = write_original(directory.path(), "png", &bytes);
     let thumbnail = thumbnail_path(&path, hash, 256).unwrap();
     for damaged in [true, false] {
-        load(
-            &path,
-            rivu_metadata::artwork::DEFAULT_MAX_IMAGE_BYTES,
-            Budget::default(),
-            256,
-        )
-        .unwrap();
+        load_tier(&path, 256);
         if damaged {
             fs::write(&thumbnail, b"partial webp").unwrap();
         } else {
             fs::remove_file(&thumbnail).unwrap();
         }
-        assert_eq!(
-            size(
-                &load(
-                    &path,
-                    rivu_metadata::artwork::DEFAULT_MAX_IMAGE_BYTES,
-                    Budget::default(),
-                    256
-                )
-                .unwrap()
-                .image
-            ),
-            (256, 128)
-        );
+        assert_eq!(size(&load_tier(&path, 256).image), (256, 128));
     }
     // The cached 256px file would fit, but the 800px source must still pass
     // the unchanged input admission policy before any thumbnail is read.
@@ -411,25 +346,14 @@ fn same_content_shares_live_images_without_retaining_original_pixels() {
     let bytes = png(800, 400, [210, 30, 40, 255]);
     fs::write(&path, &bytes).unwrap();
     fs::write(&other_path, &bytes).unwrap();
-    let max_bytes = rivu_metadata::artwork::DEFAULT_MAX_IMAGE_BYTES;
-    let original = load(&path, max_bytes, Budget::default(), u32::MAX)
-        .unwrap()
-        .image;
-    let image = load(&path, max_bytes, Budget::default(), 256)
-        .unwrap()
-        .image;
-    let repeated = load(&other_path, max_bytes, Budget::default(), 256)
-        .unwrap()
-        .image;
+    let original = load_tier(&path, u32::MAX).image;
+    let image = load_tier(&path, 256).image;
+    let repeated = load_tier(&other_path, 256).image;
     assert!(Arc::ptr_eq(&image, &repeated));
-    let larger = load(&other_path, max_bytes, Budget::default(), 400)
-        .unwrap()
-        .image;
+    let larger = load_tier(&other_path, 400).image;
     assert_eq!(size(&larger), (400, 200));
     assert_eq!(&larger.as_bytes(0).unwrap()[..4], &[40, 30, 210, 255]);
-    let shared_original = load(&other_path, max_bytes, Budget::default(), u32::MAX)
-        .unwrap()
-        .image;
+    let shared_original = load_tier(&other_path, u32::MAX).image;
     assert!(Arc::ptr_eq(&original, &shared_original));
     let weak_original = Arc::downgrade(&original);
     drop(original);

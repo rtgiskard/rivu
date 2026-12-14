@@ -32,6 +32,14 @@ pub(crate) fn down(button: MouseButton, position: Point<Pixels>) -> MouseDownEve
     }
 }
 
+pub(crate) fn left_drag(position: Point<Pixels>) -> gpui::MouseMoveEvent {
+    gpui::MouseMoveEvent {
+        position,
+        pressed_button: Some(MouseButton::Left),
+        ..Default::default()
+    }
+}
+
 pub(crate) fn up(button: MouseButton, position: Point<Pixels>) -> MouseUpEvent {
     MouseUpEvent {
         button,

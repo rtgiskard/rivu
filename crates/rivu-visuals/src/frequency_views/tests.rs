@@ -1,10 +1,15 @@
+use super::*;
+use rivu_format::config::Config;
+
 fn collect_and_present(views: &mut FrequencyViews, frame: &AnalysisFrame, time: Duration) {
     views.collect(frame);
     views.present(frame, time);
 }
 
-use super::*;
-use rivu_format::config::Config;
+fn present_level(views: &mut FrequencyViews, seconds: f64, level: f32) {
+    let audio = frame(seconds, level);
+    collect_and_present(views, &audio, audio.sample_time);
+}
 
 #[test]
 fn stopped_reveal_labels_follow_the_domain_collected_while_hidden() {
@@ -101,12 +106,8 @@ fn analysis_collection_does_not_commit_the_display_between_capped_frames() {
 #[test]
 fn hidden_spectrogram_collects_bounded_history_without_publishing_until_return() {
     let mut visuals = configured_visuals();
-    collect_and_present(&mut visuals, &frame(1.0, -10.0), Duration::from_secs(1));
-    collect_and_present(
-        &mut visuals,
-        &frame(1.1, -20.0),
-        Duration::from_millis(1100),
-    );
+    present_level(&mut visuals, 1.0, -10.0);
+    present_level(&mut visuals, 1.1, -20.0);
     publish_analysis_views(&visuals, 1);
     let (retained, dimensions, capacity) = {
         let data = visuals.data.borrow();
@@ -327,19 +328,11 @@ fn appearance_changes_preserve_history_bucketing() {
     let mut visuals = configured_visuals();
     let mut config = Config::default();
     visuals.data.borrow_mut().resize_history(100);
-    collect_and_present(
-        &mut visuals,
-        &frame(10.010, -10.0),
-        Duration::from_secs_f64(10.010),
-    );
+    present_level(&mut visuals, 10.010, -10.0);
     config.visualization_background = "#202020".parse().unwrap();
     config.spectrogram_db_range = Some(100.0);
     visuals.configure_config(&config);
-    collect_and_present(
-        &mut visuals,
-        &frame(10.020, -60.0),
-        Duration::from_secs_f64(10.020),
-    );
+    present_level(&mut visuals, 10.020, -60.0);
     let data = visuals.data.borrow();
     assert_eq!(data.spectrogram.len, 1);
     assert_eq!(
@@ -355,11 +348,7 @@ fn valid_analysis_replaces_previous_input_error() {
     invalid.spectrum_db.pop();
     collect_and_present(&mut visuals, &invalid, invalid.sample_time);
     assert!(visuals.data.borrow().error.is_some());
-    collect_and_present(
-        &mut visuals,
-        &frame(1.1, -30.0),
-        Duration::from_secs_f64(1.1),
-    );
+    present_level(&mut visuals, 1.1, -30.0);
     let data = visuals.data.borrow();
     assert!(data.error.is_none());
     assert_eq!(data.latest_levels, vec![-30.0; 4]);
@@ -477,11 +466,7 @@ fn gpu_spectrum_continuous_signal_preserves_amplitude_and_plot_domain() {
                     spectrum_bar_layout: SpectrumBarLayout::Fixed { count: 4 },
                     ..Config::default()
                 });
-                collect_and_present(
-                    &mut visuals,
-                    &frame(1.0, level),
-                    Duration::from_secs_f64(1.0),
-                );
+                present_level(&mut visuals, 1.0, level);
                 let body = prepared_body(&visuals, 1, 100.0, 100.0).unwrap();
                 let gpui::GpuContent::Path { path, params } = body.content() else {
                     panic!("expected continuous spectrum path")
@@ -530,7 +515,7 @@ fn spectrum_move_reuses_local_body_and_peaks_for_every_style() {
                 spectrum_bar_layout: SpectrumBarLayout::Fixed { count: 4 },
                 ..Config::default()
             });
-            collect_and_present(&mut visuals, &frame(1.0, -30.0), Duration::from_secs(1));
+            present_level(&mut visuals, 1.0, -30.0);
             let plot = Bounds::new(point(px(13.25), px(21.5)), size(px(120.5), px(80.25)));
             let moved = Bounds::new(point(px(331.75), px(217.125)), plot.size);
             let mut data = visuals.data.borrow_mut();
@@ -664,11 +649,7 @@ fn gpu_spectrum_outline_preserves_nonoverlapping_edges_and_palette_domain() {
             spectrum_gap: 2.0,
             ..Config::default()
         });
-        collect_and_present(
-            &mut visuals,
-            &frame(1.0, height - 100.0),
-            Duration::from_secs_f64(1.0),
-        );
+        present_level(&mut visuals, 1.0, height - 100.0);
         let body = rectangle_frame(prepared_body(&visuals, 1, 100.0, 100.0));
         let gpui::GpuContent::Rectangles { rectangles, params } = body.content() else {
             unreachable!()
@@ -731,7 +712,7 @@ fn gpu_spectrum_layout_changes_publish_matching_bar_geometry() {
             spectrum_db_range: Some(100.0),
             ..Config::default()
         });
-        collect_and_present(&mut visuals, &frame(1.0, 0.0), Duration::from_secs(1));
+        present_level(&mut visuals, 1.0, 0.0);
         let body = rectangle_frame(prepared_body(&visuals, 1, 100.0, 100.0));
         let gpui::GpuContent::Rectangles { rectangles, .. } = body.content() else {
             unreachable!()
@@ -758,11 +739,7 @@ fn gpu_spectrum_preserves_nonzero_heights_and_led_partial_cells() {
                 spectrum_gap: 2.0,
                 ..Config::default()
             });
-            collect_and_present(
-                &mut visuals,
-                &frame(1.0, height - 100.0),
-                Duration::from_secs_f64(1.0),
-            );
+            present_level(&mut visuals, 1.0, height - 100.0);
             let body = prepared_body(&visuals, 1, 100.0, 100.0);
             if height == 0.0 {
                 assert!(body.is_none());
@@ -823,7 +800,7 @@ fn gpu_spectrum_dense_fractional_instances_stay_bounded() {
                 spectrum_interpolate: true,
                 ..Config::default()
             });
-            collect_and_present(&mut visuals, &frame(1.0, 0.0), Duration::from_secs_f64(1.0));
+            present_level(&mut visuals, 1.0, 0.0);
             let frame = rectangle_frame(prepared_body(&visuals, 1, width, 77.125));
             let gpui::GpuContent::Rectangles { rectangles, .. } = frame.content() else {
                 unreachable!()
@@ -856,26 +833,14 @@ fn spectrum_suspension_releases_working_data_but_retains_final_output() {
         spectrum_style: SpectrumStyle::Bars,
         ..Config::default()
     });
-    collect_and_present(
-        &mut visuals,
-        &frame(1.0, -30.0),
-        Duration::from_secs_f64(1.0),
-    );
+    present_level(&mut visuals, 1.0, -30.0);
     visuals.retain_spectrum_panels(&[]);
     visuals.set_spectrum_visible(false);
-    collect_and_present(
-        &mut visuals,
-        &frame(1.1, -60.0),
-        Duration::from_secs_f64(1.1),
-    );
+    present_level(&mut visuals, 1.1, -60.0);
     assert!(visuals.data.borrow().spectrum_render_range().is_none());
     visuals.set_spectrum_visible(true);
     assert!(visuals.data.borrow().spectrum_render_range().is_none());
-    collect_and_present(
-        &mut visuals,
-        &frame(1.2, -60.0),
-        Duration::from_secs_f64(1.2),
-    );
+    present_level(&mut visuals, 1.2, -60.0);
     let restored = rectangle_frame(prepared_body(&visuals, 1, 100.0, 100.0));
     let gpui::GpuContent::Rectangles { rectangles, .. } = restored.content() else {
         unreachable!()
@@ -908,11 +873,7 @@ fn gpu_spectrum_palette_failure_propagates_without_path_fallback() {
         spectrum_style: SpectrumStyle::Bars,
         ..Config::default()
     });
-    collect_and_present(
-        &mut visuals,
-        &frame(1.0, -30.0),
-        Duration::from_secs_f64(1.0),
-    );
+    present_level(&mut visuals, 1.0, -30.0);
     let lut = PaletteLut::new(VisualizationPalette::Deadbeef);
     lut.gpu_palette
         .set(Err("palette allocation failed".into()))
@@ -937,6 +898,13 @@ fn level_range(levels: &[f32]) -> Option<(f32, f32)> {
     }))
 }
 
+fn history_sample_times(data: &FrequencyState) -> impl Iterator<Item = Duration> + '_ {
+    data.spectrogram
+        .columns
+        .iter()
+        .filter_map(|column| column.sample_time)
+}
+
 fn history_snapshot(data: &FrequencyState) -> Vec<(Option<Duration>, Duration, Vec<f32>)> {
     data.spectrogram
         .columns
@@ -952,20 +920,22 @@ fn history_snapshot(data: &FrequencyState) -> Vec<(Option<Duration>, Duration, V
 }
 
 fn frame(time: f64, level: f32) -> AnalysisFrame {
+    let sample_time = Duration::from_secs_f64(time);
+    let config = Config::default();
     AnalysisFrame {
-        sequence: Duration::from_secs_f64(time).as_nanos() as u64,
+        sequence: sample_time.as_nanos() as u64,
         sample_rate: 48_000,
-        sample_time: Duration::from_secs_f64(time),
+        sample_time,
         spectrum_requested: true,
         frequencies_hz: vec![20.0, 200.0, 2000.0, 20_000.0],
         spectrum_db: vec![level; 4],
-        settings: Some(rivu_analysis::AnalysisSettings::from(&Config::default())),
+        settings: Some(rivu_analysis::AnalysisSettings::from(&config)),
         visualizer: rivu_analysis::VisualizerFrame {
             demand: rivu_analysis::VisualizerDemand {
                 spectrogram: true,
                 ..Default::default()
             },
-            spectrogram: vec![level; Config::default().analysis_fft_size as usize / 2].into(),
+            spectrogram: vec![level; config.analysis_fft_size as usize / 2].into(),
             ..Default::default()
         },
         generation: 1,
@@ -1000,11 +970,7 @@ fn playing_signal_invalidation_releases_final_bodies_and_peaks_without_a_source_
     let mut visuals = configured_visuals();
     let mut audio = frame(1.0, -10.0);
     collect_and_present(&mut visuals, &audio, audio.sample_time);
-    collect_and_present(
-        &mut visuals,
-        &frame(1.1, -20.0),
-        Duration::from_millis(1100),
-    );
+    present_level(&mut visuals, 1.1, -20.0);
     publish_analysis_views(&visuals, 1);
     let (body, tile) = {
         let data = visuals.data.borrow();
@@ -1038,11 +1004,7 @@ fn playing_signal_invalidation_releases_final_bodies_and_peaks_without_a_source_
 #[test]
 fn same_rate_seek_starts_new_bucket_and_resets_hold_and_smoothing() {
     let mut visuals = configured_visuals();
-    collect_and_present(
-        &mut visuals,
-        &frame(1.02, -10.0),
-        Duration::from_secs_f64(1.02),
-    );
+    present_level(&mut visuals, 1.02, -10.0);
     let mut next = frame(1.03, -60.0);
     next.generation = 2;
     collect_and_present(&mut visuals, &next, next.sample_time);
@@ -1078,17 +1040,9 @@ fn reconfigured_analysis_rejects_old_fft_and_window_frames() {
         },
     ] {
         let mut visuals = configured_visuals();
-        collect_and_present(
-            &mut visuals,
-            &frame(1.0, -10.0),
-            Duration::from_secs_f64(1.0),
-        );
+        present_level(&mut visuals, 1.0, -10.0);
         visuals.configure_config(&config);
-        collect_and_present(
-            &mut visuals,
-            &frame(2.0, -20.0),
-            Duration::from_secs_f64(2.0),
-        );
+        present_level(&mut visuals, 2.0, -20.0);
         assert!(visuals.data.borrow().latest_levels.is_empty());
         assert_eq!(visuals.data.borrow().spectrogram.len, 0);
         let mut fresh = frame(2.1, -60.0);
@@ -1098,11 +1052,7 @@ fn reconfigured_analysis_rejects_old_fft_and_window_frames() {
         collect_and_present(&mut visuals, &fresh, fresh.sample_time);
         assert_eq!(visuals.data.borrow().spectrum.peaks, vec![-60.0; 4]);
         let before = visuals.data.borrow().latest_sample_time;
-        collect_and_present(
-            &mut visuals,
-            &frame(2.2, -5.0),
-            Duration::from_secs_f64(2.2),
-        );
+        present_level(&mut visuals, 2.2, -5.0);
         assert_eq!(visuals.data.borrow().latest_sample_time, before);
     }
 }
@@ -1110,16 +1060,8 @@ fn reconfigured_analysis_rejects_old_fft_and_window_frames() {
 #[test]
 fn signal_switch_clears_history_and_rejects_stale_frames_but_eq_preserves_history() {
     let mut visuals = configured_visuals();
-    collect_and_present(
-        &mut visuals,
-        &frame(1.0, -10.0),
-        Duration::from_secs_f64(1.0),
-    );
-    collect_and_present(
-        &mut visuals,
-        &frame(1.1, -20.0),
-        Duration::from_secs_f64(1.1),
-    );
+    present_level(&mut visuals, 1.0, -10.0);
+    present_level(&mut visuals, 1.1, -20.0);
     assert_eq!(visuals.data.borrow().spectrogram.len, 2);
 
     let mut config = Config {
@@ -1137,11 +1079,7 @@ fn signal_switch_clears_history_and_rejects_stale_frames_but_eq_preserves_histor
         assert!(data.spectrum.smoothed_levels.is_empty());
         assert!(data.spectrum.mappings.is_empty());
     }
-    collect_and_present(
-        &mut visuals,
-        &frame(1.2, -5.0),
-        Duration::from_secs_f64(1.2),
-    );
+    present_level(&mut visuals, 1.2, -5.0);
     assert_eq!(visuals.data.borrow().spectrogram.len, 0);
     assert!(visuals.data.borrow().latest_levels.is_empty());
 
@@ -1183,13 +1121,7 @@ fn signal_switch_clears_history_and_rejects_stale_frames_but_eq_preserves_histor
 fn history_retains_requested_audio_duration_at_different_rates() {
     for fps in [5, 60] {
         let mut visuals = FrequencyViews::new();
-        visuals.retain_spectrogram_panels(&[1]);
-        visuals
-            .data
-            .borrow_mut()
-            .spectrogram
-            .panel_sizes
-            .insert(1, (4000, 100));
+        retain_spectrogram_panel(&mut visuals, (4000, 100));
         visuals.configure_config(&Config {
             analysis_rate_hz: fps,
             spectrogram_history_seconds: 60,
@@ -1205,28 +1137,26 @@ fn history_retains_requested_audio_duration_at_different_rates() {
         }
         let data = visuals.data.borrow();
         assert_eq!(data.spectrogram.len, history_column_count(60, fps));
-        let oldest = data
-            .spectrogram
-            .columns
-            .iter()
-            .filter_map(|column| column.sample_time)
-            .min()
-            .unwrap();
+        let oldest = history_sample_times(&data).min().unwrap();
         let newest = data.latest_sample_time.unwrap();
         assert!(newest - oldest >= Duration::from_secs(59));
         assert!(newest - oldest <= Duration::from_secs(60));
     }
 }
 
-fn configured_visuals() -> FrequencyViews {
-    let mut visuals = FrequencyViews::new();
+fn retain_spectrogram_panel(visuals: &mut FrequencyViews, size: (usize, usize)) {
     visuals.retain_spectrogram_panels(&[1]);
     visuals
         .data
         .borrow_mut()
         .spectrogram
         .panel_sizes
-        .insert(1, (400, 100));
+        .insert(1, size);
+}
+
+fn configured_visuals() -> FrequencyViews {
+    let mut visuals = FrequencyViews::new();
+    retain_spectrogram_panel(&mut visuals, (400, 100));
     visuals.configure_config(&Config::default());
     visuals
 }
@@ -1236,11 +1166,7 @@ fn spectrogram_history_requires_configured_demand_and_stops_when_removed() {
     let mut visuals = FrequencyViews::new();
     let mut config = Config::default();
     visuals.configure_config(&config);
-    collect_and_present(
-        &mut visuals,
-        &frame(1.0, -10.0),
-        Duration::from_secs_f64(1.0),
-    );
+    present_level(&mut visuals, 1.0, -10.0);
     assert_eq!(visuals.data.borrow().spectrogram.columns.capacity(), 0);
     assert_eq!(visuals.data.borrow().spectrum.peaks, vec![-10.0; 4]);
 
@@ -1252,18 +1178,10 @@ fn spectrogram_history_requires_configured_demand_and_stops_when_removed() {
         .panel_sizes
         .insert(2, (400, 100));
     visuals.configure_config(&config);
-    collect_and_present(
-        &mut visuals,
-        &frame(1.1, -20.0),
-        Duration::from_secs_f64(1.1),
-    );
+    present_level(&mut visuals, 1.1, -20.0);
     visuals.retain_spectrogram_panels(&[2]);
     assert_eq!(visuals.data.borrow().spectrogram.len, 1);
-    collect_and_present(
-        &mut visuals,
-        &frame(1.2, -30.0),
-        Duration::from_secs_f64(1.2),
-    );
+    present_level(&mut visuals, 1.2, -30.0);
     assert_eq!(visuals.data.borrow().spectrogram.len, 2);
     {
         let mut data = visuals.data.borrow_mut();
@@ -1277,11 +1195,7 @@ fn spectrogram_history_requires_configured_demand_and_stops_when_removed() {
     {
         config.analysis_rate_hz += 1;
         visuals.configure_config(&config);
-        collect_and_present(
-            &mut visuals,
-            &frame(2.0, -40.0),
-            Duration::from_secs_f64(2.0),
-        );
+        present_level(&mut visuals, 2.0, -40.0);
         let data = visuals.data.borrow();
         assert_eq!(data.spectrogram.columns.capacity(), 0);
         assert_eq!(data.spectrogram.heat_samples.capacity(), 0);
@@ -1296,17 +1210,9 @@ fn spectrogram_history_requires_configured_demand_and_stops_when_removed() {
     visuals.configure_config(&config);
     // A settings refresh can replay the current analysis publication.
     // It must not resurrect the last hidden frame as new history.
-    collect_and_present(
-        &mut visuals,
-        &frame(2.0, -40.0),
-        Duration::from_secs_f64(2.0),
-    );
+    present_level(&mut visuals, 2.0, -40.0);
     assert_eq!(visuals.data.borrow().spectrogram.len, 0);
-    collect_and_present(
-        &mut visuals,
-        &frame(3.0, -50.0),
-        Duration::from_secs_f64(3.0),
-    );
+    present_level(&mut visuals, 3.0, -50.0);
     let data = visuals.data.borrow();
     assert_eq!(data.spectrogram.len, 1);
     let newest = &data.spectrogram.columns[data.spectrogram.latest.unwrap()];
@@ -1317,17 +1223,9 @@ fn spectrogram_history_requires_configured_demand_and_stops_when_removed() {
 #[test]
 fn hidden_spectrum_preserves_history_and_resumes_with_latest_levels() {
     let mut visuals = configured_visuals();
-    collect_and_present(
-        &mut visuals,
-        &frame(1.0, -10.0),
-        Duration::from_secs_f64(1.0),
-    );
+    present_level(&mut visuals, 1.0, -10.0);
     visuals.set_spectrum_visible(false);
-    collect_and_present(
-        &mut visuals,
-        &frame(1.1, -60.0),
-        Duration::from_secs_f64(1.1),
-    );
+    present_level(&mut visuals, 1.1, -60.0);
     {
         let data = visuals.data.borrow();
         assert_eq!(data.spectrum.peaks.capacity(), 0);
@@ -1337,11 +1235,7 @@ fn hidden_spectrum_preserves_history_and_resumes_with_latest_levels() {
         assert_eq!(data.spectrogram.len, 2);
     }
     visuals.set_spectrum_visible(true);
-    collect_and_present(
-        &mut visuals,
-        &frame(1.1, -60.0),
-        Duration::from_secs_f64(1.1),
-    );
+    present_level(&mut visuals, 1.1, -60.0);
     let data = visuals.data.borrow();
     assert_eq!(data.spectrum.peaks, vec![-60.0; 4]);
     assert_eq!(data.spectrum.bar_levels, vec![-60.0; 4]);
@@ -1353,11 +1247,7 @@ fn hidden_spectrum_preserves_history_and_resumes_with_latest_levels() {
 fn hidden_frequency_shape_change_withholds_rendering_until_real_envelopes_return() {
     for count in [2, 8] {
         let mut visuals = configured_visuals();
-        collect_and_present(
-            &mut visuals,
-            &frame(1.0, -10.0),
-            Duration::from_secs_f64(1.0),
-        );
+        present_level(&mut visuals, 1.0, -10.0);
         visuals.set_spectrum_visible(false);
         let mut changed = frame(1.1, -60.0);
         changed.frequencies_hz = (0..count)
@@ -1401,11 +1291,7 @@ fn hidden_frequency_shape_change_withholds_rendering_until_real_envelopes_return
 #[test]
 fn differently_sized_spectrum_panels_keep_independent_bands_and_release_them() {
     let mut visuals = configured_visuals();
-    collect_and_present(
-        &mut visuals,
-        &frame(1.0, -30.0),
-        Duration::from_secs_f64(1.0),
-    );
+    present_level(&mut visuals, 1.0, -30.0);
     {
         let mut data = visuals.data.borrow_mut();
         let (_, _, low, high) = data.spectrum_render_range().unwrap();
@@ -1473,18 +1359,10 @@ fn disabled_views_drop_history_and_rebuild_only_after_enabling() {
         },
     ] {
         let mut visuals = configured_visuals();
-        collect_and_present(
-            &mut visuals,
-            &frame(1.0, -10.0),
-            Duration::from_secs_f64(1.0),
-        );
+        present_level(&mut visuals, 1.0, -10.0);
         visuals.set_enabled(false);
         visuals.configure_config(&config);
-        collect_and_present(
-            &mut visuals,
-            &frame(2.0, -20.0),
-            Duration::from_secs_f64(2.0),
-        );
+        present_level(&mut visuals, 2.0, -20.0);
         visuals.finish_prepaint();
         {
             let data = visuals.data.borrow();
@@ -1520,12 +1398,8 @@ fn spectrogram_publication_sampling_respects_panel_history_and_budget() {
             data.resize_history(columns);
             data.spectrogram.panel_height = height;
         }
-        collect_and_present(&mut visuals, &frame(1.0, -20.0), Duration::from_secs(1));
-        collect_and_present(
-            &mut visuals,
-            &frame(1.1, -20.0),
-            Duration::from_millis(1100),
-        );
+        present_level(&mut visuals, 1.0, -20.0);
+        present_level(&mut visuals, 1.1, -20.0);
         let mut data = visuals.data.borrow_mut();
         data.prepare_spectrogram_presentation(1).unwrap();
         let rows = data.spectrogram.sample_height;
@@ -1563,7 +1437,7 @@ fn spectrogram_publication_sampling_respects_panel_history_and_budget() {
 #[test]
 fn spectrogram_panels_share_assembly_and_scroll_without_rebuilding_tiles() {
     let mut visuals = configured_visuals();
-    collect_and_present(&mut visuals, &frame(1.0, -30.0), Duration::from_secs(1));
+    present_level(&mut visuals, 1.0, -30.0);
     collect_and_present(&mut visuals, &frame(1.1, -30.0), Duration::from_secs(1));
     let initial = {
         let mut data = visuals.data.borrow_mut();
@@ -1674,7 +1548,7 @@ fn spectrogram_rebuilds_only_written_tiles_across_ring_wrap() {
 fn spectrogram_assembly_tracks_interval_content_and_sampling_changes() {
     let mut visuals = configured_visuals();
     visuals.data.borrow_mut().resize_history(2);
-    collect_and_present(&mut visuals, &frame(1.0, -30.0), Duration::from_secs(1));
+    present_level(&mut visuals, 1.0, -30.0);
     let initial = {
         let mut data = visuals.data.borrow_mut();
         data.prepare_spectrogram_presentation(1).unwrap();
@@ -1738,7 +1612,7 @@ fn spectrogram_assembly_tracks_interval_content_and_sampling_changes() {
 #[test]
 fn empty_spectrogram_assembly_keeps_each_panels_retained_publication() {
     let mut visuals = configured_visuals();
-    collect_and_present(&mut visuals, &frame(1.0, -30.0), Duration::from_secs(1));
+    present_level(&mut visuals, 1.0, -30.0);
     let retained = {
         let mut data = visuals.data.borrow_mut();
         data.prepare_spectrogram_presentation(1).unwrap();
@@ -1769,7 +1643,7 @@ fn empty_spectrogram_assembly_keeps_each_panels_retained_publication() {
 #[test]
 fn combined_background_and_palette_change_recolors_shared_spectrogram_cache() {
     let mut visuals = configured_visuals();
-    collect_and_present(&mut visuals, &frame(1.0, -30.0), Duration::from_secs(1));
+    present_level(&mut visuals, 1.0, -30.0);
     publish_analysis_views(&visuals, 1);
     let previous = visuals.data.borrow().spectrogram.presentations[&1].clone();
     let config = Config {
@@ -2029,12 +1903,8 @@ fn appearance_configuration_only_revokes_affected_retained_view() {
     for &(name, change, revoke_spectrum, revoke_spectrogram) in cases {
         for disabled in [false, true] {
             let mut visuals = configured_visuals();
-            collect_and_present(&mut visuals, &frame(1.0, -10.0), Duration::from_secs(1));
-            collect_and_present(
-                &mut visuals,
-                &frame(1.1, -20.0),
-                Duration::from_millis(1100),
-            );
+            present_level(&mut visuals, 1.0, -10.0);
+            present_level(&mut visuals, 1.1, -20.0);
             publish_analysis_views(&visuals, 1);
             let (body, tile) = {
                 let data = visuals.data.borrow();
@@ -2099,12 +1969,8 @@ fn appearance_configuration_only_revokes_affected_retained_view() {
 fn palette_and_heat_mapping_changes_recolor_only_compatible_publications() {
     for disabled in [false, true] {
         let mut visuals = configured_visuals();
-        collect_and_present(&mut visuals, &frame(1.0, -10.0), Duration::from_secs(1));
-        collect_and_present(
-            &mut visuals,
-            &frame(1.1, -20.0),
-            Duration::from_millis(1100),
-        );
+        present_level(&mut visuals, 1.0, -10.0);
+        present_level(&mut visuals, 1.1, -20.0);
         publish_analysis_views(&visuals, 1);
         if disabled {
             visuals.set_enabled(false);
@@ -2134,12 +2000,8 @@ fn shared_palettes_recolor_retained_history_without_reanalysis_or_resampling() {
     for disabled in [false, true] {
         let mut visuals = configured_visuals();
         let mut config = Config::default();
-        collect_and_present(&mut visuals, &frame(1.0, -10.0), Duration::from_secs(1));
-        collect_and_present(
-            &mut visuals,
-            &frame(1.1, -20.0),
-            Duration::from_millis(1100),
-        );
+        present_level(&mut visuals, 1.0, -10.0);
+        present_level(&mut visuals, 1.1, -20.0);
         publish_analysis_views(&visuals, 1);
         publish_analysis_views(&visuals, 2);
         if disabled {
@@ -2275,12 +2137,8 @@ fn shared_palettes_recolor_retained_history_without_reanalysis_or_resampling() {
 fn rate_change_preserves_retained_views_and_live_spectrum_envelopes() {
     for disabled in [false, true] {
         let mut visuals = configured_visuals();
-        collect_and_present(&mut visuals, &frame(1.0, -10.0), Duration::from_secs(1));
-        collect_and_present(
-            &mut visuals,
-            &frame(1.1, -20.0),
-            Duration::from_millis(1100),
-        );
+        present_level(&mut visuals, 1.0, -10.0);
+        present_level(&mut visuals, 1.1, -20.0);
         publish_analysis_views(&visuals, 1);
         if disabled {
             visuals.set_enabled(false);
@@ -2324,16 +2182,8 @@ fn disabled_views_keep_only_final_output_until_fresh_drawable_publication() {
     let mut visuals = configured_visuals();
     let config = Config::default();
     visuals.configure_config(&config);
-    collect_and_present(
-        &mut visuals,
-        &frame(1.0, -10.0),
-        Duration::from_secs_f64(1.0),
-    );
-    collect_and_present(
-        &mut visuals,
-        &frame(1.1, -20.0),
-        Duration::from_secs_f64(1.1),
-    );
+    present_level(&mut visuals, 1.0, -10.0);
+    present_level(&mut visuals, 1.1, -20.0);
     publish_analysis_views(&visuals, 1);
     let (body, tile, peaks, placement) = {
         let data = visuals.data.borrow();
@@ -2360,7 +2210,7 @@ fn disabled_views_keep_only_final_output_until_fresh_drawable_publication() {
     visuals.retain_spectrogram_panels(&[]);
     visuals.set_enabled(false);
     visuals.set_enabled(false);
-    collect_and_present(&mut visuals, &frame(2.0, -60.0), Duration::from_secs(2));
+    present_level(&mut visuals, 2.0, -60.0);
     assert!(!visuals.animate(Duration::from_secs(2)));
     publish_analysis_views(&visuals, 1);
     {
@@ -2381,25 +2231,15 @@ fn disabled_views_keep_only_final_output_until_fresh_drawable_publication() {
     }
     visuals.set_enabled(true);
     visuals.set_spectrum_visible(true);
-    visuals.retain_spectrogram_panels(&[1]);
-    visuals
-        .data
-        .borrow_mut()
-        .spectrogram
-        .panel_sizes
-        .insert(1, (400, 100));
+    retain_spectrogram_panel(&mut visuals, (400, 100));
     assert!(visuals.configure_config(&config));
     publish_analysis_views(&visuals, 1);
     assert!(body.upgrade().is_some());
     assert!(tile.upgrade().is_some());
-    collect_and_present(&mut visuals, &frame(3.0, -60.0), Duration::from_secs(3));
+    present_level(&mut visuals, 3.0, -60.0);
     publish_analysis_views(&visuals, 1);
     assert!(body.upgrade().is_none());
-    collect_and_present(
-        &mut visuals,
-        &frame(3.1, -50.0),
-        Duration::from_secs_f64(3.1),
-    );
+    present_level(&mut visuals, 3.1, -50.0);
     publish_analysis_views(&visuals, 1);
     assert!(tile.upgrade().is_none());
     let data = visuals.data.borrow();
@@ -2413,12 +2253,8 @@ fn disabled_views_keep_only_final_output_until_fresh_drawable_publication() {
 #[test]
 fn inactive_tab_publications_survive_other_tabs_and_removed_panels_are_released() {
     let mut visuals = configured_visuals();
-    collect_and_present(&mut visuals, &frame(1.0, -10.0), Duration::from_secs(1));
-    collect_and_present(
-        &mut visuals,
-        &frame(1.1, -20.0),
-        Duration::from_secs_f64(1.1),
-    );
+    present_level(&mut visuals, 1.0, -10.0);
+    present_level(&mut visuals, 1.1, -20.0);
     publish_analysis_views(&visuals, 1);
     publish_analysis_views(&visuals, 2);
     let (body, tile) = {
@@ -2455,12 +2291,8 @@ fn inactive_tab_publications_survive_other_tabs_and_removed_panels_are_released(
 fn hidden_semantic_invalidation_clears_both_publications_without_restarting_work() {
     for explicit in [false, true] {
         let mut visuals = configured_visuals();
-        collect_and_present(&mut visuals, &frame(1.0, -10.0), Duration::from_secs(1));
-        collect_and_present(
-            &mut visuals,
-            &frame(1.1, -20.0),
-            Duration::from_secs_f64(1.1),
-        );
+        present_level(&mut visuals, 1.0, -10.0);
+        present_level(&mut visuals, 1.1, -20.0);
         publish_analysis_views(&visuals, 1);
         visuals.set_enabled(false);
         if explicit {
@@ -2484,29 +2316,15 @@ fn hidden_semantic_invalidation_clears_both_publications_without_restarting_work
 #[test]
 fn buckets_preserve_transients_without_contaminating_latest_spectrum() {
     let mut visuals = FrequencyViews::new();
-    visuals.retain_spectrogram_panels(&[1]);
-    visuals
-        .data
-        .borrow_mut()
-        .spectrogram
-        .panel_sizes
-        .insert(1, (1200, 100));
+    retain_spectrogram_panel(&mut visuals, (1200, 100));
     visuals.configure_config(&Config {
         spectrogram_history_seconds: 60,
         spectrum_peaks: false,
         ..Config::default()
     });
-    collect_and_present(
-        &mut visuals,
-        &frame(1.1, 12.0),
-        Duration::from_secs_f64(1.1),
-    );
+    present_level(&mut visuals, 1.1, 12.0);
     assert_eq!(visuals.data.borrow().spectrum.top_db, 12.0);
-    collect_and_present(
-        &mut visuals,
-        &frame(1.2, -50.0),
-        Duration::from_secs_f64(1.2),
-    );
+    present_level(&mut visuals, 1.2, -50.0);
     let data = visuals.data.borrow();
     assert_eq!(data.spectrogram.len, 2);
     assert!(
@@ -2522,16 +2340,8 @@ fn buckets_preserve_transients_without_contaminating_latest_spectrum() {
 #[test]
 fn history_preserves_gaps_and_stream_changes() {
     let mut visuals = configured_visuals();
-    collect_and_present(
-        &mut visuals,
-        &frame(1.0, -20.0),
-        Duration::from_secs_f64(1.0),
-    );
-    collect_and_present(
-        &mut visuals,
-        &frame(6.0, -30.0),
-        Duration::from_secs_f64(6.0),
-    );
+    present_level(&mut visuals, 1.0, -20.0);
+    present_level(&mut visuals, 6.0, -30.0);
     {
         let data = visuals.data.borrow();
         assert_eq!(data.spectrogram.len, 2);
@@ -2562,11 +2372,7 @@ fn common_range_changes_only_inherited_views_without_clearing_history() {
             let mut visuals = FrequencyViews::new();
             visuals.retain_spectrogram_panels(&[1]);
             visuals.configure_config(&config);
-            collect_and_present(
-                &mut visuals,
-                &frame(1.0, -30.0),
-                Duration::from_secs_f64(1.0),
-            );
+            present_level(&mut visuals, 1.0, -30.0);
 
             config.visualization_db_range = 100.0;
             visuals.configure_config(&config);
@@ -2590,11 +2396,7 @@ fn common_range_changes_only_inherited_views_without_clearing_history() {
 #[test]
 fn radial_range_override_does_not_invalidate_spectrum_or_spectrogram() {
     let mut visuals = configured_visuals();
-    collect_and_present(
-        &mut visuals,
-        &frame(1.0, -30.0),
-        Duration::from_secs_f64(1.0),
-    );
+    present_level(&mut visuals, 1.0, -30.0);
     visuals.configure_config(&Config {
         reactive_db_range: Some(40.0),
         ..Config::default()
@@ -2610,11 +2412,7 @@ fn radial_range_override_does_not_invalidate_spectrum_or_spectrogram() {
 #[test]
 fn per_panel_spectrogram_labels_change_geometry_without_resetting_history() {
     let mut visuals = configured_visuals();
-    collect_and_present(
-        &mut visuals,
-        &frame(1.0, -30.0),
-        Duration::from_secs_f64(1.0),
-    );
+    present_level(&mut visuals, 1.0, -30.0);
     let mut data = visuals.data.borrow_mut();
     let available = size(px(416.0), px(112.0));
     assert!(data.prepaint_panel_with_labels(1, FrequencyKind::Spectrogram, available, true));
@@ -2671,11 +2469,7 @@ fn history_columns_follow_width_and_rate() {
 fn multiple_panel_sizes_preserve_wide_history_across_frames() {
     let mut visuals = configured_visuals();
     for time in 1..=10 {
-        collect_and_present(
-            &mut visuals,
-            &frame(time as f64, -30.0),
-            Duration::from_secs_f64(time as f64),
-        );
+        present_level(&mut visuals, time as f64, -30.0);
     }
     let history_times = || {
         visuals
@@ -2768,11 +2562,7 @@ fn small_spectrogram_prepaint_preserves_cached_sibling_demand() {
             assert!(visuals.finish_prepaint());
             let measured = visuals.data.borrow().spectrogram.panel_sizes.clone();
             for time in 1..=5 {
-                collect_and_present(
-                    &mut visuals,
-                    &frame(time as f64, -30.0),
-                    Duration::from_secs_f64(time as f64),
-                );
+                present_level(&mut visuals, time as f64, -30.0);
             }
             assert!(!visuals.data.borrow_mut().prepaint_panel_with_labels(
                 shrinking_panel,
@@ -2852,11 +2642,7 @@ fn all_small_spectrogram_prepaint_keeps_minimum_history_and_restores_demand() {
     assert!(visuals.finish_prepaint());
     let measured = visuals.data.borrow().spectrogram.panel_sizes[&1];
     for time in 1..=5 {
-        collect_and_present(
-            &mut visuals,
-            &frame(time as f64, -30.0),
-            Duration::from_secs_f64(time as f64),
-        );
+        present_level(&mut visuals, time as f64, -30.0);
     }
     for (panel_id, available) in [
         (1, size(px(64.0), px(712.0))),
@@ -2877,19 +2663,11 @@ fn all_small_spectrogram_prepaint_keeps_minimum_history_and_restores_demand() {
         assert_eq!(data.spectrogram.panel_height, 0);
         assert_eq!(data.spectrogram.len, 2);
         assert_eq!(
-            data.spectrogram
-                .columns
-                .iter()
-                .filter_map(|column| column.sample_time)
-                .min(),
+            history_sample_times(&data).min(),
             Some(Duration::from_secs(4))
         );
         assert_eq!(
-            data.spectrogram
-                .columns
-                .iter()
-                .filter_map(|column| column.sample_time)
-                .max(),
+            history_sample_times(&data).max(),
             Some(Duration::from_secs(5))
         );
         data.spectrogram.columns.as_ptr()
@@ -2918,11 +2696,7 @@ fn all_small_spectrogram_prepaint_keeps_minimum_history_and_restores_demand() {
     ));
     assert!(visuals.finish_prepaint());
     assert!(!visuals.finish_prepaint());
-    collect_and_present(
-        &mut visuals,
-        &frame(6.0, -20.0),
-        Duration::from_secs_f64(6.0),
-    );
+    present_level(&mut visuals, 6.0, -20.0);
     let data = visuals.data.borrow();
     assert_eq!(data.spectrogram.panel_sizes.len(), 1);
     assert_eq!(data.spectrogram.panel_sizes[&1], measured);
@@ -2930,19 +2704,11 @@ fn all_small_spectrogram_prepaint_keeps_minimum_history_and_restores_demand() {
     assert_eq!(data.spectrogram.panel_height, measured.1);
     assert_eq!(data.spectrogram.len, 3);
     assert_eq!(
-        data.spectrogram
-            .columns
-            .iter()
-            .filter_map(|column| column.sample_time)
-            .min(),
+        history_sample_times(&data).min(),
         Some(Duration::from_secs(4))
     );
     assert_eq!(
-        data.spectrogram
-            .columns
-            .iter()
-            .filter_map(|column| column.sample_time)
-            .max(),
+        history_sample_times(&data).max(),
         Some(Duration::from_secs(6))
     );
 }
@@ -2961,11 +2727,7 @@ fn paused_history_window_changes_reproject_without_advancing_audio() {
         visuals.finish_prepaint();
         for tick in 0..=800 {
             let time = tick as f64 / 20.0;
-            collect_and_present(
-                &mut visuals,
-                &frame(time, -30.0),
-                Duration::from_secs_f64(time),
-            );
+            present_level(&mut visuals, time, -30.0);
         }
         let now = Duration::from_secs(40);
         let retained_start = Duration::from_secs(30);
@@ -3009,29 +2771,17 @@ fn paused_history_window_changes_reproject_without_advancing_audio() {
 fn shrinking_history_keeps_the_newest_columns() {
     let mut visuals = configured_visuals();
     for time in 1..=5 {
-        collect_and_present(
-            &mut visuals,
-            &frame(time as f64, -30.0),
-            Duration::from_secs_f64(time as f64),
-        );
+        present_level(&mut visuals, time as f64, -30.0);
     }
     let mut data = visuals.data.borrow_mut();
     data.resize_history(3);
     assert_eq!(data.spectrogram.len, 3);
     assert_eq!(
-        data.spectrogram
-            .columns
-            .iter()
-            .filter_map(|column| column.sample_time)
-            .min(),
+        history_sample_times(&data).min(),
         Some(Duration::from_secs(3))
     );
     assert_eq!(
-        data.spectrogram
-            .columns
-            .iter()
-            .filter_map(|column| column.sample_time)
-            .max(),
+        history_sample_times(&data).max(),
         Some(Duration::from_secs(5))
     );
 }
@@ -3108,7 +2858,7 @@ fn spectrum_release_survives_analysis_on_every_display_tick() {
                 }
             }
             // A fresh attack still takes effect immediately after release.
-            collect_and_present(&mut visuals, &frame(2.1, -5.0), Duration::from_millis(2100));
+            present_level(&mut visuals, 2.1, -5.0);
             let data = visuals.data.borrow();
             assert_eq!(data.spectrum.peaks, vec![-5.0; 4]);
             assert_eq!(data.spectrum.bar_levels, vec![-5.0; 4]);
@@ -3127,23 +2877,15 @@ fn spectrum_replacement_does_not_apply_new_target_to_elapsed_time() {
         spectrum_smoothing_ms: 1000,
         ..Config::default()
     });
-    collect_and_present(&mut visuals, &frame(1.0, -10.0), Duration::from_secs(1));
-    collect_and_present(
-        &mut visuals,
-        &frame(1.5, -80.0),
-        Duration::from_millis(1500),
-    );
+    present_level(&mut visuals, 1.0, -10.0);
+    present_level(&mut visuals, 1.5, -80.0);
     {
         let data = visuals.data.borrow();
         assert_eq!(data.spectrum.peaks, vec![-10.0; 4]);
         assert_eq!(data.spectrum.bar_levels, vec![-10.0; 4]);
         assert_eq!(data.spectrum.smoothed_levels, vec![-10.0; 4]);
     }
-    collect_and_present(
-        &mut visuals,
-        &frame(1.6, -80.0),
-        Duration::from_millis(1600),
-    );
+    present_level(&mut visuals, 1.6, -80.0);
     let data = visuals.data.borrow();
     for index in 0..4 {
         // Gravity follows the original hold deadline; smoothing follows
@@ -3392,8 +3134,8 @@ fn compact_history_reprojects_old_peaks_and_accepts_new_audio_after_row_budget_c
 #[test]
 fn startup_and_physical_resize_keep_the_same_audio_time_scale() {
     let mut visuals = configured_visuals();
-    collect_and_present(&mut visuals, &frame(0.1, -30.0), Duration::from_millis(100));
-    collect_and_present(&mut visuals, &frame(0.2, -30.0), Duration::from_millis(200));
+    present_level(&mut visuals, 0.1, -30.0);
+    present_level(&mut visuals, 0.2, -30.0);
     let mut data = visuals.data.borrow_mut();
     data.prepare_spectrogram_presentation(1).unwrap();
     let before = data.spectrogram.presentations[&1].layers[0].0;
@@ -3452,11 +3194,7 @@ fn narrowing_history_coalesces_dense_buckets_without_losing_early_transients() {
     for tick in 0..=400 {
         let time = tick as f64 / 20.0;
         let level = if tick == 20 { -3.0 } else { -80.0 };
-        collect_and_present(
-            &mut visuals,
-            &frame(time, level),
-            Duration::from_secs_f64(time),
-        );
+        present_level(&mut visuals, time, level);
     }
     let mut data = visuals.data.borrow_mut();
     data.resize_history(3);
@@ -3470,11 +3208,7 @@ fn narrowing_history_coalesces_dense_buckets_without_losing_early_transients() {
         Some(Duration::ZERO)
     );
     assert_eq!(
-        data.spectrogram
-            .columns
-            .iter()
-            .filter_map(|column| column.sample_time)
-            .max(),
+        history_sample_times(&data).max(),
         Some(Duration::from_secs(20))
     );
     assert!(

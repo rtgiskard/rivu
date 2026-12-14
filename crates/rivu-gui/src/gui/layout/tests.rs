@@ -278,6 +278,19 @@ fn tabs(id: u64, kind: &str) -> Node {
     }
 }
 
+fn horizontal_layout(next_id: u64, kinds: &[&str], boundaries: &[f64]) -> Layout {
+    let children = kinds
+        .iter()
+        .enumerate()
+        .map(|(i, kind)| tabs(2 + 2 * i as u64, kind))
+        .collect();
+    Layout {
+        next_id,
+        locked: false,
+        root: Some(split(1, Axis::Horizontal, children, boundaries)),
+    }
+}
+
 fn split(id: u64, axis: Axis, children: Vec<Node>, boundaries: &[f64]) -> Node {
     Node::Split {
         id,
@@ -513,16 +526,7 @@ fn removal_collapses_and_affinely_flattens_without_quantization() {
 
 #[test]
 fn deletion_gives_span_to_following_or_preceding_last_without_moving_other_boundaries() {
-    let original = Layout {
-        next_id: 20,
-        locked: false,
-        root: Some(split(
-            1,
-            Axis::Horizontal,
-            vec![tabs(2, "a"), tabs(4, "b"), tabs(6, "c"), tabs(8, "d")],
-            &[0.1, 0.3, 0.7],
-        )),
-    };
+    let original = horizontal_layout(20, &["a", "b", "c", "d"], &[0.1, 0.3, 0.7]);
     for (panel, expected) in [
         (3, vec![0.3, 0.7]),
         (5, vec![0.1, 0.7]),
@@ -535,16 +539,7 @@ fn deletion_gives_span_to_following_or_preceding_last_without_moving_other_bound
         assert_eq!(layout.next_id, original.next_id);
         layout.validate().unwrap();
     }
-    let mut equal = Layout {
-        root: Some(split(
-            1,
-            Axis::Horizontal,
-            vec![tabs(2, "a"), tabs(4, "b"), tabs(6, "c")],
-            &[],
-        )),
-        ..empty()
-    };
-    equal.next_id = 8;
+    let mut equal = horizontal_layout(8, &["a", "b", "c"], &[]);
     assert!(equal.remove(5));
     assert_eq!(boundaries(&equal), &[1.0 / 3.0]);
     equal.validate().unwrap();
@@ -552,16 +547,7 @@ fn deletion_gives_span_to_following_or_preceding_last_without_moving_other_bound
 
 #[test]
 fn boundary_resize_is_absolute_and_rejected_edits_are_exact_noops() {
-    let mut layout = Layout {
-        next_id: 20,
-        locked: false,
-        root: Some(split(
-            1,
-            Axis::Horizontal,
-            vec![tabs(2, "a"), tabs(4, "b"), tabs(6, "c"), tabs(8, "d")],
-            &[0.1, 0.3, 0.7],
-        )),
-    };
+    let mut layout = horizontal_layout(20, &["a", "b", "c", "d"], &[0.1, 0.3, 0.7]);
     assert!(layout.set_boundary(1, 1, 0.25));
     assert_eq!(boundaries(&layout), &[0.1, 0.25, 0.7]);
     assert_eq!(layout.next_id, 20);
@@ -797,16 +783,7 @@ fn invalid_runtime_boundaries_never_replace_saved_bytes() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("layout.json");
     let mut set = LayoutSet::default();
-    *set.current_mut() = Layout {
-        next_id: 8,
-        locked: false,
-        root: Some(split(
-            1,
-            Axis::Horizontal,
-            vec![tabs(2, "a"), tabs(4, "b"), tabs(6, "c")],
-            &[0.2, 0.7],
-        )),
-    };
+    *set.current_mut() = horizontal_layout(8, &["a", "b", "c"], &[0.2, 0.7]);
     set.save(&path).unwrap();
     let previous = fs::read(&path).unwrap();
     for invalid in [
@@ -861,16 +838,7 @@ fn more_than_1024_equal_siblings_persist_without_a_sibling_limit() {
 
 #[test]
 fn equal_boundaries_materialize_only_for_valid_edits() {
-    let mut layout = Layout {
-        next_id: 20,
-        locked: false,
-        root: Some(split(
-            1,
-            Axis::Horizontal,
-            vec![tabs(2, "a"), tabs(4, "b"), tabs(6, "c")],
-            &[],
-        )),
-    };
+    let mut layout = horizontal_layout(20, &["a", "b", "c"], &[]);
     let before = layout.clone();
     assert!(!layout.set_boundary(1, 0, 2.0 / 3.0));
     assert_eq!(layout, before);
@@ -884,16 +852,7 @@ fn equal_boundaries_materialize_only_for_valid_edits() {
 #[test]
 fn unrepresentable_flattening_rejects_structural_edits_with_exact_rollback() {
     let upper = f64::from_bits(0.5_f64.to_bits() + 1);
-    let mut docking = Layout {
-        next_id: 20,
-        locked: false,
-        root: Some(split(
-            1,
-            Axis::Horizontal,
-            vec![tabs(2, "left"), tabs(4, "target"), tabs(6, "right")],
-            &[0.5, upper],
-        )),
-    };
+    let mut docking = horizontal_layout(20, &["left", "target", "right"], &[0.5, upper]);
     let incoming = docking.add("incoming", Some(4));
     let before = docking.clone();
     assert!(!docking.move_panel(incoming, 4, Edge::Right, None));

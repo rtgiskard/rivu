@@ -1,6 +1,40 @@
 use super::*;
 use std::time::Duration;
 
+fn open_panel(
+    owner: &Entity<ArtworkRuntime>,
+    cx: &mut gpui::TestAppContext,
+) -> gpui::WindowHandle<ArtworkPanel> {
+    let owner = owner.clone();
+    cx.open_window(size(px(320.), px(320.)), move |_, cx| {
+        ArtworkPanel::new(2, owner, cx)
+    })
+}
+
+fn paused_rotating_panel()
+-> impl Fn(&mut ArtworkRuntime, &Track, bool, &mut Context<ArtworkRuntime>) {
+    let config = ConfigSettings::default();
+    let panels = panel_demand(
+        1,
+        2,
+        false,
+        ArtworkOptions {
+            mode: ArtworkMode::Rotating,
+            ..(&config).into()
+        },
+    );
+    move |owner, track, visible, cx| {
+        owner.sync(
+            Some(track),
+            PlaybackStatus::Paused,
+            &config,
+            &panels,
+            visible,
+            cx,
+        );
+    }
+}
+
 fn runtime(manager: Arc<ArtworkManager>, cx: &mut gpui::TestAppContext) -> Entity<ArtworkRuntime> {
     cx.update(|cx| {
         let default = cx.new(|cx| DefaultArtwork::new(&Localizer::new("en"), cx));
@@ -44,61 +78,25 @@ fn panel_demand(
 
 #[gpui::test]
 fn hidden_image_release_preserves_panel_and_rotation_on_reveal(cx: &mut gpui::TestAppContext) {
-    cx.update(|cx| {
-        crate::gui::appearance::theme::set_theme(rivu_presentation::theme::Theme::default(), cx);
-        crate::gui::appearance::fonts::publish(&gpui::font("sans-serif"), 12, cx);
-    });
+    crate::gui::init_panel_appearance(cx);
 
     let directory = tempfile::tempdir().unwrap();
     let track = rivu_protocol::test_support::artwork_track(directory.path().join("track.wav"));
     let manager = Arc::new(ArtworkManager::new(directory.path()));
     assert!(manager.load(crate::artwork_source(&track)).is_none());
-    let config = ConfigSettings::default();
-    let panels = panel_demand(
-        1,
-        2,
-        false,
-        ArtworkOptions {
-            mode: ArtworkMode::Rotating,
-            ..(&config).into()
-        },
-    );
+    let sync = paused_rotating_panel();
     let owner = runtime(manager, cx);
     owner.update(cx, |owner, cx| {
-        owner.sync(
-            Some(&track),
-            PlaybackStatus::Paused,
-            &config,
-            &panels,
-            true,
-            cx,
-        );
+        sync(owner, &track, true, cx);
         owner.instances.get_mut(&2).unwrap().rotation.angle = 0.75;
     });
-    let window = cx.open_window(size(px(320.), px(320.)), {
-        let owner = owner.clone();
-        move |_, cx| ArtworkPanel::new(2, owner, cx)
-    });
+    let window = open_panel(&owner, cx);
     cx.update_window(window.into(), |_, window, cx| {
         window.draw(cx).clear(cx);
         owner.update(cx, |owner, cx| {
-            owner.sync(
-                Some(&track),
-                PlaybackStatus::Paused,
-                &config,
-                &panels,
-                false,
-                cx,
-            );
+            sync(owner, &track, false, cx);
             owner.release_all_images(window, cx);
-            owner.sync(
-                Some(&track),
-                PlaybackStatus::Paused,
-                &config,
-                &panels,
-                true,
-                cx,
-            );
+            sync(owner, &track, true, cx);
             let instance = &owner.instances[&2];
             assert!(instance.visible);
             assert!(instance.panel.as_ref().unwrap().upgrade().is_some());
@@ -111,10 +109,7 @@ fn hidden_image_release_preserves_panel_and_rotation_on_reveal(cx: &mut gpui::Te
 
 #[gpui::test]
 fn panel_composes_a_default_cover_after_terminal_decode_failure(cx: &mut gpui::TestAppContext) {
-    cx.update(|cx| {
-        crate::gui::appearance::theme::set_theme(rivu_presentation::theme::Theme::default(), cx);
-        crate::gui::appearance::fonts::publish(&gpui::font("sans-serif"), 12, cx);
-    });
+    crate::gui::init_panel_appearance(cx);
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("broken-animation.wav");
     let bytes = crate::gui::artwork::gif_with_corrupt_second_frame();
@@ -143,12 +138,7 @@ fn panel_composes_a_default_cover_after_terminal_decode_failure(cx: &mut gpui::T
             cx,
         )
     });
-    let handle = cx
-        .open_window(size(px(320.), px(320.)), {
-            let owner = owner.clone();
-            move |_, cx| ArtworkPanel::new(2, owner, cx)
-        })
-        .into();
+    let handle = open_panel(&owner, cx).into();
     cx.update_window(handle, |_, window, cx| window.draw(cx).clear(cx))
         .unwrap();
     cx.run_until_parked();
@@ -207,29 +197,7 @@ fn relocation_replaces_display_without_resetting_rotation(cx: &mut gpui::TestApp
     let old = manager.load(crate::artwork_source(&original)).unwrap();
     let new = manager.load(crate::artwork_source(&relocated)).unwrap();
     assert_ne!(old, new);
-    let config = ConfigSettings::default();
-    let panels = panel_demand(
-        1,
-        2,
-        false,
-        ArtworkOptions {
-            mode: ArtworkMode::Rotating,
-            ..(&config).into()
-        },
-    );
-    let sync = |owner: &mut ArtworkRuntime,
-                track: &Track,
-                visible: bool,
-                cx: &mut Context<ArtworkRuntime>| {
-        owner.sync(
-            Some(track),
-            PlaybackStatus::Paused,
-            &config,
-            &panels,
-            visible,
-            cx,
-        );
-    };
+    let sync = paused_rotating_panel();
     let owner = runtime(manager, cx);
     owner.update(cx, |owner, cx| {
         sync(owner, &original, true, cx);

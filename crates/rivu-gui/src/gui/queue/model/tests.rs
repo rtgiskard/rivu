@@ -141,6 +141,21 @@ fn revisions(queue: u64) -> QueryRevisions {
         ..QueryRevisions::default()
     }
 }
+fn load_repeated_track(queue: &mut QueueBrowser) {
+    queue.rows.begin(0, 20);
+    queue.rows.accept(Page {
+        total: 3,
+        rows: vec![row(10, 0), row(11, 1), row(12, 2)],
+    });
+}
+
+fn page_failure(revision: u64, message: &str) -> rivu_protocol::response::QueryResponse {
+    rivu_protocol::response::QueryResponse {
+        revisions: revisions(revision),
+        result: Err(rivu_protocol::response::QueryError::Message(message.into())),
+    }
+}
+
 fn queue(revision: u64) -> QueueBrowser {
     let mut queue = QueueBrowser::default();
     queue.sync(revisions(revision), 200_000, Instant::now());
@@ -165,11 +180,7 @@ fn identity(id: u64, position: usize) -> QueueIdentity {
 #[test]
 fn operation_snapshot_preserves_occurrences_and_rejects_stale_sources() {
     let mut queue = queue(7);
-    queue.rows.begin(0, 20);
-    queue.rows.accept(Page {
-        total: 3,
-        rows: vec![row(10, 0), row(11, 1), row(12, 2)],
-    });
+    load_repeated_track(&mut queue);
     let now = Instant::now();
     queue.select(identity(12, 2), false);
     queue.select(identity(10, 0), true);
@@ -192,11 +203,7 @@ fn operation_snapshot_preserves_occurrences_and_rejects_stale_sources() {
 #[test]
 fn retained_queue_rows_never_authorize_old_positional_operations() {
     let mut queue = queue(7);
-    queue.rows.begin(0, 20);
-    queue.rows.accept(Page {
-        total: 3,
-        rows: vec![row(10, 0), row(11, 1), row(12, 2)],
-    });
+    load_repeated_track(&mut queue);
     let now = Instant::now();
     assert!(queue.sync(revisions(8), 3, now));
     assert!(queue.rows.get(1).is_none());
@@ -245,11 +252,7 @@ fn row_value_refresh_keeps_operation_rows_until_structure_changes() {
     use rivu_protocol::response::{QueryResponse, ViewResponse};
     let mut queue = queue(7);
     queue.page_size = 20;
-    queue.rows.begin(0, 20);
-    queue.rows.accept(Page {
-        total: 3,
-        rows: vec![row(10, 0), row(11, 1), row(12, 2)],
-    });
+    load_repeated_track(&mut queue);
     queue.select(identity(12, 2), false);
     queue.select(identity(10, 0), true);
     let group = [identity(10, 0), identity(12, 2)];
@@ -438,12 +441,7 @@ fn timeout_page_publishes_failure_without_releasing_replacement_gate() {
     queue.accept_page(
         &request,
         generation,
-        rivu_protocol::response::QueryResponse {
-            revisions: revisions(7),
-            result: Err(rivu_protocol::response::QueryError::Message(
-                "timeout".into(),
-            )),
-        },
+        page_failure(7, "timeout"),
         || unreachable!(),
     );
     assert!(queue.page_worker);
@@ -460,12 +458,7 @@ fn timeout_page_publishes_failure_without_releasing_replacement_gate() {
     queue.accept_page(
         &request,
         generation,
-        rivu_protocol::response::QueryResponse {
-            revisions: revisions(7),
-            result: Err(rivu_protocol::response::QueryError::Message(
-                "obsolete".into(),
-            )),
-        },
+        page_failure(7, "obsolete"),
         || unreachable!(),
     );
     assert!(queue.rows.error(0).is_none());
@@ -910,12 +903,7 @@ fn page_failure_waits_for_explicit_retry() {
     queue.accept_page(
         &query,
         generation,
-        rivu_protocol::response::QueryResponse {
-            revisions: revisions(7),
-            result: Err(rivu_protocol::response::QueryError::Message(
-                "offline".into(),
-            )),
-        },
+        page_failure(7, "offline"),
         || unreachable!(),
     );
     for _ in 0..3 {

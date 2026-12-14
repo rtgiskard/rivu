@@ -297,6 +297,18 @@ mod tests {
 
     use super::*;
 
+    fn start_read(root: &str) -> (RootStats, Read) {
+        let mut stats = RootStats::default();
+        stats.sync(&[root.into()], 1, Instant::now());
+        let read = stats.prepare().unwrap();
+        (stats, read)
+    }
+
+    fn load_next(stats: &mut RootStats, revision: u64, total: usize) {
+        let read = stats.prepare().unwrap();
+        complete_ok(stats, read, revision, total);
+    }
+
     fn response(read: &Read, revision: u64, total: usize) -> QueryResponse {
         let Query::LibraryRootStats { roots } = &read.query else {
             unreachable!()
@@ -371,15 +383,12 @@ mod tests {
 
     #[test]
     fn root_stats_fences_removed_roots_revisions_and_closed_sessions() {
-        let mut stats = RootStats::default();
-        stats.sync(&["/music".into()], 1, Instant::now());
-        let read = stats.prepare().unwrap();
+        let (mut stats, read) = start_read("/music");
         stats.sync(&["/replacement".into()], 2, Instant::now());
         assert!(stats.prepare().is_none());
         complete_ok(&mut stats, read, 1, 99);
         assert!(stats.values.is_empty());
-        let read = stats.prepare().unwrap();
-        complete_ok(&mut stats, read, 2, 3);
+        load_next(&mut stats, 2, 3);
         assert_eq!(stats.values[Path::new("/replacement")].total, 3);
         stats.sync(&["/replacement".into()], 3, Instant::now());
         let read = stats.prepare().unwrap();
@@ -396,8 +405,7 @@ mod tests {
             .map(|id| PathBuf::from(format!("/root/{id}")))
             .collect::<Vec<_>>();
         stats.sync(&roots, 1, Instant::now());
-        let read = stats.prepare().unwrap();
-        complete_ok(&mut stats, read, 1, 1);
+        load_next(&mut stats, 1, 1);
         assert_eq!(stats.values.len(), MAX_QUERY_ROWS);
         let read = stats.prepare().unwrap();
         stats.fail(&read, "Timed out".into());
@@ -412,9 +420,7 @@ mod tests {
 
     #[test]
     fn root_stats_distinguishes_zero_failure_and_reopen() {
-        let mut stats = RootStats::default();
-        stats.sync(&["/empty".into()], 1, Instant::now());
-        let read = stats.prepare().unwrap();
+        let (mut stats, read) = start_read("/empty");
         complete_ok(&mut stats, read, 1, 0);
         assert_eq!(stats.values[Path::new("/empty")].total, 0);
         assert!(stats.blocked.is_none());
@@ -462,10 +468,8 @@ mod tests {
                     stats.sync(&roots, 8, Instant::now());
                     8
                 };
-                let next = stats.prepare().unwrap();
-                let loaded = response(&next, revision, 3);
-                stats.complete(next, loaded);
-                assert_eq!(stats.values[std::path::Path::new("/music")].total, 3);
+                load_next(&mut stats, revision, 3);
+                assert_eq!(stats.values[Path::new("/music")].total, 3);
                 assert!(stats.prepare().is_none());
                 assert!(stats.blocked.is_none());
             }
@@ -474,9 +478,7 @@ mod tests {
 
     #[test]
     fn root_stats_reject_worker_revisions_and_busy_failures() {
-        let mut stats = RootStats::default();
-        stats.sync(&["/music".into()], 1, Instant::now());
-        let read = stats.prepare().unwrap();
+        let (mut stats, read) = start_read("/music");
         complete_ok(&mut stats, read, 2, 99);
         assert!(stats.values.is_empty());
         assert!(matches!(stats.blocked, Some(StatsBlock::Retired)));
@@ -502,9 +504,7 @@ mod tests {
 
     #[test]
     fn root_stats_reject_wrong_root_identity_with_current_revision() {
-        let mut stats = RootStats::default();
-        stats.sync(&["/music".into()], 1, Instant::now());
-        let read = stats.prepare().unwrap();
+        let (mut stats, read) = start_read("/music");
         let mut invalid = response(&read, 1, 10);
         let Ok(ViewResponse::LibraryRootStats(values)) = &mut invalid.result else {
             unreachable!()
@@ -517,9 +517,7 @@ mod tests {
 
     #[test]
     fn root_stats_retry_waits_for_physical_worker_and_rejects_its_late_result() {
-        let mut stats = RootStats::default();
-        stats.sync(&["/music".into()], 1, Instant::now());
-        let read = stats.prepare().unwrap();
+        let (mut stats, read) = start_read("/music");
         stats.fail(&read, "Timed out".into());
         stats.retry(Instant::now());
         assert!(stats.blocked.is_none());
@@ -527,8 +525,7 @@ mod tests {
         assert!(stats.prepare().is_none());
         complete_ok(&mut stats, read, 1, 99);
         assert!(stats.values.is_empty());
-        let read = stats.prepare().unwrap();
-        complete_ok(&mut stats, read, 1, 3);
+        load_next(&mut stats, 1, 3);
         assert_eq!(stats.values[Path::new("/music")].total, 3);
     }
     #[test]
@@ -539,8 +536,7 @@ mod tests {
         let roots = vec![PathBuf::from("/music")];
         let start = Instant::now();
         stats.sync(&roots, 1, start);
-        let read = stats.prepare().unwrap();
-        complete_ok(&mut stats, read, 1, 3);
+        load_next(&mut stats, 1, 3);
         stats.sync(&roots, 2, start);
         let read = stats.prepare().unwrap();
         let deadline = stats.retention.deadline();
@@ -568,8 +564,7 @@ mod tests {
         assert!(stats.in_flight.pending());
         complete_ok(&mut stats, read, 2, 99);
         assert!(stats.values.is_empty());
-        let read = stats.prepare().unwrap();
-        complete_ok(&mut stats, read, 3, 4);
+        load_next(&mut stats, 3, 4);
         assert_eq!(
             stats
                 .visible_value(Path::new("/music"), start + Duration::from_secs(1))
@@ -594,8 +589,7 @@ mod tests {
         stats.sync(&roots, 2, start);
         assert!(stats.expire(deadline));
         assert!(stats.values.is_empty());
-        let read = stats.prepare().unwrap();
-        complete_ok(&mut stats, read, 2, 4);
+        load_next(&mut stats, 2, 4);
         assert_eq!(stats.visible_value(&roots[0], deadline).unwrap().total, 4);
         assert_eq!(stats.next, MAX_QUERY_ROWS);
         stats.sync(&roots, 3, deadline);
@@ -619,16 +613,13 @@ mod tests {
         let roots = vec![PathBuf::from("/music")];
         let now = Instant::now();
         stats.sync(&roots, 1, now);
-        let read = stats.prepare().unwrap();
-        complete_ok(&mut stats, read, 1, 3);
+        load_next(&mut stats, 1, 3);
         stats.sync(&roots, 2, now);
-        let read = stats.prepare().unwrap();
-        complete_ok(&mut stats, read, 2, 3);
+        load_next(&mut stats, 2, 3);
         assert_eq!(stats.values[Path::new("/music")].total, 3);
         assert!(stats.retention.deadline().is_none());
         stats.sync(&roots, 3, now);
-        let read = stats.prepare().unwrap();
-        complete_ok(&mut stats, read, 3, 4);
+        load_next(&mut stats, 3, 4);
         assert_eq!(stats.values[Path::new("/music")].total, 4);
         stats.sync(&[PathBuf::from("/other")], 3, now);
         assert!(stats.values.is_empty());
@@ -642,8 +633,7 @@ mod tests {
             let roots = vec![PathBuf::from("/music")];
             let now = cx.background_executor().now();
             this.root_stats.sync(&roots, 1, now);
-            let read = this.root_stats.prepare().unwrap();
-            complete_ok(&mut this.root_stats, read, 1, 3);
+            load_next(&mut this.root_stats, 1, 3);
             this.root_stats.sync(&roots, 2, now);
             let _hung_reader = this.root_stats.prepare().unwrap();
             this.schedule_library_stats_expiry(cx);

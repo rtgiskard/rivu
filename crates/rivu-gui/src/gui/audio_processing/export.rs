@@ -1119,13 +1119,49 @@ impl AudioProcessing {
 mod tests {
     use super::test_support::{click, draw};
     use super::*;
+    use crate::test_support::CoreRuntime;
     use core::prelude::v1::test;
+
+    fn fixture(
+        cx: &mut TestAppContext,
+    ) -> (tempfile::TempDir, CoreRuntime, Entity<AudioProcessing>) {
+        cx.executor().allow_parking();
+        cx.update(Input::init);
+        test_support::owner(cx, test_support::config())
+    }
+
+    fn set_wav_track(this: &mut AudioProcessing) {
+        let state = Rc::make_mut(&mut this.state);
+        let mut track = rivu_protocol::test_support::artwork_track("source.wav".into());
+        track.id = 7;
+        state.current_track = Some(Arc::new(track));
+        state.system.export_formats = Some(vec![AudioExportFormat::Wav]);
+    }
+
+    fn open_export_window(
+        cx: &mut TestAppContext,
+        owner: &Entity<AudioProcessing>,
+    ) -> AnyWindowHandle {
+        let window = cx.open_window(size(px(1200.), px(1000.)), {
+            let owner = owner.clone();
+            move |_, _| ExportWindow(owner)
+        });
+        let handle = window.into();
+        draw(cx, handle);
+        handle
+    }
+
+    #[track_caller]
+    fn take_export(this: &mut AudioProcessing, message: &str) -> AudioExportRequest {
+        let Command::AudioExport { request } = this.commands.pop_front().unwrap().command else {
+            panic!("{message}");
+        };
+        request
+    }
 
     #[gpui::test]
     fn export_pins_track_and_explicit_eq_without_following_playback(cx: &mut TestAppContext) {
-        cx.executor().allow_parking();
-        cx.update(Input::init);
-        let (_directory, _runtime, owner) = test_support::owner(cx, test_support::config());
+        let (_directory, _runtime, owner) = fixture(cx);
         owner.update(cx, |this, cx| {
             this.command_active = true;
             let mut track = rivu_protocol::test_support::artwork_track("source.wav".into());
@@ -1150,26 +1186,17 @@ mod tests {
             assert!(request.encoding.sample_rate.is_none());
             assert!(request.encoding.channels.is_none());
             this.start_export(cx);
-            let Command::AudioExport { request } = this.commands.pop_front().unwrap().command
-            else {
-                panic!("expected an export request");
-            };
+            let request = take_export(this, "expected an export request");
             assert_eq!(request.source, AudioExportSource::Original { track_id: 41 });
         });
     }
 
     #[gpui::test]
     fn graph_export_captures_port_revision_and_does_not_add_monitor_eq(cx: &mut TestAppContext) {
-        cx.executor().allow_parking();
-        cx.update(Input::init);
-        let (_directory, _runtime, owner) = test_support::owner(cx, test_support::config());
+        let (_directory, _runtime, owner) = fixture(cx);
         owner.update(cx, |this, cx| {
             this.command_active = true;
-            let mut track = rivu_protocol::test_support::artwork_track("source.wav".into());
-            track.id = 7;
-            Rc::make_mut(&mut this.state).current_track = Some(Arc::new(track));
-            Rc::make_mut(&mut this.state).system.export_formats =
-                Some(vec![AudioExportFormat::Wav]);
+            set_wav_track(this);
             let target = GraphPort { node: 3, port: 1 };
             this.show_export(cx);
             this.export.source = Source::Graph(target);
@@ -1203,9 +1230,7 @@ mod tests {
 
     #[gpui::test]
     fn encoder_discovery_recovers_after_queue_rejection(cx: &mut TestAppContext) {
-        cx.executor().allow_parking();
-        cx.update(Input::init);
-        let (_directory, _runtime, owner) = test_support::owner(cx, test_support::config());
+        let (_directory, _runtime, owner) = fixture(cx);
         owner.update(cx, |this, cx| {
             this.command_active = true;
             Rc::make_mut(&mut this.state).current_track = Some(Arc::new(
@@ -1244,10 +1269,7 @@ mod tests {
                 Some(vec![AudioExportFormat::Wav, AudioExportFormat::Mp3]);
             this.start_export(cx);
             assert_eq!(this.commands.len(), 1);
-            let Command::AudioExport { request } = this.commands.pop_front().unwrap().command
-            else {
-                panic!("publishing MP3 support should admit the same draft");
-            };
+            let request = take_export(this, "publishing MP3 support should admit the same draft");
             assert_eq!(request, draft);
         });
     }
@@ -1263,16 +1285,11 @@ mod tests {
 
     #[gpui::test]
     fn graph_export_accepts_selected_port_without_output_node(cx: &mut TestAppContext) {
-        cx.executor().allow_parking();
-        cx.update(Input::init);
-        let (_directory, _runtime, owner) = test_support::owner(cx, test_support::config());
+        let (_directory, _runtime, owner) = fixture(cx);
         let target = GraphPort { node: 2, port: 1 };
         owner.update(cx, |this, cx| {
+            set_wav_track(this);
             let state = Rc::make_mut(&mut this.state);
-            let mut track = rivu_protocol::test_support::artwork_track("source.wav".into());
-            track.id = 7;
-            state.current_track = Some(Arc::new(track));
-            state.system.export_formats = Some(vec![AudioExportFormat::Wav]);
             let graph = &mut Arc::make_mut(&mut state.system.config).processing_graph;
             graph.revision = 9;
             graph.nodes[1].kind = GraphNodeKind::Separate {
@@ -1281,12 +1298,7 @@ mod tests {
             graph.validate().unwrap();
             this.reconcile_graph(cx);
         });
-        let window = cx.open_window(size(px(1200.), px(1000.)), {
-            let owner = owner.clone();
-            move |_, _| ExportWindow(owner)
-        });
-        let handle = window.into();
-        draw(cx, handle);
+        let handle = open_export_window(cx, &owner);
         click(cx, handle, "graph-port-7-2-true-1");
         click(cx, handle, "processing-page-7-processing-tab-export");
         owner.update(cx, |this, cx| {
@@ -1308,9 +1320,7 @@ mod tests {
 
     #[gpui::test]
     fn native_export_controls_preserve_drafts_and_submit_selected_format(cx: &mut TestAppContext) {
-        cx.executor().allow_parking();
-        cx.update(Input::init);
-        let (_directory, _runtime, owner) = test_support::owner(cx, test_support::config());
+        let (_directory, _runtime, owner) = fixture(cx);
         owner.update(cx, |this, cx| {
             this.command_active = true;
             Rc::make_mut(&mut this.state).current_track = Some(Arc::new(
@@ -1320,12 +1330,7 @@ mod tests {
                 Some(vec![AudioExportFormat::Wav, AudioExportFormat::Mp3]);
             this.show_export(cx);
         });
-        let window = cx.open_window(size(px(1200.), px(1000.)), {
-            let owner = owner.clone();
-            move |_, _| ExportWindow(owner)
-        });
-        let handle = window.into();
-        draw(cx, handle);
+        let handle = open_export_window(cx, &owner);
         let input = owner.read_with(cx, |this, _| {
             this.fields[&FieldKey::ExportPath].input.clone()
         });
@@ -1370,10 +1375,7 @@ mod tests {
         click(cx, handle, "audio-export-eq-7");
         click(cx, handle, "audio-export-start-7");
         owner.update(cx, |this, _| {
-            let Command::AudioExport { request } = this.commands.pop_front().unwrap().command
-            else {
-                panic!("expected native Start to enqueue export");
-            };
+            let request = take_export(this, "expected native Start to enqueue export");
             assert_eq!(request.path, PathBuf::from("out.mp3"));
             assert_eq!(request.encoding.format, AudioExportFormat::Mp3);
             assert!(request.monitor_eq.as_ref().unwrap().enabled);

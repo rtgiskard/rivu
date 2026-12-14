@@ -469,29 +469,13 @@ fn mouse_selection_tracks_outside_motion_and_final_release_without_touching_othe
         handle,
         crate::test_events::down(MouseButton::Left, start),
     );
-    dispatch_pointer(
-        &mut cx,
-        handle,
-        MouseMoveEvent {
-            position: outside,
-            pressed_button: Some(MouseButton::Left),
-            ..Default::default()
-        },
-    );
+    dispatch_pointer(&mut cx, handle, crate::test_events::left_drag(outside));
     cx.update(|cx| {
         assert_eq!(input.read(cx).selected_range, 0..9);
         assert!(input.read(cx).selection_subscriptions.is_some());
         assert_eq!(other.read(cx).selected_range, 9..9);
     });
-    dispatch_pointer(
-        &mut cx,
-        handle,
-        MouseMoveEvent {
-            position: over_other,
-            pressed_button: Some(MouseButton::Left),
-            ..Default::default()
-        },
-    );
+    dispatch_pointer(&mut cx, handle, crate::test_events::left_drag(over_other));
     dispatch_pointer(
         &mut cx,
         handle,
@@ -505,15 +489,7 @@ fn mouse_selection_tracks_outside_motion_and_final_release_without_touching_othe
         handle,
         crate::test_events::up(MouseButton::Left, release),
     );
-    dispatch_pointer(
-        &mut cx,
-        handle,
-        MouseMoveEvent {
-            position: outside,
-            pressed_button: Some(MouseButton::Left),
-            ..Default::default()
-        },
-    );
+    dispatch_pointer(&mut cx, handle, crate::test_events::left_drag(outside));
     cx.update(|cx| {
         assert_eq!(input.read(cx).selected_range, 0..0);
         assert!(input.read(cx).selection_subscriptions.is_none());
@@ -594,15 +570,7 @@ fn mouse_selection_cancels_on_missing_button_window_exit_blur_and_disable() {
         })
         .unwrap();
         // Regaining focus/enabled state cannot revive the cancelled press.
-        dispatch_pointer(
-            &mut cx,
-            handle,
-            MouseMoveEvent {
-                position: outside,
-                pressed_button: Some(MouseButton::Left),
-                ..Default::default()
-            },
-        );
+        dispatch_pointer(&mut cx, handle, crate::test_events::left_drag(outside));
         dispatch_pointer(
             &mut cx,
             handle,

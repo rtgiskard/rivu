@@ -274,6 +274,39 @@ fn positive_cover_completion_survives_shared_cache_pressure(cx: &mut gpui::TestA
     });
 }
 
+fn visible_cards(
+    sources: &[ArtworkSource],
+    manager: &ArtworkManager,
+    cx: &mut gpui::TestAppContext,
+) -> (AlbumCovers, ArtworkLoader) {
+    let mut covers = AlbumCovers::default();
+    let loader = ArtworkLoader::default();
+    cx.update(|cx| {
+        covers.sync(
+            0..sources.len(),
+            |index| sources.get(index),
+            manager,
+            &ArtworkImageRegistry::default(),
+            cx,
+        );
+    });
+    (covers, loader)
+}
+
+fn prepare_cover(
+    covers: &mut AlbumCovers,
+    sources: &[ArtworkSource],
+    manager: &ArtworkManager,
+    loader: &mut ArtworkLoader,
+    cx: &mut gpui::TestAppContext,
+) -> Option<ArtworkSource> {
+    cx.update(|cx| {
+        covers
+            .prepare(|index| sources.get(index), manager, loader, cx)
+            .0
+    })
+}
+
 #[gpui::test]
 fn shared_completions_reach_waiting_cards_without_new_loads(cx: &mut gpui::TestAppContext) {
     let directory = tempfile::tempdir().unwrap();
@@ -286,24 +319,8 @@ fn shared_completions_reach_waiting_cards_without_new_loads(cx: &mut gpui::TestA
     negative.id += 2;
     let sources = [first, second, negative];
     let manager = ArtworkManager::new(directory.path());
-    let mut covers = AlbumCovers::default();
-    let mut loader = ArtworkLoader::default();
-    cx.update(|cx| {
-        covers.sync(
-            0..sources.len(),
-            |index| sources.get(index),
-            &manager,
-            &ArtworkImageRegistry::default(),
-            cx,
-        );
-    });
-    let active = cx
-        .update(|cx| {
-            covers
-                .prepare(|index| sources.get(index), &manager, &mut loader, cx)
-                .0
-        })
-        .unwrap();
+    let (mut covers, mut loader) = visible_cards(&sources, &manager, cx);
+    let active = prepare_cover(&mut covers, &sources, &manager, &mut loader, cx).unwrap();
     // Another consumer finishes both waiting sources while this panel loads A.
     let external = manager.load(owned_artwork_source(&sources[1])).unwrap();
     assert!(manager.load(owned_artwork_source(&sources[2])).is_none());
@@ -372,34 +389,13 @@ fn completed_negative_covers_beyond_shared_capacity_converge(cx: &mut gpui::Test
             source
         })
         .collect();
-    let mut covers = AlbumCovers::default();
-    let mut loader = ArtworkLoader::default();
-    cx.update(|cx| {
-        covers.sync(
-            0..sources.len(),
-            |index| sources.get(index),
-            &manager,
-            &ArtworkImageRegistry::default(),
-            cx,
-        );
-    });
+    let (mut covers, mut loader) = visible_cards(&sources, &manager, cx);
     for source in &sources {
-        let next = cx
-            .update(|cx| {
-                covers
-                    .prepare(|index| sources.get(index), &manager, &mut loader, cx)
-                    .0
-            })
-            .unwrap();
+        let next = prepare_cover(&mut covers, &sources, &manager, &mut loader, cx).unwrap();
         assert!(
             ArtworkIdentity::new(owned_artwork_source(source)).matches(owned_artwork_source(&next))
         );
-        assert!(
-            cx.update(|cx| covers
-                .prepare(|index| sources.get(index), &manager, &mut loader, cx)
-                .0)
-                .is_none()
-        );
+        assert!(prepare_cover(&mut covers, &sources, &manager, &mut loader, cx).is_none());
         let completed = manager.load(owned_artwork_source(&next));
         assert!(completed.is_none());
         assert_eq!(
@@ -416,12 +412,7 @@ fn completed_negative_covers_beyond_shared_capacity_converge(cx: &mut gpui::Test
             .cached_result(owned_artwork_source(&sources[0]))
             .is_none()
     );
-    assert!(
-        cx.update(|cx| covers
-            .prepare(|index| sources.get(index), &manager, &mut loader, cx)
-            .0)
-            .is_none()
-    );
+    assert!(prepare_cover(&mut covers, &sources, &manager, &mut loader, cx).is_none());
     for (index, source) in sources.iter().enumerate() {
         let cover = covers.views.get_mut(&index).unwrap();
         cx.update(|cx| {
@@ -478,24 +469,8 @@ fn one_source_completion_publishes_to_every_current_card(cx: &mut gpui::TestAppC
     second.id = first.id + 1;
     let sources = [first.clone(), second.clone(), first.clone()];
     let manager = ArtworkManager::new(directory.path());
-    let mut covers = AlbumCovers::default();
-    let mut loader = ArtworkLoader::default();
-    cx.update(|cx| {
-        covers.sync(
-            0..sources.len(),
-            |index| sources.get(index),
-            &manager,
-            &ArtworkImageRegistry::default(),
-            cx,
-        );
-    });
-    let next = cx
-        .update(|cx| {
-            covers
-                .prepare(|index| sources.get(index), &manager, &mut loader, cx)
-                .0
-        })
-        .unwrap();
+    let (mut covers, mut loader) = visible_cards(&sources, &manager, cx);
+    let next = prepare_cover(&mut covers, &sources, &manager, &mut loader, cx).unwrap();
     assert!(
         ArtworkIdentity::new(owned_artwork_source(&first)).matches(owned_artwork_source(&next))
     );
@@ -507,13 +482,7 @@ fn one_source_completion_publishes_to_every_current_card(cx: &mut gpui::TestAppC
         assert!(!covers.views[&1].view.has_artwork());
         assert!(covers.views[&2].view.has_artwork());
     });
-    let next = cx
-        .update(|cx| {
-            covers
-                .prepare(|index| sources.get(index), &manager, &mut loader, cx)
-                .0
-        })
-        .unwrap();
+    let next = prepare_cover(&mut covers, &sources, &manager, &mut loader, cx).unwrap();
     assert!(
         ArtworkIdentity::new(owned_artwork_source(&second)).matches(owned_artwork_source(&next))
     );
@@ -522,12 +491,7 @@ fn one_source_completion_publishes_to_every_current_card(cx: &mut gpui::TestAppC
     cx.update(|cx| {
         covers.complete(&next, completed.as_ref(), |index| sources.get(index), cx);
     });
-    assert!(
-        cx.update(|cx| covers
-            .prepare(|index| sources.get(index), &manager, &mut loader, cx)
-            .0)
-            .is_none()
-    );
+    assert!(prepare_cover(&mut covers, &sources, &manager, &mut loader, cx).is_none());
 }
 
 #[gpui::test]
@@ -541,24 +505,8 @@ fn changed_viewport_waits_for_retirement_and_rejects_old_source(cx: &mut gpui::T
     current.path = directory.path().join("available.wav");
     tagged_wav(&current.path);
     let manager = ArtworkManager::new(directory.path());
-    let mut covers = AlbumCovers::default();
-    let mut loader = ArtworkLoader::default();
-    cx.update(|cx| {
-        covers.sync(
-            0..2,
-            |index| previous.get(index),
-            &manager,
-            &ArtworkImageRegistry::default(),
-            cx,
-        );
-    });
-    let active = cx
-        .update(|cx| {
-            covers
-                .prepare(|index| previous.get(index), &manager, &mut loader, cx)
-                .0
-        })
-        .unwrap();
+    let (mut covers, mut loader) = visible_cards(&previous, &manager, cx);
+    let active = prepare_cover(&mut covers, &previous, &manager, &mut loader, cx).unwrap();
     assert!(
         ArtworkIdentity::new(owned_artwork_source(&old)).matches(owned_artwork_source(&active))
     );

@@ -2,6 +2,21 @@ use super::*;
 
 const VINYL: &[u8] = include_bytes!("../../../data/artwork/vinyl.svg");
 
+type DecodeResult = Result<Arc<RenderImage>, ImageCacheError>;
+
+fn cached_decode(cache: &Entity<ArtworkImage>, cx: &App) -> DecodeResult {
+    cache.read(cx).item.as_ref().unwrap().get().unwrap()
+}
+
+fn retire_at_frame_edge(images: &ArtworkImageRegistry, window: &mut Window, cx: &mut App) {
+    images.release_retired(window);
+    window.simulate_next_frame(cx);
+}
+
+fn next_frame(window: &mut gpui::VisualTestContext) -> usize {
+    window.update(|window, cx| window.simulate_next_frame(cx))
+}
+
 fn cover_wave(path: &Path, image: &[u8]) {
     rivu_metadata::artwork::test_support::pictures_wav(path, 3, &[(image, image.len(), 3)]);
 }
@@ -85,14 +100,7 @@ fn same_image_swap_keeps_decode_and_measured_consumer(cx: &mut gpui::TestAppCont
     window.run_until_parked();
     draw(window, sizing.clone(), true);
     let (next, decoded) = window.update(|_, cx| {
-        let decoded = cache
-            .read(cx)
-            .item
-            .as_ref()
-            .unwrap()
-            .get()
-            .unwrap()
-            .unwrap();
+        let decoded = cached_decode(&cache, cx).unwrap();
         assert!(decoded.frame_count() > 1);
 
         view.replace(Some(latest), cx);
@@ -117,14 +125,7 @@ fn same_image_swap_keeps_decode_and_measured_consumer(cx: &mut gpui::TestAppCont
 
     draw(window, next, true);
     window.update(|window, cx| {
-        let retained = cache
-            .read(cx)
-            .item
-            .as_ref()
-            .unwrap()
-            .get()
-            .unwrap()
-            .unwrap();
+        let retained = cached_decode(&cache, cx).unwrap();
         assert!(Arc::ptr_eq(&decoded, &retained));
 
         view.release_all_images(window, cx);
@@ -297,8 +298,7 @@ fn exercise_material_cover(
     // Retiring this route cannot rejoin a still-live sibling's shared lease.
     window.update(|window, cx| {
         material.replace(None, cx);
-        images.release_retired(window);
-        window.simulate_next_frame(cx);
+        retire_at_frame_edge(&images, window, cx);
         assert!(cache.read(cx).artwork.is_some());
         assert_eq!(cache.read(cx).demands.len(), 1);
         assert!(material.ready_static_source(window, cx).is_none());
@@ -390,8 +390,7 @@ fn retired_unknown_material_cover_sources_cannot_start_shared_or_released_decode
             material.replace(Some(loaded), cx);
             let source = material.source().unwrap();
             material.replace(None, cx);
-            images.release_retired(window);
-            window.simulate_next_frame(cx);
+            retire_at_frame_edge(&images, window, cx);
             assert!(material.ready_static_source(window, cx).is_none());
             source
         });
@@ -521,15 +520,14 @@ fn material_source_keeps_viewport_demand_after_the_artwork_panel_retires(
     window.run_until_parked();
     draw_material(window, &material);
     window.update(|_, cx| {
-        assert!(cache.read(cx).item.as_ref().unwrap().get().unwrap().is_ok());
+        assert!(cached_decode(&cache, cx).is_ok());
     });
     request_cover_size(window, &panel, 1, 800.);
     window.update(|window, cx| {
         assert_eq!(cache.read(cx).demands.len(), 2);
         let retired_source = material.source().unwrap();
         material.replace(None, cx);
-        images.release_retired(window);
-        window.simulate_next_frame(cx);
+        retire_at_frame_edge(&images, window, cx);
         assert_eq!(cache.read(cx).demands.len(), 1);
         assert!(!retired_source.request_cover(window, cx));
         assert_eq!(cache.read(cx).demands.len(), 1);
@@ -539,14 +537,12 @@ fn material_source_keeps_viewport_demand_after_the_artwork_panel_retires(
     window.update(|window, cx| {
         assert_eq!(cache.read(cx).demands.len(), 2);
         panel.replace(None, cx);
-        images.release_retired(window);
-        window.simulate_next_frame(cx);
+        retire_at_frame_edge(&images, window, cx);
         assert_eq!(cache.read(cx).demands.len(), 1);
         assert!(cache.read(cx).item.is_some());
         assert!(cache.read(cx).artwork.is_some());
         material.replace(None, cx);
-        images.release_retired(window);
-        window.simulate_next_frame(cx);
+        retire_at_frame_edge(&images, window, cx);
         assert!(cache.read(cx).artwork.is_none());
         assert!(cache.read(cx).item.is_none());
     });
@@ -606,8 +602,7 @@ fn ambient_ready_retires_source_at_frame_edge_and_reuses_derivative(cx: &mut gpu
                 ambient.size(0),
                 gpui::size(gpui::DevicePixels(64), gpui::DevicePixels(64))
             );
-            images.release_retired(window);
-            window.simulate_next_frame(cx);
+            retire_at_frame_edge(&images, window, cx);
             assert!(source.upgrade().is_none());
             ambient
         });
@@ -633,8 +628,7 @@ fn ambient_ready_retires_source_at_frame_edge_and_reuses_derivative(cx: &mut gpu
                 images.release_all_retired(window, cx);
             } else {
                 material.replace(None, cx);
-                images.release_retired(window);
-                window.simulate_next_frame(cx);
+                retire_at_frame_edge(&images, window, cx);
             }
             assert!(cache.read(cx).artwork.is_none());
             assert!(cache.read(cx).views.is_empty());
@@ -669,18 +663,8 @@ fn ambient_preserves_other_source_consumers_and_source_requests_can_reload(
     draw_ambient(window, &material);
     window.run_until_parked();
     draw_ambient(window, &material);
-    let replaced_source = window.update(|_, cx| {
-        Arc::downgrade(
-            &cache
-                .read(cx)
-                .item
-                .as_ref()
-                .unwrap()
-                .get()
-                .unwrap()
-                .unwrap(),
-        )
-    });
+    let replaced_source =
+        window.update(|_, cx| Arc::downgrade(&cached_decode(&cache, cx).unwrap()));
     // A cached derivative does not need to render/ACK a source-only upgrade.
     draw_sizing(window, panel.sizing(1).unwrap(), 1100.);
     window.run_until_parked();
@@ -701,8 +685,7 @@ fn ambient_preserves_other_source_consumers_and_source_requests_can_reload(
         assert!(image.downgrade.is_none());
         let source = Arc::downgrade(&image.item.as_ref().unwrap().get().unwrap().unwrap());
         let ambient = image.ambient.as_ref().unwrap().get().unwrap().unwrap();
-        images.release_retired(window);
-        window.simulate_next_frame(cx);
+        retire_at_frame_edge(&images, window, cx);
         assert!(
             replaced_source.upgrade().is_none(),
             "ambient observers must not pin retired source generations"
@@ -712,8 +695,7 @@ fn ambient_preserves_other_source_consumers_and_source_requests_can_reload(
             "the panel still needs these pixels"
         );
         panel.replace(None, cx);
-        images.release_retired(window);
-        window.simulate_next_frame(cx);
+        retire_at_frame_edge(&images, window, cx);
         assert!(cache.read(cx).item.is_none());
         assert!(source.upgrade().is_none());
         assert!(cache.read(cx).ambient.is_some());
@@ -747,8 +729,7 @@ fn ambient_preserves_other_source_consumers_and_source_requests_can_reload(
     let stale = material.source().unwrap().ambient_image();
     window.update(|window, cx| {
         material.replace(None, cx);
-        images.release_retired(window);
-        window.simulate_next_frame(cx);
+        retire_at_frame_edge(&images, window, cx);
         assert!(
             cache.read(cx).artwork.is_some(),
             "another consumer owns the source"
@@ -788,8 +769,7 @@ fn ambient_only_budget_changes_invalidate_derivative_without_losing_observer(
     draw_ambient(window, &material);
     draw_ambient(window, &sibling);
     let old_ambient = window.update(|window, cx| {
-        images.release_retired(window);
-        window.simulate_next_frame(cx);
+        retire_at_frame_edge(&images, window, cx);
         let old = Arc::downgrade(
             &cache
                 .read(cx)
@@ -817,16 +797,14 @@ fn ambient_only_budget_changes_invalidate_derivative_without_losing_observer(
     window.run_until_parked();
     draw_ambient(window, &material);
     window.update(|window, cx| {
-        images.release_retired(window);
-        window.simulate_next_frame(cx);
+        retire_at_frame_edge(&images, window, cx);
         assert!(
             old_ambient.upgrade().is_some(),
             "the cached sibling has not ACKed the new generation"
         );
         assert_eq!(cache.read(cx).replaced.len(), 1);
         sibling.replace(None, cx);
-        images.release_retired(window);
-        window.simulate_next_frame(cx);
+        retire_at_frame_edge(&images, window, cx);
         // Retiring an ambient-only observer removes no source demand, but
         // still acknowledges guarded replacements at the same fence.
         images.release_all_retired(window, cx);
@@ -904,17 +882,7 @@ fn artwork_static_upgrade_notifies_mounted_cached_consumers_after_prepaint(
     let (_directory, loaded) = loaded_cover(&static_cover(2048, 71));
     let images = ArtworkImageRegistry::default();
     let view = ArtworkView::new(images.clone());
-    let cache = cx.update(|cx| {
-        view.replace(Some(loaded), cx);
-        view.state
-            .borrow()
-            .current
-            .as_ref()
-            .unwrap()
-            .owner
-            .image
-            .clone()
-    });
+    let cache = cx.update(|cx| install_cover(&view, loaded, cx));
     let first_renders = Rc::new(std::cell::Cell::new(0));
     let second_renders = Rc::new(std::cell::Cell::new(0));
     let fallback = Arc::new(RenderImage::new([image::Frame::new(
@@ -973,16 +941,7 @@ fn artwork_static_upgrade_notifies_mounted_cached_consumers_after_prepaint(
         assert_eq!(cache.read(cx).tier, 200);
         assert_eq!(cache.read(cx).views.len(), 2);
         (
-            Arc::downgrade(
-                &cache
-                    .read(cx)
-                    .item
-                    .as_ref()
-                    .unwrap()
-                    .get()
-                    .unwrap()
-                    .unwrap(),
-            ),
+            Arc::downgrade(&cached_decode(&cache, cx).unwrap()),
             first_renders.get(),
             second_renders.get(),
         )
@@ -1021,16 +980,7 @@ fn artwork_static_upgrade_notifies_mounted_cached_consumers_after_prepaint(
     );
     let (budget_pixels, first_before, second_before) = cx.update(|cx| {
         (
-            Arc::downgrade(
-                &cache
-                    .read(cx)
-                    .item
-                    .as_ref()
-                    .unwrap()
-                    .get()
-                    .unwrap()
-                    .unwrap(),
-            ),
+            Arc::downgrade(&cached_decode(&cache, cx).unwrap()),
             first_renders.get(),
             second_renders.get(),
         )
@@ -1089,16 +1039,7 @@ fn artwork_superseded_downgrade_and_failed_upgrade_keep_suitable_pixels(
     let cache = window.update(|_, cx| install_cover(&view, loaded, cx));
     draw_sizing(window, view.sizing(1).unwrap(), 800.);
     window.run_until_parked();
-    let original = window.update(|_, cx| {
-        cache
-            .read(cx)
-            .item
-            .as_ref()
-            .unwrap()
-            .get()
-            .unwrap()
-            .unwrap()
-    });
+    let original = window.update(|_, cx| cached_decode(&cache, cx).unwrap());
     // A 256 downgrade finishes after the user grows back to 560. The
     // current 1024 is still suitable; publishing 256 would visibly regress.
     window.update(|_, cx| {
@@ -1178,14 +1119,7 @@ fn artwork_thumbnail_demands_share_upgrades_and_debounce_retired_large_consumers
     draw_sizing(window, first.sizing(1).unwrap(), 256.);
     window.run_until_parked();
     let original = window.update(|_, cx| {
-        let image = cache
-            .read(cx)
-            .item
-            .as_ref()
-            .unwrap()
-            .get()
-            .unwrap()
-            .unwrap();
+        let image = cached_decode(&cache, cx).unwrap();
         assert_eq!(image.size(0).width.0, 256);
         image
     });
@@ -1241,8 +1175,7 @@ fn artwork_thumbnail_demands_share_upgrades_and_debounce_retired_large_consumers
             2,
             "old scene still owns demand"
         );
-        images.release_retired(window);
-        window.simulate_next_frame(cx);
+        retire_at_frame_edge(&images, window, cx);
         assert_eq!(cache.read(cx).demands.len(), 1);
         assert_eq!(cache.read(cx).target, 1024);
         assert_eq!(cache.read(cx).downgrade.as_ref().unwrap().0, 256);
@@ -1260,8 +1193,7 @@ fn artwork_thumbnail_demands_share_upgrades_and_debounce_retired_large_consumers
     window.update(|window, cx| {
         assert_eq!(cache.read(cx).tier, 256);
         second.retain_consumers(&[]);
-        images.release_retired(window);
-        window.simulate_next_frame(cx);
+        retire_at_frame_edge(&images, window, cx);
         assert!(
             cache.read(cx).item.is_none(),
             "last visible consumer releases immediately"
@@ -1295,14 +1227,7 @@ fn artwork_native_static_and_single_frame_animation_ignore_larger_tiers(
         window.run_until_parked();
         let original = window.update(|_, cx| {
             assert_eq!(cache.read(cx).source.get().unwrap().animated, animated);
-            cache
-                .read(cx)
-                .item
-                .as_ref()
-                .unwrap()
-                .get()
-                .unwrap()
-                .unwrap()
+            cached_decode(&cache, cx).unwrap()
         });
         for side in [257., 800., 2048., 100.] {
             draw_sizing(window, view.sizing(1).unwrap(), side);
@@ -1345,28 +1270,11 @@ fn artwork_actual_loader_uses_published_session_encoded_limit(cx: &mut gpui::Tes
     let images = ArtworkImageRegistry::new(2);
     let view = ArtworkView::new(images.clone());
     let window = cx.add_empty_window();
-    let cache = window.update(|_, cx| {
-        view.replace(Some(loaded), cx);
-        view.state
-            .borrow()
-            .current
-            .as_ref()
-            .unwrap()
-            .owner
-            .image
-            .clone()
-    });
+    let cache = window.update(|_, cx| install_cover(&view, loaded, cx));
     draw_sizing(window, view.sizing(1).unwrap(), 200.);
     window.run_until_parked();
     window.update(|window, cx| {
-        let pixels = cache
-            .read(cx)
-            .item
-            .as_ref()
-            .unwrap()
-            .get()
-            .unwrap()
-            .unwrap();
+        let pixels = cached_decode(&cache, cx).unwrap();
         assert_eq!(u32::from(pixels.size(0).width), 200);
         assert_eq!(u32::from(pixels.size(0).height), 100);
         assert_eq!(&pixels.as_bytes(0).unwrap()[..4], &[40, 30, 210, 255]);
@@ -1405,40 +1313,13 @@ fn artwork_encoded_policy_separates_failed_and_admitted_shared_paths(
     });
     window.run_until_parked();
     window.update(|_, cx| {
-        assert!(
-            rejected_cache
-                .read(cx)
-                .item
-                .as_ref()
-                .unwrap()
-                .get()
-                .unwrap()
-                .is_err()
-        );
+        assert!(cached_decode(&rejected_cache, cx).is_err());
     });
     draw_cover(window, &accepted);
     window.run_until_parked();
     window.update(|window, cx| {
-        assert!(
-            accepted_cache
-                .read(cx)
-                .item
-                .as_ref()
-                .unwrap()
-                .get()
-                .unwrap()
-                .is_ok()
-        );
-        assert!(
-            rejected_cache
-                .read(cx)
-                .item
-                .as_ref()
-                .unwrap()
-                .get()
-                .unwrap()
-                .is_err()
-        );
+        assert!(cached_decode(&accepted_cache, cx).is_ok());
+        assert!(cached_decode(&rejected_cache, cx).is_err());
         rejected.release_all_images(window, cx);
         accepted.release_all_images(window, cx);
         images.release_all_retired(window, cx);
@@ -1494,7 +1375,7 @@ fn artwork_cover_actual_loader_shares_animation_and_retires_failed_and_live_scen
         window.run_until_parked();
         draw_cover(window, &second);
         let pixels = window.update(|_, cx| {
-            let result = cache.read(cx).item.as_ref().unwrap().get().unwrap();
+            let result = cached_decode(&cache, cx);
             if reject {
                 assert!(result.is_err());
                 assert!(!first.is_animated(cx));
@@ -1513,16 +1394,14 @@ fn artwork_cover_actual_loader_shares_animation_and_retires_failed_and_live_scen
         window.update(|window, cx| {
             first.replace(None, cx);
             assert!(!first.is_animated(cx));
-            images.release_retired(window);
-            window.simulate_next_frame(cx);
+            retire_at_frame_edge(&images, window, cx);
         });
         if let Some(pixels) = &pixels {
             assert!(pixels.upgrade().is_some());
         }
         window.update(|window, cx| {
             second.replace(None, cx);
-            images.release_retired(window);
-            window.simulate_next_frame(cx);
+            retire_at_frame_edge(&images, window, cx);
         });
         if let Some(pixels) = &pixels {
             assert!(pixels.upgrade().is_none());
@@ -1573,16 +1452,7 @@ fn artwork_budget_changes_retry_shared_covers_and_retire_previous_pixels(
     window.run_until_parked();
     window.update(|_, cx| {
         assert!(!images.set_decode_budget(decode::tests::budget(1), cx));
-        assert!(
-            cache
-                .read(cx)
-                .item
-                .as_ref()
-                .unwrap()
-                .get()
-                .unwrap()
-                .is_err()
-        );
+        assert!(cached_decode(&cache, cx).is_err());
 
         assert!(images.set_decode_budget(decode::tests::budget(2), cx));
         assert!(cache.read(cx).item.is_none());
@@ -1590,24 +1460,10 @@ fn artwork_budget_changes_retry_shared_covers_and_retire_previous_pixels(
     draw_cover(window, &first);
     window.run_until_parked();
     let pixels = window.update(|_, cx| {
-        let decoded = cache
-            .read(cx)
-            .item
-            .as_ref()
-            .unwrap()
-            .get()
-            .unwrap()
-            .unwrap();
+        let decoded = cached_decode(&cache, cx).unwrap();
         assert_eq!(decoded.frame_count(), 2);
         assert!(!images.set_decode_budget(decode::tests::budget(2), cx));
-        let unchanged = cache
-            .read(cx)
-            .item
-            .as_ref()
-            .unwrap()
-            .get()
-            .unwrap()
-            .unwrap();
+        let unchanged = cached_decode(&cache, cx).unwrap();
         assert!(Arc::ptr_eq(&decoded, &unchanged));
 
         Arc::downgrade(&decoded)
@@ -1634,16 +1490,7 @@ fn artwork_budget_changes_retry_shared_covers_and_retire_previous_pixels(
     // repaints. The second cover cannot acknowledge on its behalf.
     draw_cover(window, &first);
     window.update(|window, cx| {
-        assert!(
-            cache
-                .read(cx)
-                .item
-                .as_ref()
-                .unwrap()
-                .get()
-                .unwrap()
-                .is_err()
-        );
+        assert!(cached_decode(&cache, cx).is_err());
         images.release_retired(window);
         assert!(pixels.upgrade().is_some());
         window.simulate_next_frame(cx);
@@ -1655,8 +1502,6 @@ fn artwork_budget_changes_retry_shared_covers_and_retire_previous_pixels(
         images.release_all_retired(window, cx);
     });
 }
-
-type DecodeResult = Result<Arc<RenderImage>, ImageCacheError>;
 
 struct ControlledDecode {
     sender: Option<futures::channel::oneshot::Sender<DecodeResult>>,
@@ -1745,16 +1590,7 @@ fn artwork_budget_change_cancels_pending_completion_before_it_can_publish(
         draw_sizing(window, old_scene, 64.);
         window.run_until_parked();
         window.update(|window, cx| {
-            assert!(
-                cache
-                    .read(cx)
-                    .item
-                    .as_ref()
-                    .unwrap()
-                    .get()
-                    .unwrap()
-                    .is_err()
-            );
+            assert!(cached_decode(&cache, cx).is_err());
 
             view.release_all_images(window, cx);
             images.release_all_retired(window, cx);
@@ -1783,8 +1619,7 @@ fn unrequested_artwork_scenes_cannot_load_after_their_lease_is_retired(
         assert!(cache.read(cx).item.is_none());
         assert!(view.replace(None, cx));
         assert_eq!(images.0.borrow().retired.len(), 1);
-        images.release_retired(window);
-        window.simulate_next_frame(cx);
+        retire_at_frame_edge(&images, window, cx);
         assert!(cache.read(cx).artwork.is_none());
     });
     draw_sizing(window, old_cover, 64.);
@@ -1931,13 +1766,13 @@ fn decoration_consumers_share_decode_until_the_last_frame_retirement(
     first.retire();
     window.update(|window, _| images.release_retired(window));
     assert!(decoded.upgrade().is_some());
-    window.update(|window, cx| window.simulate_next_frame(cx));
+    next_frame(window);
     assert!(decoded.upgrade().is_some());
 
     second.retire();
     window.update(|window, _| images.release_retired(window));
     assert!(decoded.upgrade().is_some());
-    window.update(|window, cx| window.simulate_next_frame(cx));
+    next_frame(window);
     assert!(decoded.upgrade().is_none());
     // An old Img still holds the cache entity, but it cannot restart it.
     window.draw(
@@ -1967,7 +1802,7 @@ fn decoration_reopen_before_retirement_reuses_the_pending_owner(cx: &mut gpui::T
     window.update(|window, _| images.release_retired(window));
     let reopened = window.update(|_, cx| images.decoration(0, VINYL, cx));
     assert_eq!(cache, reopened.owner.image);
-    window.update(|window, cx| window.simulate_next_frame(cx));
+    next_frame(window);
     let decoded = Arc::new(RenderImage::new([image::Frame::new(
         image::RgbaImage::new(1, 1),
     )]));
@@ -2010,7 +1845,7 @@ fn decoration_flush_cancels_pending_and_ignores_old_frame_callbacks(cx: &mut gpu
         draw_decoration(window, &reopened);
         window.run_until_parked();
         let new_pixels = decoded_decoration(window, &reopened.owner.image);
-        window.update(|window, cx| window.simulate_next_frame(cx));
+        next_frame(window);
         assert!(new_pixels.upgrade().is_some());
         window.draw(
             gpui::point(gpui::px(0.), gpui::px(0.)),
@@ -2029,12 +1864,32 @@ fn decoration_flush_cancels_pending_and_ignores_old_frame_callbacks(cx: &mut gpu
     }
 }
 
+fn panel_runtime(
+    manager: Arc<rivu_metadata::artwork::ArtworkManager>,
+    images: &ArtworkImageRegistry,
+    cx: &mut gpui::TestAppContext,
+) -> Entity<crate::gui::artwork_panel::ArtworkRuntime> {
+    use crate::gui::artwork_panel::ArtworkRuntime;
+    cx.update(|cx| {
+        let default =
+            cx.new(|cx| DefaultArtwork::new(&rivu_presentation::i18n::Localizer::new("en"), cx));
+        cx.new(|cx| {
+            ArtworkRuntime::new(
+                manager,
+                default,
+                images.clone(),
+                cx.new(|_| crate::gui::animation_frames::AnimationFrames::default()),
+            )
+        })
+    })
+}
+
 #[gpui::test]
 fn native_animation_redraws_cached_consumers_without_invalidating_static_siblings(
     cx: &mut gpui::TestAppContext,
 ) {
     use super::super::{
-        artwork_panel::{ArtworkPanel, ArtworkRuntime},
+        artwork_panel::ArtworkPanel,
         layout::{Axis, Node, Panel},
     };
     use rivu_format::config::{ArtworkMode, ArtworkOptions, ArtworkStyle, ConfigSettings};
@@ -2081,10 +1936,7 @@ fn native_animation_redraws_cached_consumers_without_invalidating_static_sibling
         }
     }
 
-    cx.update(|cx| {
-        crate::gui::appearance::theme::set_theme(rivu_presentation::theme::Theme::default(), cx);
-        crate::gui::appearance::fonts::publish(&gpui::font("sans-serif"), 12, cx);
-    });
+    crate::gui::init_panel_appearance(cx);
     std::fs::create_dir_all(".cache").unwrap();
     let directory = tempfile::tempdir_in(".cache").unwrap();
     let manager = Arc::new(rivu_metadata::artwork::ArtworkManager::new(
@@ -2104,18 +1956,7 @@ fn native_animation_redraws_cached_consumers_without_invalidating_static_sibling
     })
     .collect();
     let images = ArtworkImageRegistry::default();
-    let owner = cx.update(|cx| {
-        let default =
-            cx.new(|cx| DefaultArtwork::new(&rivu_presentation::i18n::Localizer::new("en"), cx));
-        cx.new(|cx| {
-            ArtworkRuntime::new(
-                manager,
-                default,
-                images.clone(),
-                cx.new(|_| crate::gui::animation_frames::AnimationFrames::default()),
-            )
-        })
-    });
+    let owner = panel_runtime(manager, &images, cx);
     let mut panels = crate::gui::workspace::WorkspacePanels::default();
     let mut sync = |track, rotating, cx: &mut gpui::TestAppContext| {
         let config = ConfigSettings {
@@ -2294,16 +2135,13 @@ fn artwork_source_animation_uses_one_owner_gate_across_panels_and_suspension(
     cx: &mut gpui::TestAppContext,
 ) {
     use super::super::{
-        artwork_panel::{ArtworkPanel, ArtworkRuntime},
+        artwork_panel::ArtworkPanel,
         layout::{Axis, Node, Panel},
     };
     use rivu_format::config::{ArtworkMode, ArtworkOptions, ArtworkStyle, ConfigSettings};
     use rivu_protocol::model::PlaybackStatus;
 
-    cx.update(|cx| {
-        crate::gui::appearance::theme::set_theme(rivu_presentation::theme::Theme::default(), cx);
-        crate::gui::appearance::fonts::publish(&gpui::font("sans-serif"), 12, cx);
-    });
+    crate::gui::init_panel_appearance(cx);
     std::fs::create_dir_all(".cache").unwrap();
     let directory = tempfile::tempdir_in(".cache").unwrap();
     let path = directory.path().join("paced.wav");
@@ -2314,18 +2152,7 @@ fn artwork_source_animation_uses_one_owner_gate_across_panels_and_suspension(
     ));
     assert!(manager.load(crate::artwork_source(&track)).is_some());
     let images = ArtworkImageRegistry::default();
-    let owner = cx.update(|cx| {
-        let default =
-            cx.new(|cx| DefaultArtwork::new(&rivu_presentation::i18n::Localizer::new("en"), cx));
-        cx.new(|cx| {
-            ArtworkRuntime::new(
-                manager,
-                default,
-                images.clone(),
-                cx.new(|_| crate::gui::animation_frames::AnimationFrames::default()),
-            )
-        })
-    });
+    let owner = panel_runtime(manager, &images, cx);
     let mut panels = crate::gui::workspace::WorkspacePanels::default();
     let mut sync = |mode, status, fps, visible, cx: &mut gpui::TestAppContext| {
         let config = ConfigSettings {
@@ -2380,17 +2207,11 @@ fn artwork_source_animation_uses_one_owner_gate_across_panels_and_suspension(
     // Loading a static/paused panel must not invent a clock. The existing
     // decode-completion redraw then starts source animation without playback.
     draw(window);
-    assert_eq!(
-        window.update(|window, cx| window.simulate_next_frame(cx)),
-        0
-    );
+    assert_eq!(next_frame(window), 0);
     window.run_until_parked();
     draw(window);
     window.run_until_parked();
-    assert_eq!(
-        window.update(|window, cx| window.simulate_next_frame(cx)),
-        1
-    );
+    assert_eq!(next_frame(window), 1);
 
     for mode in [ArtworkMode::Static, ArtworkMode::Rotating] {
         for status in [PlaybackStatus::Paused, PlaybackStatus::Playing] {
@@ -2398,13 +2219,13 @@ fn artwork_source_animation_uses_one_owner_gate_across_panels_and_suspension(
                 sync(mode, status, fps, true, &mut window.cx);
                 draw(window);
                 assert_eq!(
-                    window.update(|window, cx| window.simulate_next_frame(cx)),
+                    next_frame(window),
                     1,
                     "two source cursors and rotation share one native request",
                 );
                 draw(window);
                 assert_eq!(
-                    window.update(|window, cx| window.simulate_next_frame(cx)),
+                    next_frame(window),
                     usize::from(fps == 0),
                     "positive FPS waits at the owner deadline; zero uses native frames",
                 );
@@ -2421,13 +2242,13 @@ fn artwork_source_animation_uses_one_owner_gate_across_panels_and_suspension(
         draw(window);
         // A native callback already registered before suspension may retire.
         // Its count is not evidence that either consumer advanced.
-        window.update(|window, cx| window.simulate_next_frame(cx));
+        next_frame(window);
         assert_eq!(angles(window), before_reduced_motion);
     }
     window.update(|_, cx| cx.set_reduce_motion(false));
     for _ in 0..2 {
         draw(window);
-        window.update(|window, cx| window.simulate_next_frame(cx));
+        next_frame(window);
     }
     assert!(
         angles(window)
@@ -2440,7 +2261,7 @@ fn artwork_source_animation_uses_one_owner_gate_across_panels_and_suspension(
     window.deactivate_window();
     let before_unfocused_rotation = angles(window);
     draw(window);
-    window.update(|window, cx| window.simulate_next_frame(cx));
+    next_frame(window);
     assert!(
         angles(window)
             .into_iter()
@@ -2458,7 +2279,7 @@ fn artwork_source_animation_uses_one_owner_gate_across_panels_and_suspension(
     draw(window);
     let unfocused_static = angles(window);
     for _ in 0..3 {
-        window.update(|window, cx| window.simulate_next_frame(cx));
+        next_frame(window);
         draw(window);
         assert_eq!(angles(window), unfocused_static);
     }
@@ -2466,7 +2287,7 @@ fn artwork_source_animation_uses_one_owner_gate_across_panels_and_suspension(
     window.run_until_parked();
     draw(window);
     assert_eq!(
-        window.update(|window, cx| window.simulate_next_frame(cx)),
+        next_frame(window),
         1,
         "a focused animated source resumes even while rotation is static"
     );
@@ -2489,11 +2310,8 @@ fn artwork_source_animation_uses_one_owner_gate_across_panels_and_suspension(
         false,
         &mut window.cx,
     );
-    window.update(|window, cx| window.simulate_next_frame(cx));
-    assert_eq!(
-        window.update(|window, cx| window.simulate_next_frame(cx)),
-        0
-    );
+    next_frame(window);
+    assert_eq!(next_frame(window), 0);
     sync(
         ArtworkMode::Static,
         PlaybackStatus::Paused,
@@ -2502,16 +2320,10 @@ fn artwork_source_animation_uses_one_owner_gate_across_panels_and_suspension(
         &mut window.cx,
     );
     draw(window);
-    assert_eq!(
-        window.update(|window, cx| window.simulate_next_frame(cx)),
-        1
-    );
+    assert_eq!(next_frame(window), 1);
     window.run_until_parked();
     draw(window);
-    assert_eq!(
-        window.update(|window, cx| window.simulate_next_frame(cx)),
-        1
-    );
+    assert_eq!(next_frame(window), 1);
 
     sync(
         ArtworkMode::Rotating,
@@ -2521,7 +2333,7 @@ fn artwork_source_animation_uses_one_owner_gate_across_panels_and_suspension(
         &mut window.cx,
     );
     draw(window);
-    window.update(|window, cx| window.simulate_next_frame(cx));
+    next_frame(window);
     sync(
         ArtworkMode::Rotating,
         PlaybackStatus::Playing,
@@ -2530,7 +2342,7 @@ fn artwork_source_animation_uses_one_owner_gate_across_panels_and_suspension(
         &mut window.cx,
     );
     let hidden_angles = angles(window);
-    window.update(|window, cx| window.simulate_next_frame(cx));
+    next_frame(window);
     assert_eq!(angles(window), hidden_angles);
     sync(
         ArtworkMode::Rotating,
@@ -2540,7 +2352,7 @@ fn artwork_source_animation_uses_one_owner_gate_across_panels_and_suspension(
         &mut window.cx,
     );
     draw(window);
-    window.update(|window, cx| window.simulate_next_frame(cx));
+    next_frame(window);
     assert_eq!(
         angles(window),
         hidden_angles,
@@ -2556,12 +2368,9 @@ fn artwork_source_animation_uses_one_owner_gate_across_panels_and_suspension(
 fn artwork_panel_visibility_style_and_layout_transfer_real_decorations(
     cx: &mut gpui::TestAppContext,
 ) {
-    cx.update(|cx| {
-        crate::gui::appearance::theme::set_theme(rivu_presentation::theme::Theme::default(), cx);
-        crate::gui::appearance::fonts::publish(&gpui::font("sans-serif"), 12, cx);
-    });
+    crate::gui::init_panel_appearance(cx);
     use super::super::{
-        artwork_panel::{ArtworkPanel, ArtworkRuntime},
+        artwork_panel::ArtworkPanel,
         layout::{Axis, Node, Panel},
     };
     use rivu_format::config::{ArtworkOptions, ArtworkStyle, ConfigSettings};
@@ -2573,18 +2382,7 @@ fn artwork_panel_visibility_style_and_layout_transfer_real_decorations(
     ));
     let images = ArtworkImageRegistry::default();
     let config = ConfigSettings::default();
-    let artwork = cx.update(|cx| {
-        let default =
-            cx.new(|cx| DefaultArtwork::new(&rivu_presentation::i18n::Localizer::new("en"), cx));
-        cx.new(|cx| {
-            ArtworkRuntime::new(
-                manager,
-                default,
-                images.clone(),
-                cx.new(|_| crate::gui::animation_frames::AnimationFrames::default()),
-            )
-        })
-    });
+    let artwork = panel_runtime(manager, &images, cx);
     let root = |panels: &[(u64, ArtworkStyle, bool)]| Node::Split {
         id: 90,
         axis: Axis::Horizontal,
@@ -2656,7 +2454,7 @@ fn artwork_panel_visibility_style_and_layout_transfer_real_decorations(
     ]);
     sync(Some(&one_hidden), true, &mut window.cx);
     window.update(|window, _| images.release_retired(window));
-    window.update(|window, cx| window.simulate_next_frame(cx));
+    next_frame(window);
     assert!(vinyl_pixels.upgrade().is_some());
 
     let switched = root(&[
@@ -2674,7 +2472,7 @@ fn artwork_panel_visibility_style_and_layout_transfer_real_decorations(
     let glass_pixels = decoded_decoration(window, &glass);
     window.update(|window, _| images.release_retired(window));
     assert!(vinyl_pixels.upgrade().is_some());
-    window.update(|window, cx| window.simulate_next_frame(cx));
+    next_frame(window);
     assert!(vinyl_pixels.upgrade().is_none());
     assert!(glass_pixels.upgrade().is_some());
 
@@ -2697,7 +2495,7 @@ fn artwork_panel_visibility_style_and_layout_transfer_real_decorations(
         .clone();
     assert_ne!(glass, reopened);
     let reopened_pixels = decoded_decoration(window, &reopened);
-    window.update(|window, cx| window.simulate_next_frame(cx));
+    next_frame(window);
     assert!(reopened_pixels.upgrade().is_some());
     // The active-current branch (rather than retirement) is also flushed.
     window.update(|window, cx| {

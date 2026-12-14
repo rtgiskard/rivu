@@ -47,6 +47,14 @@ pub(super) fn fixture(
     (directory, runtime, settings)
 }
 
+#[track_caller]
+fn set_volume(runtime: &CoreRuntime, value: f32) {
+    assert!(
+        futures::executor::block_on(runtime.handle.request_command(Command::Volume { value }))
+            .is_success()
+    );
+}
+
 fn submit(
     settings: &Entity<Settings>,
     cx: &mut TestAppContext,
@@ -57,13 +65,36 @@ fn submit(
     })
 }
 
+struct ApplyReceipt {
+    submission: SettingsSubmission,
+    committed: Arc<Config>,
+    result: std::result::Result<(), String>,
+}
+
+impl ApplyReceipt {
+    fn deliver(self, this: &mut Settings, cx: &mut Context<Settings>) {
+        this.complete_settings_apply(self.submission, self.committed, self.result, cx);
+    }
+}
+
 fn execute(
     runtime: &CoreRuntime,
-    patch: ConfigPatch,
-) -> (Arc<Config>, std::result::Result<(), String>) {
+    (patch, submission): (ConfigPatch, SettingsSubmission),
+) -> ApplyReceipt {
     let response = futures::executor::block_on(runtime.handle.apply_settings(patch));
     let result = response.observed_result();
-    (runtime.handle.editable_config_snapshot(), result)
+    ApplyReceipt {
+        submission,
+        committed: runtime.handle.editable_config_snapshot(),
+        result,
+    }
+}
+
+#[track_caller]
+fn execute_ok(runtime: &CoreRuntime, pending: (ConfigPatch, SettingsSubmission)) -> ApplyReceipt {
+    let receipt = execute(runtime, pending);
+    assert!(receipt.result.is_ok());
+    receipt
 }
 
 pub(super) struct SettingsWindow(Entity<Settings>);
@@ -332,6 +363,25 @@ precision_fields! {
     ArtworkPeriodSeconds => artwork_period_seconds: 23.45678,
 }
 
+#[track_caller]
+fn commit_precise(runtime: &CoreRuntime) -> (Config, Arc<Config>) {
+    let original = runtime.handle.editable_config_snapshot();
+    let precise = precise_config(&original);
+    let patch = ConfigPatch::between(&original, &precise);
+    let result =
+        futures::executor::block_on(runtime.handle.apply_settings(patch)).observed_result();
+    let committed = runtime.handle.editable_config_snapshot();
+    assert!(result.is_ok());
+    (precise, committed)
+}
+
+fn enable_bars(settings: &Entity<Settings>, cx: &mut TestAppContext) {
+    settings.update(cx, |this, cx| {
+        this.model.draft.spectrum_style = SpectrumStyle::Bars;
+        this.sync_field_enabled(cx);
+    });
+}
+
 fn edit_input(
     settings: &Entity<Settings>,
     window: WindowHandle<SettingsWindow>,
@@ -355,10 +405,7 @@ fn rounded_float_displays_preserve_every_original_bit_across_apply_and_unrelated
 ) {
     let (_directory, runtime, settings) = fixture(cx);
     let window = open_window(cx, &settings);
-    let original = runtime.handle.editable_config_snapshot();
-    let precise = precise_config(&original);
-    let (committed, result) = execute(&runtime, ConfigPatch::between(&original, &precise));
-    assert!(result.is_ok());
+    let (precise, committed) = commit_precise(&runtime);
     settings.update(cx, |this, cx| {
         this.reset(&committed, cx);
         assert_numeric_eq(&this.parse(cx).unwrap(), &precise);
@@ -367,12 +414,10 @@ fn rounded_float_displays_preserve_every_original_bit_across_apply_and_unrelated
         if unrelated_edit {
             edit_input(&settings, window, Field::ScanMaxDepth, "7", cx);
         }
-        let (patch, submission) = submit(&settings, cx);
-        let (committed, result) = execute(&runtime, patch);
-        assert!(result.is_ok());
-        assert_numeric_eq(&committed, &precise);
+        let receipt = execute_ok(&runtime, submit(&settings, cx));
+        assert_numeric_eq(&receipt.committed, &precise);
         settings.update(cx, |this, cx| {
-            this.complete_settings_apply(submission, committed, result, cx);
+            receipt.deliver(this, cx);
             assert_numeric_eq(&this.parse(cx).unwrap(), &precise);
         });
     }
@@ -385,10 +430,7 @@ fn genuine_float_edits_accept_high_precision_without_formatting_while_typing(
     let (_directory, runtime, settings) = fixture(cx);
     let window = open_window(cx, &settings);
     let mut expected = precise_config(&runtime.handle.editable_config_snapshot());
-    settings.update(cx, |this, cx| {
-        this.model.draft.spectrum_style = SpectrumStyle::Bars;
-        this.sync_field_enabled(cx);
-    });
+    enable_bars(&settings, cx);
     for (field, text) in numeric_texts(&expected) {
         edit_input(&settings, window, field, &text, cx);
         settings.update(cx, |this, cx| {
@@ -401,12 +443,10 @@ fn genuine_float_edits_accept_high_precision_without_formatting_while_typing(
     settings.update(cx, |this, cx| {
         assert_numeric_eq(&this.parse(cx).unwrap(), &expected);
     });
-    let (patch, submission) = submit(&settings, cx);
-    let (committed, result) = execute(&runtime, patch);
-    assert!(result.is_ok());
-    assert_numeric_eq(&committed, &expected);
+    let receipt = execute_ok(&runtime, submit(&settings, cx));
+    assert_numeric_eq(&receipt.committed, &expected);
     settings.update(cx, |this, cx| {
-        this.complete_settings_apply(submission, committed, result, cx);
+        receipt.deliver(this, cx);
         assert_numeric_eq(&this.parse(cx).unwrap(), &expected);
     });
 }
@@ -415,10 +455,8 @@ fn genuine_float_edits_accept_high_precision_without_formatting_while_typing(
 fn retyping_rounded_values_is_explicit_and_optional_clear_stays_inherited(cx: &mut TestAppContext) {
     let (_directory, runtime, settings) = fixture(cx);
     let window = open_window(cx, &settings);
-    let original = runtime.handle.editable_config_snapshot();
-    let precise = Arc::new(precise_config(&original));
-    let (committed, result) = execute(&runtime, ConfigPatch::between(&original, &precise));
-    assert!(result.is_ok());
+    let (precise, committed) = commit_precise(&runtime);
+    let precise = Arc::new(precise);
     settings.update(cx, |this, cx| this.reset(&committed, cx));
     edit_input(&settings, window, Field::Scale, "1.23", cx);
     edit_input(&settings, window, Field::Volume, "12", cx);
@@ -437,14 +475,12 @@ fn retyping_rounded_values_is_explicit_and_optional_clear_stays_inherited(cx: &m
         assert_eq!(parsed.spectrum_db_range, None);
         assert_eq!(parsed.spectrogram_db_range, None);
     });
-    let (patch, submission) = submit(&settings, cx);
-    let (committed, result) = execute(&runtime, patch);
-    assert!(result.is_ok());
-    assert_eq!(committed.reactive_db_range, None);
-    assert_eq!(committed.spectrum_db_range, None);
-    assert_eq!(committed.spectrogram_db_range, None);
+    let receipt = execute_ok(&runtime, submit(&settings, cx));
+    assert_eq!(receipt.committed.reactive_db_range, None);
+    assert_eq!(receipt.committed.spectrum_db_range, None);
+    assert_eq!(receipt.committed.spectrogram_db_range, None);
     settings.update(cx, |this, cx| {
-        this.complete_settings_apply(submission, committed, result, cx);
+        receipt.deliver(this, cx);
         assert!(this.value(Field::SpectrumDbRange, cx).is_empty());
         assert_eq!(this.parse(cx).unwrap().spectrum_db_range, None);
         // Programmatic fills are not edits, even after earlier user input.
@@ -461,36 +497,29 @@ fn numeric_edits_during_apply_survive_completion_including_same_text_replacement
 ) {
     let (_directory, runtime, settings) = fixture(cx);
     let window = open_window(cx, &settings);
-    let original = runtime.handle.editable_config_snapshot();
-    let precise = precise_config(&original);
-    let (committed, result) = execute(&runtime, ConfigPatch::between(&original, &precise));
-    assert!(result.is_ok());
+    let (_, committed) = commit_precise(&runtime);
     settings.update(cx, |this, cx| this.reset(&committed, cx));
-    let (patch, submission) = submit(&settings, cx);
-    let (committed, result) = execute(&runtime, patch);
-    assert!(result.is_ok());
+    let receipt = execute_ok(&runtime, submit(&settings, cx));
     edit_input(&settings, window, Field::Scale, "1.23", cx);
     edit_input(&settings, window, Field::WaveformPeakGamma, "1e", cx);
     edit_input(&settings, window, Field::SpectrumDbRange, "", cx);
     settings.update(cx, |this, cx| {
-        this.complete_settings_apply(submission, committed, result, cx);
+        receipt.deliver(this, cx);
         assert_eq!(this.value(Field::Scale, cx), "1.23");
         assert_eq!(this.value(Field::WaveformPeakGamma, cx), "1e");
         assert!(this.value(Field::SpectrumDbRange, cx).is_empty());
         assert!(this.parse(cx).is_err());
     });
     edit_input(&settings, window, Field::WaveformPeakGamma, "1.876543", cx);
-    let (patch, submission) = submit(&settings, cx);
-    let (committed, result) = execute(&runtime, patch);
-    assert!(result.is_ok());
-    assert_eq!(committed.ui_scale.to_bits(), 1.23_f32.to_bits());
+    let receipt = execute_ok(&runtime, submit(&settings, cx));
+    assert_eq!(receipt.committed.ui_scale.to_bits(), 1.23_f32.to_bits());
     assert_eq!(
-        committed.waveform_peak_gamma.to_bits(),
+        receipt.committed.waveform_peak_gamma.to_bits(),
         1.876543_f32.to_bits()
     );
-    assert_eq!(committed.spectrum_db_range, None);
+    assert_eq!(receipt.committed.spectrum_db_range, None);
     settings.update(cx, |this, cx| {
-        this.complete_settings_apply(submission, committed, result, cx);
+        receipt.deliver(this, cx);
         assert_eq!(this.parse(cx).unwrap(), *this.model.baseline());
     });
 }
@@ -550,17 +579,9 @@ fn successful_settings_apply_rebases_untouched_controls_and_keeps_later_edits(
         this.model.draft.ui_theme = Theme::TokyoNightDay;
         this.set_value(Field::ScanMaxDepth, "7", None, cx);
     });
-    let (patch, submission) = submit(&settings, cx);
-    assert!(
-        futures::executor::block_on(
-            runtime
-                .handle
-                .request_command(Command::Volume { value: 0.2 })
-        )
-        .is_success()
-    );
-    let (committed, result) = execute(&runtime, patch);
-    assert!(result.is_ok());
+    let pending = submit(&settings, cx);
+    set_volume(&runtime, 0.2);
+    let receipt = execute_ok(&runtime, pending);
     // Hold the completion while a user leaves invalid text and changes a switch.
     cx.update_window(window.into(), |_, window, cx| {
         settings.update(cx, |this, cx| {
@@ -571,7 +592,7 @@ fn successful_settings_apply_rebases_untouched_controls_and_keeps_later_edits(
             });
             this.model.draft.visualization_enabled = false;
             this.model.draft.ui_theme = Theme::TokyoNight;
-            this.complete_settings_apply(submission, committed, result, cx);
+            receipt.deliver(this, cx);
             assert_eq!(this.model.baseline().scan_max_depth, 7);
             assert_eq!(this.model.baseline().volume, 0.2);
             assert_eq!(this.model.baseline().ui_theme, Theme::TokyoNightDay);
@@ -590,19 +611,11 @@ fn successful_settings_apply_rebases_untouched_controls_and_keeps_later_edits(
         });
     })
     .unwrap();
-    let (patch, submission) = submit(&settings, cx);
-    assert!(
-        futures::executor::block_on(
-            runtime
-                .handle
-                .request_command(Command::Volume { value: 0.3 })
-        )
-        .is_success()
-    );
-    let (committed, result) = execute(&runtime, patch);
-    assert!(result.is_ok());
+    let pending = submit(&settings, cx);
+    set_volume(&runtime, 0.3);
+    let receipt = execute_ok(&runtime, pending);
     settings.update(cx, |this, cx| {
-        this.complete_settings_apply(submission, committed, result, cx);
+        receipt.deliver(this, cx);
         let visible = this.parse(cx).unwrap();
         assert_eq!(visible.scan_max_depth, 9);
         assert_eq!(visible.volume, 0.3);
@@ -626,12 +639,10 @@ fn root_paths_preserve_semicolons_and_trailing_spaces_across_apply(cx: &mut Test
         this.model.draft.library_roots = roots.clone();
         assert_eq!(this.parse(cx).unwrap().library_roots, roots);
     });
-    let (patch, submission) = submit(&settings, cx);
-    let (committed, result) = execute(&runtime, patch);
-    assert!(result.is_ok());
-    assert_eq!(committed.library_roots, roots);
+    let receipt = execute_ok(&runtime, submit(&settings, cx));
+    assert_eq!(receipt.committed.library_roots, roots);
     settings.update(cx, |this, cx| {
-        this.complete_settings_apply(submission, committed, result, cx);
+        receipt.deliver(this, cx);
         assert_eq!(this.parse(cx).unwrap().library_roots, roots);
     });
     assert_eq!(
@@ -652,30 +663,27 @@ fn unedited_roots_rebase_external_changes_and_keep_pending_list_edits(cx: &mut T
     settings.update(cx, |this, cx| {
         this.set_value(Field::ScanMaxDepth, "7", None, cx);
     });
-    let (patch, submission) = submit(&settings, cx);
+    let pending = submit(&settings, cx);
     runtime
         .handle
         .update_config(rivu_protocol::model::ConfigMutation::AddLibraryRoot(
             external.clone(),
         ))
         .unwrap();
-    let (committed, result) = execute(&runtime, patch);
-    assert!(result.is_ok());
-    assert_eq!(committed.library_roots, vec![external.clone()]);
+    let receipt = execute_ok(&runtime, pending);
+    assert_eq!(receipt.committed.library_roots, vec![external.clone()]);
     settings.update(cx, |this, cx| {
-        this.complete_settings_apply(submission, committed, result, cx);
+        receipt.deliver(this, cx);
         assert_eq!(
             this.parse(cx).unwrap().library_roots,
             vec![external.clone()]
         );
     });
-    let (patch, submission) = submit(&settings, cx);
-    let (committed, result) = execute(&runtime, patch);
-    assert!(result.is_ok());
+    let receipt = execute_ok(&runtime, submit(&settings, cx));
     settings.update(cx, |this, cx| {
         this.model.draft.library_roots.clear();
         this.model.draft.library_roots.push(later.clone());
-        this.complete_settings_apply(submission, committed, result, cx);
+        receipt.deliver(this, cx);
         assert_eq!(this.model.baseline().library_roots, vec![external]);
         assert_eq!(this.parse(cx).unwrap().library_roots, vec![later]);
     });
@@ -694,14 +702,13 @@ fn failed_settings_apply_retains_edits_and_baseline_for_retry(cx: &mut TestAppCo
         this.set_value(Field::ScanMaxDepth, "7", None, cx);
     });
     edit_input(&settings, window, Field::Scale, "1.345678", cx);
-    let (patch, submission) = submit(&settings, cx);
-    let (committed, result) = execute(&runtime, patch);
-    assert!(result.is_err());
+    let receipt = execute(&runtime, submit(&settings, cx));
+    assert!(receipt.result.is_err());
     edit_input(&settings, window, Field::Scale, "1.456789", cx);
     settings.update(cx, |this, cx| {
         this.set_value(Field::ScanMaxDepth, "9", None, cx);
         this.model.draft.visualization_enabled = false;
-        this.complete_settings_apply(submission, committed, result, cx);
+        receipt.deliver(this, cx);
         assert_eq!(
             this.model.baseline().scan_max_depth,
             rivu_format::config::DEFAULT_SCAN_MAX_DEPTH
@@ -718,11 +725,9 @@ fn failed_settings_apply_retains_edits_and_baseline_for_retry(cx: &mut TestAppCo
         );
     });
     std::fs::remove_dir(&path).unwrap();
-    let (patch, submission) = submit(&settings, cx);
-    let (committed, result) = execute(&runtime, patch);
-    assert!(result.is_ok());
+    let receipt = execute_ok(&runtime, submit(&settings, cx));
     settings.update(cx, |this, cx| {
-        this.complete_settings_apply(submission, committed, result, cx);
+        receipt.deliver(this, cx);
         assert_eq!(this.model.baseline().scan_max_depth, 9);
         assert_eq!(
             this.model.baseline().ui_scale.to_bits(),
@@ -740,7 +745,7 @@ fn pending_global_apply_blocks_cancel_until_completion(cx: &mut TestAppContext) 
     settings.update(cx, |this, cx| {
         this.set_value(Field::ScanMaxDepth, "7", None, cx);
     });
-    let (patch, submission) = submit(&settings, cx);
+    let pending = submit(&settings, cx);
     settings.update(cx, |this, cx| {
         let session = this.model.session();
         this.set_value(Field::ScanMaxDepth, "9", None, cx);
@@ -750,10 +755,9 @@ fn pending_global_apply_blocks_cancel_until_completion(cx: &mut TestAppContext) 
         assert_eq!(this.model.session(), session);
         assert_eq!(this.value(Field::ScanMaxDepth, cx), "9");
     });
-    let (committed, result) = execute(&runtime, patch);
-    assert!(result.is_ok());
+    let receipt = execute_ok(&runtime, pending);
     settings.update(cx, |this, cx| {
-        this.complete_settings_apply(submission, committed, result, cx);
+        receipt.deliver(this, cx);
         assert_eq!(this.value(Field::ScanMaxDepth, cx), "9");
         this.cancel(cx);
         assert!(!this.active);
@@ -855,9 +859,7 @@ fn settings_completion_cannot_modify_a_reopened_edit_session(cx: &mut TestAppCon
     settings.update(cx, |this, cx| {
         this.set_value(Field::ScanMaxDepth, "7", None, cx)
     });
-    let (patch, old_submission) = submit(&settings, cx);
-    let (old_committed, old_result) = execute(&runtime, patch);
-    assert!(old_result.is_ok());
+    let old = execute_ok(&runtime, submit(&settings, cx));
     settings.update(cx, |this, cx| {
         // Explicitly replace the session to exercise stale completion protection;
         // user cancellation cannot close a session with an in-flight apply.
@@ -866,18 +868,17 @@ fn settings_completion_cannot_modify_a_reopened_edit_session(cx: &mut TestAppCon
         this.active = true;
         this.set_value(Field::ScanMaxDepth, "9", None, cx);
     });
-    let (patch, submission) = submit(&settings, cx);
+    let pending = submit(&settings, cx);
     settings.update(cx, |this, cx| {
-        this.complete_settings_apply(old_submission, old_committed, old_result, cx);
+        old.deliver(this, cx);
         assert!(this.model.applying());
         assert!(this.model.feedback().is_none());
         assert_eq!(this.model.baseline().scan_max_depth, 7);
         assert_eq!(this.value(Field::ScanMaxDepth, cx), "9");
     });
-    let (committed, result) = execute(&runtime, patch);
-    assert!(result.is_ok());
+    let receipt = execute_ok(&runtime, pending);
     settings.update(cx, |this, cx| {
-        this.complete_settings_apply(submission, committed, result, cx);
+        receipt.deliver(this, cx);
         assert!(!this.model.applying());
         assert_eq!(this.parse(cx).unwrap().scan_max_depth, 9);
     });
@@ -903,12 +904,10 @@ fn scan_min_duration_accepts_only_u32_seconds_and_applies(cx: &mut TestAppContex
         settings.update(cx, |this, cx| {
             this.set_value(Field::ScanMinDurationSeconds, seconds.to_string(), None, cx);
         });
-        let (patch, submission) = submit(&settings, cx);
-        let (committed, result) = execute(&runtime, patch);
-        assert!(result.is_ok());
-        assert_eq!(committed.scan_min_duration_seconds, seconds);
+        let receipt = execute_ok(&runtime, submit(&settings, cx));
+        assert_eq!(receipt.committed.scan_min_duration_seconds, seconds);
         settings.update(cx, |this, cx| {
-            this.complete_settings_apply(submission, committed, result, cx);
+            receipt.deliver(this, cx);
             assert_eq!(this.parse(cx).unwrap().scan_min_duration_seconds, seconds);
         });
     }
@@ -932,12 +931,10 @@ fn shared_animation_fps_validates_routes_and_applies(cx: &mut TestAppContext) {
             assert_eq!(this.parse(cx).unwrap().animation_fps, fps);
         }
     });
-    let (patch, submission) = submit(&settings, cx);
-    let (committed, result) = execute(&runtime, patch);
-    assert!(result.is_ok());
-    assert_eq!(committed.animation_fps, 0);
+    let receipt = execute_ok(&runtime, submit(&settings, cx));
+    assert_eq!(receipt.committed.animation_fps, 0);
     settings.update(cx, |this, cx| {
-        this.complete_settings_apply(submission, committed, result, cx);
+        receipt.deliver(this, cx);
         assert_eq!(this.value(Field::AnimationFps, cx), "0");
     });
 }
@@ -946,22 +943,26 @@ fn shared_animation_fps_validates_routes_and_applies(cx: &mut TestAppContext) {
 fn successful_feedback_clears_on_text_edits_and_later_apply_edits(cx: &mut TestAppContext) {
     let (_directory, runtime, settings) = fixture(cx);
     let window = open_window(cx, &settings);
-    let (patch, submission) = submit(&settings, cx);
-    let (committed, result) = execute(&runtime, patch);
+    let receipt = execute(&runtime, submit(&settings, cx));
     settings.update(cx, |this, cx| {
-        this.complete_settings_apply(submission, committed, result, cx);
+        receipt.deliver(this, cx);
         assert_eq!(this.model.feedback(), &Some(Ok(())));
     });
     edit_input(&settings, window, Field::ScanMaxDepth, "7", cx);
     settings.read_with(cx, |this, _| assert!(this.model.feedback().is_none()));
-    let (patch, submission) = submit(&settings, cx);
-    let (committed, result) = execute(&runtime, patch);
+    let receipt = execute(&runtime, submit(&settings, cx));
     edit_input(&settings, window, Field::Scale, "1e", cx);
     settings.update(cx, |this, cx| {
-        this.complete_settings_apply(submission, committed, result, cx);
+        receipt.deliver(this, cx);
         assert!(this.model.feedback().is_none());
         assert_eq!(this.value(Field::Scale, cx), "1e");
     });
+}
+
+#[track_caller]
+fn assert_field_issue(this: &Settings, field: Field, cx: &App) {
+    let error = this.parse(cx).unwrap_err();
+    assert_eq!(error.downcast_ref::<FieldIssue>().unwrap().field, field);
 }
 
 #[gpui::test]
@@ -981,11 +982,7 @@ fn invalid_disabled_drafts_route_to_owner_and_reset_only_that_field(cx: &mut Tes
         assert_eq!(this.value(Field::Font, cx), "custom-font");
         assert!(this.parse(cx).is_ok());
         this.set_value(Field::ArtworkPeriodSeconds, "0", None, cx);
-        let error = this.parse(cx).unwrap_err();
-        assert_eq!(
-            error.downcast_ref::<FieldIssue>().unwrap().field,
-            Field::ArtworkPeriodSeconds
-        );
+        assert_field_issue(this, Field::ArtworkPeriodSeconds, cx);
         this.restore_field_text(Field::ArtworkPeriodSeconds, cx);
         assert!(this.parse(cx).is_ok());
     });
@@ -1012,14 +1009,7 @@ fn spectrum_layout_parses_only_active_value_and_validates_boundaries(cx: &mut Te
         }
         for text in ["", "1e", "NaN", "inf", "0", "20.01"] {
             this.set_value(Field::SpectrumAutoWidth, text, None, cx);
-            assert_eq!(
-                this.parse(cx)
-                    .unwrap_err()
-                    .downcast_ref::<FieldIssue>()
-                    .unwrap()
-                    .field,
-                Field::SpectrumAutoWidth
-            );
+            assert_field_issue(this, Field::SpectrumAutoWidth, cx);
         }
         this.restore_field_text(Field::SpectrumAutoWidth, cx);
         this.select_spectrum_layout(SpectrumLayoutMode::Fixed, cx);
@@ -1035,14 +1025,7 @@ fn spectrum_layout_parses_only_active_value_and_validates_boundaries(cx: &mut Te
         }
         for text in ["", "0", "513", "1.5", "-1"] {
             this.set_value(Field::SpectrumFixedCount, text, None, cx);
-            assert_eq!(
-                this.parse(cx)
-                    .unwrap_err()
-                    .downcast_ref::<FieldIssue>()
-                    .unwrap()
-                    .field,
-                Field::SpectrumFixedCount
-            );
+            assert_field_issue(this, Field::SpectrumFixedCount, cx);
         }
     });
 }
@@ -1052,10 +1035,7 @@ fn spectrum_mode_switch_rejects_invalid_edits_and_same_mode_keeps_precision(
     cx: &mut TestAppContext,
 ) {
     let (_directory, _runtime, settings) = fixture(cx);
-    settings.update(cx, |this, cx| {
-        this.model.draft.spectrum_style = SpectrumStyle::Bars;
-        this.sync_field_enabled(cx);
-    });
+    enable_bars(&settings, cx);
     let window = open_window(cx, &settings);
     edit_input(&settings, window, Field::SpectrumAutoWidth, "1e", cx);
     settings.update(cx, |this, cx| {
@@ -1098,20 +1078,16 @@ fn spectrum_mode_switch_during_apply_preserves_new_mode_and_later_partial_text(
     cx: &mut TestAppContext,
 ) {
     let (_directory, runtime, settings) = fixture(cx);
-    settings.update(cx, |this, cx| {
-        this.model.draft.spectrum_style = SpectrumStyle::Bars;
-        this.sync_field_enabled(cx);
-    });
+    enable_bars(&settings, cx);
     let window = open_window(cx, &settings);
     edit_input(&settings, window, Field::SpectrumAutoWidth, "4.567891", cx);
-    let (patch, submission) = submit(&settings, cx);
-    let (committed, result) = execute(&runtime, patch);
+    let receipt = execute(&runtime, submit(&settings, cx));
     settings.update(cx, |this, cx| {
         this.select_spectrum_layout(SpectrumLayoutMode::Fixed, cx);
     });
     edit_input(&settings, window, Field::SpectrumFixedCount, "127", cx);
     settings.update(cx, |this, cx| {
-        this.complete_settings_apply(submission, committed, result, cx);
+        receipt.deliver(this, cx);
         assert_eq!(
             this.model.baseline().spectrum_bar_layout,
             SpectrumBarLayout::Automatic { width: 4.567891 }
@@ -1122,8 +1098,7 @@ fn spectrum_mode_switch_during_apply_preserves_new_mode_and_later_partial_text(
         );
         assert!(this.model.feedback().is_none());
     });
-    let (patch, submission) = submit(&settings, cx);
-    let (committed, result) = execute(&runtime, patch);
+    let receipt = execute(&runtime, submit(&settings, cx));
     settings.update(cx, |this, cx| {
         this.select_spectrum_layout(SpectrumLayoutMode::Automatic, cx);
     });
@@ -1132,7 +1107,7 @@ fn spectrum_mode_switch_during_apply_preserves_new_mode_and_later_partial_text(
         this.select_spectrum_layout(SpectrumLayoutMode::Fixed, cx);
         assert!(this.layout_switch_error.is_some());
         let pending_layout = this.model.draft.spectrum_bar_layout;
-        this.complete_settings_apply(submission, committed, result, cx);
+        receipt.deliver(this, cx);
         assert_eq!(
             this.model.baseline().spectrum_bar_layout,
             SpectrumBarLayout::Fixed { count: 127 }
@@ -1145,10 +1120,9 @@ fn spectrum_mode_switch_during_apply_preserves_new_mode_and_later_partial_text(
         assert!(this.layout_switch_error.is_none());
         assert_eq!(this.parse(cx).unwrap().spectrum_bar_layout, pending_layout);
     });
-    let (patch, submission) = submit(&settings, cx);
-    let (committed, result) = execute(&runtime, patch);
+    let receipt = execute(&runtime, submit(&settings, cx));
     settings.update(cx, |this, cx| {
-        this.complete_settings_apply(submission, committed, result, cx);
+        receipt.deliver(this, cx);
         assert_eq!(this.model.feedback(), &Some(Ok(())));
     });
 }
@@ -1158,28 +1132,26 @@ fn spectrum_switch_back_fences_identical_text_and_discard_fences_completion(
     cx: &mut TestAppContext,
 ) {
     let (_directory, runtime, settings) = fixture(cx);
-    let (patch, submission) = submit(&settings, cx);
-    let (committed, result) = execute(&runtime, patch);
+    let mut receipt = execute(&runtime, submit(&settings, cx));
     settings.update(cx, |this, cx| {
         this.select_spectrum_layout(SpectrumLayoutMode::Fixed, cx);
         this.select_spectrum_layout(SpectrumLayoutMode::Automatic, cx);
         let pending_layout = this.parse(cx).unwrap().spectrum_bar_layout;
-        let mut external = committed.as_ref().clone();
-        external.spectrum_bar_layout = SpectrumBarLayout::Fixed { count: 99 };
-        this.complete_settings_apply(submission, Arc::new(external), result, cx);
+        Arc::make_mut(&mut receipt.committed).spectrum_bar_layout =
+            SpectrumBarLayout::Fixed { count: 99 };
+        receipt.deliver(this, cx);
         assert_eq!(
             this.model.baseline().spectrum_bar_layout,
             SpectrumBarLayout::Fixed { count: 99 }
         );
         assert_eq!(this.parse(cx).unwrap().spectrum_bar_layout, pending_layout);
     });
-    let (patch, submission) = submit(&settings, cx);
-    let (committed, result) = execute(&runtime, patch);
+    let receipt = execute(&runtime, submit(&settings, cx));
     settings.update(cx, |this, cx| {
-        this.reset(&Arc::clone(&committed), cx);
+        this.reset(&receipt.committed, cx);
         this.select_spectrum_layout(SpectrumLayoutMode::Fixed, cx);
         let pending_layout = this.parse(cx).unwrap().spectrum_bar_layout;
-        this.complete_settings_apply(submission, committed, result, cx);
+        receipt.deliver(this, cx);
         assert_eq!(this.parse(cx).unwrap().spectrum_bar_layout, pending_layout);
     });
 }

@@ -154,6 +154,17 @@ fn equal_refreshed_counts_clear_retention_and_settle() {
     );
 }
 
+impl LibraryBrowser {
+    fn search_count_request(
+        &mut self,
+        roots: &[std::path::PathBuf],
+        revisions: QueryRevisions,
+    ) -> Option<SearchCountRequest> {
+        self.prepare_search_counts(roots, revisions, Instant::now())
+            .1
+    }
+}
+
 fn load_root_totals(
     library: &mut LibraryBrowser,
     roots: &[std::path::PathBuf],
@@ -190,10 +201,7 @@ fn filtered_counts_survive_failed_root_totals_until_explicit_retry() {
             1 => library.buffer.favorite = Some(true),
             _ => library.buffer.missing = Some(true),
         }
-        let request = library
-            .prepare_search_counts(&roots, revisions, Instant::now())
-            .1
-            .unwrap();
+        let request = library.search_count_request(&roots, revisions).unwrap();
         assert_eq!(library.root_count_label(&roots[0], Instant::now()), "- / -");
         load_other_total(&mut library, &roots, revisions, Some(0));
         assert!(library.accept_search_counts(
@@ -218,12 +226,7 @@ fn filtered_counts_survive_failed_root_totals_until_explicit_retry() {
         );
         library.retry_root_counts();
         load_root_totals(&mut library, &roots, revisions);
-        assert!(
-            library
-                .prepare_search_counts(&roots, revisions, Instant::now())
-                .1
-                .is_none()
-        );
+        assert!(library.search_count_request(&roots, revisions).is_none());
         assert_eq!(library.root_count_label(&roots[0], Instant::now()), "1 / 3");
         assert!(!library.root_count_failed(&roots[0]));
         assert_eq!(library.search_counts(Instant::now()), Some((1, 3)));
@@ -235,29 +238,16 @@ fn late_totals_and_superseded_filter_results_cannot_publish() {
     let mut library = LibraryBrowser::default();
     let roots = vec![std::path::PathBuf::from("/music")];
     let mut revisions = QueryRevisions::default();
-    assert!(
-        library
-            .prepare_search_counts(&roots, revisions, Instant::now())
-            .1
-            .is_none()
-    );
+    assert!(library.search_count_request(&roots, revisions).is_none());
     assert!(!library.search_counts_pending());
     let (old_generation, offsets) =
         library.begin_root_counts(&roots, revisions.structure, Instant::now());
     let old_other = library.prepare_other_count().unwrap();
     library.refresh_search("needle".into());
-    let old = library
-        .prepare_search_counts(&roots, revisions, Instant::now())
-        .1
-        .unwrap();
+    let old = library.search_count_request(&roots, revisions).unwrap();
     library.refresh_search("changed".into());
     revisions.structure += 1;
-    assert!(
-        library
-            .prepare_search_counts(&roots, revisions, Instant::now())
-            .1
-            .is_none()
-    );
+    assert!(library.search_count_request(&roots, revisions).is_none());
     assert!(library.prepare_other_count().is_none());
     assert!(!library.publish_other_count(
         &old_other,
@@ -283,10 +273,7 @@ fn late_totals_and_superseded_filter_results_cannot_publish() {
     ));
     assert_eq!(library.search_count_parts(Instant::now()), (None, None));
     load_root_totals(&mut library, &roots, revisions);
-    let request = library
-        .prepare_search_counts(&roots, revisions, Instant::now())
-        .1
-        .unwrap();
+    let request = library.search_count_request(&roots, revisions).unwrap();
     assert_eq!(library.search_count_parts(Instant::now()), (None, Some(3)));
     assert_eq!(library.root_count_label(&roots[0], Instant::now()), "- / 3");
     assert_eq!(request.scope.query.as_deref(), Some("changed"));
@@ -342,19 +329,11 @@ fn count_totals_follow_structure_while_sort_and_filter_reuse_membership() {
             total: 4,
         }],
     );
-    assert!(
-        library
-            .prepare_search_counts(&roots, revisions, Instant::now())
-            .1
-            .is_none()
-    );
+    assert!(library.search_count_request(&roots, revisions).is_none());
     load_other_total(&mut library, &roots, revisions, Some(0));
     assert_eq!(library.search_counts(Instant::now()), Some((4, 4)));
     library.refresh_search("needle".into());
-    let request = library
-        .prepare_search_counts(&roots, revisions, Instant::now())
-        .1
-        .unwrap();
+    let request = library.search_count_request(&roots, revisions).unwrap();
     library.buffer.sort = LibrarySort::MostPlayed;
     revisions.library += 1;
     revisions.bitrate += 1;
@@ -381,12 +360,7 @@ fn count_totals_follow_structure_while_sort_and_filter_reuse_membership() {
     revisions.structure += 1;
     let now = Instant::now();
     library.sync_search_counts(&roots, revisions, now);
-    assert!(
-        library
-            .prepare_search_counts(&roots, revisions, Instant::now())
-            .1
-            .is_some()
-    );
+    assert!(library.search_count_request(&roots, revisions).is_some());
     assert!(library.counts.totals.is_empty());
     assert_eq!(library.search_count_parts(now), (Some(1), None));
 }
@@ -411,10 +385,7 @@ fn newer_structure_totals_do_not_pair_with_retained_matches() {
     };
     load_root(&mut library, revisions, 10);
     load_other_total(&mut library, &roots, revisions, Some(4));
-    let read = library
-        .prepare_search_counts(&roots, revisions, Instant::now())
-        .1
-        .unwrap();
+    let read = library.search_count_request(&roots, revisions).unwrap();
     assert!(library.accept_search_counts(
         read,
         &roots,
@@ -433,10 +404,7 @@ fn newer_structure_totals_do_not_pair_with_retained_matches() {
     revisions.structure += 1;
     let now = Instant::now();
     library.sync_search_counts(&roots, revisions, now);
-    let read = library
-        .prepare_search_counts(&roots, revisions, Instant::now())
-        .1
-        .unwrap();
+    let read = library.search_count_request(&roots, revisions).unwrap();
     assert_eq!(library.search_count_parts(now), (Some(11), None));
     load_root(&mut library, revisions, 2);
     assert_eq!(library.root_count_label(&roots[0], now), "- / 2");
@@ -466,26 +434,13 @@ fn search_count_timeout_keeps_worker_until_latest_demand_can_run() {
     let revisions = QueryRevisions::default();
     library.refresh_search("needle".into());
     load_root_totals(&mut library, &roots, revisions);
-    let old = library
-        .prepare_search_counts(&roots, revisions, Instant::now())
-        .1
-        .unwrap();
+    let old = library.search_count_request(&roots, revisions).unwrap();
     assert!(library.publish_search_counts(&old, &roots, revisions, Err(CountBlock::Failed)));
     assert!(library.search_counts_pending());
-    assert!(
-        library
-            .prepare_search_counts(&roots, revisions, Instant::now())
-            .1
-            .is_none()
-    );
+    assert!(library.search_count_request(&roots, revisions).is_none());
     for query in ["one", "latest"] {
         library.refresh_search(query.into());
-        assert!(
-            library
-                .prepare_search_counts(&roots, revisions, Instant::now())
-                .1
-                .is_none()
-        );
+        assert!(library.search_count_request(&roots, revisions).is_none());
     }
     assert!(!library.publish_search_counts(&old, &roots, revisions, Err(CountBlock::Failed)));
     assert!(!library.accept_search_counts(
@@ -494,10 +449,7 @@ fn search_count_timeout_keeps_worker_until_latest_demand_can_run() {
         revisions,
         Ok(search_count_result(&roots[0], 99))
     ));
-    let latest = library
-        .prepare_search_counts(&roots, revisions, Instant::now())
-        .1
-        .unwrap();
+    let latest = library.search_count_request(&roots, revisions).unwrap();
     assert!(library.accept_search_counts(
         latest,
         &roots,
@@ -557,12 +509,7 @@ fn search_counts_changed_demand_rejects_old_completion_and_releases_worker() {
             ));
             assert_eq!(library.search_counts(Instant::now()), Some((2, 3)));
             assert!(!library.search_counts_pending());
-            assert!(
-                library
-                    .prepare_search_counts(&roots, revisions, Instant::now())
-                    .1
-                    .is_none()
-            );
+            assert!(library.search_count_request(&roots, revisions).is_none());
         }
     }
 }
@@ -581,12 +528,7 @@ fn search_counts_hidden_cancellation_keeps_worker_until_completion_then_resumes(
         assert!(!request.ticket.is_current());
         assert!(library.search_counts_pending());
         // Revealing before physical completion cannot submit another worker.
-        assert!(
-            library
-                .prepare_search_counts(&roots, revisions, Instant::now())
-                .1
-                .is_none()
-        );
+        assert!(library.search_count_request(&roots, revisions).is_none());
         let result = (!failed_completion)
             .then(|| search_count_result(&roots[0], 99))
             .ok_or(CountBlock::Failed);
@@ -603,12 +545,7 @@ fn search_counts_hidden_cancellation_keeps_worker_until_completion_then_resumes(
         ));
         library.cancel_pending_reads();
         assert_eq!(library.search_counts(Instant::now()), Some((1, 3)));
-        assert!(
-            library
-                .prepare_search_counts(&roots, revisions, Instant::now())
-                .1
-                .is_none()
-        );
+        assert!(library.search_count_request(&roots, revisions).is_none());
     }
 }
 
@@ -632,24 +569,14 @@ fn search_counts_failure_requires_retry_or_changed_demand() {
     assert_eq!(library.root_count_label(&roots[0], Instant::now()), "- / 3");
     assert!(library.root_count_failed(&roots[0]));
     library.cancel_pending_reads();
-    assert!(
-        library
-            .prepare_search_counts(&roots, revisions, Instant::now())
-            .1
-            .is_none()
-    );
+    assert!(library.search_count_request(&roots, revisions).is_none());
     assert!(library.root_count_failed(&roots[0]));
     library.retry_root_counts();
     assert!(!library.root_count_failed(&roots[0]));
     let (_, request) = library.prepare_search_counts(&roots, revisions, Instant::now());
     // Retrying again while pending cannot release the worker slot.
     library.retry_root_counts();
-    assert!(
-        library
-            .prepare_search_counts(&roots, revisions, Instant::now())
-            .1
-            .is_none()
-    );
+    assert!(library.search_count_request(&roots, revisions).is_none());
     assert!(library.accept_search_counts(
         request.unwrap(),
         &roots,
@@ -689,10 +616,7 @@ fn other_counts_failure_requires_explicit_retry_then_recovers_with_or_without_ro
             assert!(library.other_count_failed());
             assert_eq!(library.search_count_parts(Instant::now()), (None, None));
             if filtered {
-                let request = library
-                    .prepare_search_counts(&roots, revisions, Instant::now())
-                    .1
-                    .unwrap();
+                let request = library.search_count_request(&roots, revisions).unwrap();
                 assert!(library.accept_search_counts(
                     request,
                     &roots,
@@ -725,12 +649,7 @@ fn other_counts_failure_requires_explicit_retry_then_recovers_with_or_without_ro
             );
             assert!(!library.other_count_failed());
             assert!(!library.search_counts_pending());
-            assert!(
-                library
-                    .prepare_search_counts(&roots, revisions, Instant::now())
-                    .1
-                    .is_none()
-            );
+            assert!(library.search_count_request(&roots, revisions).is_none());
         }
     }
 }
@@ -876,10 +795,7 @@ fn empty_library_resolves_filtered_caption_after_matching_count_failure() {
     let roots = [];
     let mut revisions = QueryRevisions::default();
     library.refresh_search("needle".into());
-    let read = library
-        .prepare_search_counts(&roots, revisions, Instant::now())
-        .1
-        .unwrap();
+    let read = library.search_count_request(&roots, revisions).unwrap();
     assert!(library.accept_search_counts(read, &roots, revisions, Err(CountBlock::Failed)));
     assert!(library.other_count_failed());
     assert_eq!(library.search_count_parts(Instant::now()), (None, None));
@@ -890,24 +806,14 @@ fn empty_library_resolves_filtered_caption_after_matching_count_failure() {
     );
     assert_eq!(library.tree().row_count(), 0);
     library.refresh_search("another filter".into());
-    assert!(
-        library
-            .prepare_search_counts(&roots, revisions, Instant::now())
-            .1
-            .is_none()
-    );
+    assert!(library.search_count_request(&roots, revisions).is_none());
     assert_eq!(
         library.search_count_parts(Instant::now()),
         (Some(0), Some(0))
     );
 
     revisions.structure += 1;
-    assert!(
-        library
-            .prepare_search_counts(&roots, revisions, Instant::now())
-            .1
-            .is_some()
-    );
+    assert!(library.search_count_request(&roots, revisions).is_some());
     assert_eq!(library.search_count_parts(Instant::now()), (None, None));
 }
 
@@ -919,23 +825,13 @@ fn initially_empty_other_counts_remove_the_no_root_placeholder_without_redemand(
             library.toggle_view();
         }
         let revisions = QueryRevisions::default();
-        assert!(
-            library
-                .prepare_search_counts(&[], revisions, Instant::now())
-                .1
-                .is_none()
-        );
+        assert!(library.search_count_request(&[], revisions).is_none());
         assert_eq!(library.tree.root_total(), Some(1));
         load_other_total(&mut library, &[], revisions, Some(0));
         assert_eq!(library.tree.root_total(), Some(0));
         assert_eq!(library.tree.row_count(), 0);
         assert!(library.demand_directories(0..1).is_empty());
-        assert!(
-            library
-                .prepare_search_counts(&[], revisions, Instant::now())
-                .1
-                .is_none()
-        );
+        assert!(library.search_count_request(&[], revisions).is_none());
         assert_eq!(library.tree.row_count(), 0);
     }
 }

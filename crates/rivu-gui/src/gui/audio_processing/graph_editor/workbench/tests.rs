@@ -211,10 +211,13 @@ fn fit_extreme_origin_renders_scaled_cards_and_preserves_pan_and_node_drag_contr
         this.command_active = false;
         this.graph_fit(None, cx);
     });
-    draw(cx, handle);
-    let fitted = VisualTestContext::from_window(handle, cx)
-        .debug_bounds("graph-card-7-4")
-        .unwrap();
+    let draw_card = |cx: &mut TestAppContext| {
+        draw(cx, handle);
+        VisualTestContext::from_window(handle, cx)
+            .debug_bounds("graph-card-7-4")
+            .unwrap()
+    };
+    let fitted = draw_card(cx);
     assert!((f32::from(fitted.size.width) - NODE_WIDTH).abs() < 0.1);
     owner.update(cx, |this, cx| {
         let anchor = this
@@ -224,28 +227,31 @@ fn fit_extreme_origin_renders_scaled_cards_and_preserves_pan_and_node_drag_contr
             .map(|v| v as f32);
         this.graph_zoom_to(1.2, anchor, cx);
     });
-    draw(cx, handle);
-    let zoomed = VisualTestContext::from_window(handle, cx)
-        .debug_bounds("graph-card-7-4")
-        .unwrap();
+    let zoomed = draw_card(cx);
     assert!((f32::from(zoomed.size.width) - NODE_WIDTH * 1.2).abs() < 0.1);
     assert!((f32::from(zoomed.origin.x - fitted.origin.x)).abs() < 0.1);
     assert!((f32::from(zoomed.origin.y - fitted.origin.y)).abs() < 0.1);
     let start = zoomed.origin + point(px(16.), px(16.));
     let end = start + point(px(48.), px(-24.));
+    let release = |window: &mut Window, cx: &mut gpui::App, button, position| {
+        window.dispatch_event(
+            MouseUpEvent {
+                button,
+                position,
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+    };
     cx.update_window(handle, |_, window, cx| {
         owner.update(cx, |this, cx| {
-            this.graph_start_pointer(
-                PANEL,
-                None,
-                &MouseDownEvent {
-                    button: MouseButton::Middle,
-                    position: start,
-                    ..Default::default()
-                },
-                window,
-                cx,
-            );
+            let down = MouseDownEvent {
+                button: MouseButton::Middle,
+                position: start,
+                ..Default::default()
+            };
+            this.graph_start_pointer(PANEL, None, &down, window, cx);
             this.graph_move_pointer(end, window, cx);
             let before = this
                 .graph_editor
@@ -254,52 +260,29 @@ fn fit_extreme_origin_renders_scaled_cards_and_preserves_pan_and_node_drag_contr
             let preview = this.graph_view().screen([f64::from(f32::MAX); 2], [0.; 2]);
             assert_eq!(preview, [before[0] + 48., before[1] - 24.]);
         });
-        window.dispatch_event(
-            MouseUpEvent {
-                button: MouseButton::Middle,
-                position: end,
-                ..Default::default()
-            }
-            .to_platform_input(),
-            cx,
-        );
+        release(window, cx, MouseButton::Middle, end);
     })
     .unwrap();
-    draw(cx, handle);
-    let panned = VisualTestContext::from_window(handle, cx)
-        .debug_bounds("graph-card-7-4")
-        .unwrap();
+    let panned = draw_card(cx);
     assert!((f32::from(panned.origin.x - zoomed.origin.x) - 48.).abs() < 0.1);
     assert!((f32::from(panned.origin.y - zoomed.origin.y) + 24.).abs() < 0.1);
+    owner.read_with(cx, |this, _| assert!(this.graph_editor.pointer.is_none()));
+    let target = end + point(px(32.), px(24.));
     cx.update_window(handle, |_, window, cx| {
         owner.update(cx, |this, cx| {
-            assert!(this.graph_editor.pointer.is_none());
-            this.graph_start_pointer(
-                PANEL,
-                Some(4),
-                &MouseDownEvent {
-                    button: MouseButton::Left,
-                    position: end,
-                    ..Default::default()
-                },
-                window,
-                cx,
-            );
-            this.graph_move_pointer(end + point(px(32.), px(24.)), window, cx);
+            let down = MouseDownEvent {
+                button: MouseButton::Left,
+                position: end,
+                ..Default::default()
+            };
+            this.graph_start_pointer(PANEL, Some(4), &down, window, cx);
+            this.graph_move_pointer(target, window, cx);
             assert_eq!(
                 this.graph_editor.pointer.as_ref().unwrap().preview,
                 [f64::from(f32::MAX); 2]
             );
         });
-        window.dispatch_event(
-            MouseUpEvent {
-                button: MouseButton::Left,
-                position: end + point(px(32.), px(24.)),
-                ..Default::default()
-            }
-            .to_platform_input(),
-            cx,
-        );
+        release(window, cx, MouseButton::Left, target);
     })
     .unwrap();
     owner.read_with(cx, |this, _| {
@@ -332,6 +315,12 @@ fn dispatch_key(window: &mut Window, cx: &mut App, key: &str) {
     window.dispatch_event(KeyUpEvent { keystroke }.to_platform_input(), cx);
 }
 
+fn repeat_key(window: &mut Window, cx: &mut App, key: &str) {
+    for _ in 0..80 {
+        dispatch_key(window, cx, key);
+    }
+}
+
 fn click(window: &mut Window, cx: &mut App, position: Point<Pixels>) {
     test_support::press_left(window, cx, position);
     test_support::release_left(window, cx, position);
@@ -346,23 +335,15 @@ fn zoom_and_inspector_keys_preserve_ranges_without_a_source_format(cx: &mut Test
     });
     cx.update_window(handle, |_, window, cx| {
         window.focus(&zoom_focus, cx);
-        for _ in 0..80 {
-            dispatch_key(window, cx, "right");
-        }
+        repeat_key(window, cx, "right");
         assert_eq!(owner.read(cx).graph_editor.view.zoom, 2.);
         dispatch_key(window, cx, "home");
-        for _ in 0..80 {
-            dispatch_key(window, cx, "left");
-        }
+        repeat_key(window, cx, "left");
         assert_eq!(owner.read(cx).graph_editor.view.zoom, 0.35);
         window.focus(&resize_focus, cx);
-        for _ in 0..80 {
-            dispatch_key(window, cx, "left");
-        }
+        repeat_key(window, cx, "left");
         assert_eq!(owner.read(cx).graph_editor.workbench.inspector_width, 42.);
-        for _ in 0..80 {
-            dispatch_key(window, cx, "right");
-        }
+        repeat_key(window, cx, "right");
         dispatch_key(window, cx, "ctrl-left");
         assert_eq!(owner.read(cx).graph_editor.workbench.inspector_width, 16.);
     })
@@ -406,10 +387,7 @@ fn old_zoom_and_resize_callbacks_cannot_edit_hidden_or_replaced_panels(cx: &mut 
 #[gpui::test]
 fn stale_inspector_delete_cannot_remove_the_new_selection(cx: &mut TestAppContext) {
     let (_directory, _runtime, owner, handle, _, _) = fixture(cx, true);
-    let position = VisualTestContext::from_window(handle, cx)
-        .debug_bounds("graph-delete-7")
-        .unwrap()
-        .center();
+    let position = delete_position(cx, handle);
     cx.update_window(handle, |_, window, cx| {
         owner.update(cx, |this, cx| this.graph_select(4, cx));
         click(window, cx, position);
@@ -426,6 +404,13 @@ fn stale_inspector_delete_cannot_remove_the_new_selection(cx: &mut TestAppContex
     });
 }
 
+fn delete_position(cx: &mut TestAppContext, handle: AnyWindowHandle) -> Point<Pixels> {
+    VisualTestContext::from_window(handle, cx)
+        .debug_bounds("graph-delete-7")
+        .unwrap()
+        .center()
+}
+
 fn click_window(cx: &mut TestAppContext, handle: AnyWindowHandle, position: Point<Pixels>) {
     cx.update_window(handle, |_, window, cx| click(window, cx, position))
         .unwrap();
@@ -434,10 +419,7 @@ fn click_window(cx: &mut TestAppContext, handle: AnyWindowHandle, position: Poin
 #[gpui::test]
 fn stale_inspector_delete_cannot_remove_a_replaced_node_kind(cx: &mut TestAppContext) {
     let (_directory, runtime, owner, handle, _, _) = fixture(cx, true);
-    let position = VisualTestContext::from_window(handle, cx)
-        .debug_bounds("graph-delete-7")
-        .unwrap()
-        .center();
+    let position = delete_position(cx, handle);
     let revision = runtime.handle.config_snapshot().processing_graph.revision;
     let response = futures::executor::block_on(runtime.handle.request_command(
         Command::ProcessingGraphEdit {

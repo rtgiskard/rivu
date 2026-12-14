@@ -384,12 +384,7 @@ fn repainted_popup_press_belongs_to_candidate_revision_not_highlight() {
             });
             window.draw(cx).clear(cx);
             window.dispatch_event(
-                MouseMoveEvent {
-                    position,
-                    pressed_button: Some(MouseButton::Left),
-                    ..Default::default()
-                }
-                .to_platform_input(),
+                crate::test_events::left_drag(position).to_platform_input(),
                 cx,
             );
             window.dispatch_event(

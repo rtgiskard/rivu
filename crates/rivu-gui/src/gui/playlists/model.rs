@@ -397,11 +397,29 @@ mod tests {
     use crate::gui::playlists::selection::test_rows::{entry, summary};
     use rivu_protocol::model::PlaylistEntryLocationRow;
     use std::sync::Arc;
-    #[test]
-    fn operation_snapshot_uses_one_ordered_occurrence_group_and_projection() {
+
+    fn selected_playlist() -> PlaylistBrowser {
         let mut playlists = PlaylistBrowser::default();
         playlists.select(1, "one".into(), 0);
         playlists.prepare_entries(1, Instant::now());
+        playlists
+    }
+
+    fn entry_location(position: usize) -> Page<PlaylistEntryLocationRow> {
+        Page {
+            total: 10_000,
+            rows: vec![PlaylistEntryLocationRow {
+                id: 41,
+                track_id: 99,
+                position,
+                offset: position,
+            }],
+        }
+    }
+
+    #[test]
+    fn operation_snapshot_uses_one_ordered_occurrence_group_and_projection() {
+        let mut playlists = selected_playlist();
         playlists.prepare_page(true, 0, 20);
         playlists.accept_entries(Page {
             total: 3,
@@ -442,36 +460,32 @@ mod tests {
         assert_eq!(frozen, [identity(0), identity(2)]);
     }
 
+    fn load_catalog(playlists: &mut PlaylistBrowser, rows: Vec<PlaylistSummary>) {
+        playlists.prepare_page(false, 0, 20);
+        playlists.accept_summaries(Page {
+            total: rows.len(),
+            rows,
+        });
+    }
+
     #[test]
     fn empty_playlist_catalog_reloads_after_creation_and_last_deletion() {
         for query in [None, Some("playlist".into())] {
             let mut playlists = PlaylistBrowser::default();
             playlists.search_summaries(query);
-            playlists.prepare_page(false, 0, 20);
-            playlists.accept_summaries(Page {
-                total: 0,
-                rows: vec![],
-            });
+            load_catalog(&mut playlists, vec![]);
             assert_eq!(playlists.demand_page(false, 0..1, 20), None);
 
             for id in [1, 2] {
                 playlists.invalidate_summaries(Instant::now());
                 let range = 0..playlists.summaries().rows.len();
                 assert_eq!(playlists.demand_page(false, range, 20), Some(0));
-                playlists.prepare_page(false, 0, 20);
-                playlists.accept_summaries(Page {
-                    total: 1,
-                    rows: vec![summary(id, 0)],
-                });
+                load_catalog(&mut playlists, vec![summary(id, 0)]);
                 assert_eq!(playlists.summaries().rows.get(0).unwrap().id, id);
 
                 playlists.invalidate_summaries(Instant::now());
                 assert_eq!(playlists.demand_page(false, 0..1, 20), Some(0));
-                playlists.prepare_page(false, 0, 20);
-                playlists.accept_summaries(Page {
-                    total: 0,
-                    rows: vec![],
-                });
+                load_catalog(&mut playlists, vec![]);
                 assert!(playlists.summaries().rows.is_empty());
                 assert_eq!(playlists.demand_page(false, 0..1, 20), None);
             }
@@ -480,14 +494,8 @@ mod tests {
 
     #[test]
     fn playlist_batch_resize_preserves_counts_selection_and_viewport() {
-        let mut playlists = PlaylistBrowser::default();
-        playlists.select(1, "one".into(), 0);
-        playlists.prepare_entries(1, Instant::now());
-        playlists.prepare_page(false, 0, 20);
-        playlists.accept_summaries(Page {
-            total: 1,
-            rows: vec![summary(1, 100)],
-        });
+        let mut playlists = selected_playlist();
+        load_catalog(&mut playlists, vec![summary(1, 100)]);
         playlists.prepare_page(true, 80, 20);
         playlists.accept_entries(Page {
             total: 100,
@@ -549,9 +557,7 @@ mod tests {
 
     #[test]
     fn playlist_switch_and_removal_clear_entry_identity_and_payload() {
-        let mut playlists = PlaylistBrowser::default();
-        playlists.select(1, "one".into(), 0);
-        playlists.prepare_entries(1, Instant::now());
+        let mut playlists = selected_playlist();
         playlists.select_entry(10, 0);
         assert!(playlists.select(2, "two".into(), 1));
         assert_eq!(playlists.selected_entry(), None);
@@ -567,18 +573,15 @@ mod tests {
     #[test]
     fn playlist_reorder_refresh_is_scoped_and_preserves_catalog_payload() {
         use rivu_protocol::model::LibrarySnapshot;
-        let mut playlists = PlaylistBrowser::default();
-        playlists.select(1, "one".into(), 0);
-        playlists.prepare_entries(1, Instant::now());
-        playlists.prepare_page(false, 0, 20);
-        playlists.accept_summaries(Page {
-            total: 1,
-            rows: vec![PlaylistSummary {
+        let mut playlists = selected_playlist();
+        load_catalog(
+            &mut playlists,
+            vec![PlaylistSummary {
                 id: 1,
                 name: "one".into(),
                 entry_count: 10_000,
             }],
-        });
+        );
         playlists.select_entry(41, 3);
         let previous = LibrarySnapshot::default();
         let mut next = previous.clone();
@@ -658,9 +661,7 @@ mod tests {
 
     #[test]
     fn refreshed_offviewport_entry_resolves_identity_without_cached_pages() {
-        let mut playlists = PlaylistBrowser::default();
-        playlists.select(1, "one".into(), 0);
-        playlists.prepare_entries(1, Instant::now());
+        let mut playlists = selected_playlist();
         playlists.select_entry(41, 3);
         playlists.prepare_page(true, 8_000, 20);
         playlists.accept_entries(Page {
@@ -675,15 +676,7 @@ mod tests {
         assert_eq!(playlists.selected_entry(), Some(41));
         assert!(!playlists.entry_ready());
         // The one identity result restores actions without restoring offscreen payload.
-        playlists.accept_entry_locations(Some(Page {
-            total: 10_000,
-            rows: vec![PlaylistEntryLocationRow {
-                id: 41,
-                track_id: 99,
-                position: 7_000,
-                offset: 7_000,
-            }],
-        }));
+        playlists.accept_entry_locations(Some(entry_location(7_000)));
         assert!(playlists.entry_ready());
         assert_eq!(
             playlists.track_selection.active.map(|entry| entry.track_id),
@@ -698,15 +691,7 @@ mod tests {
         playlists.prepare_entries(1, Instant::now());
         playlists.track_selection.invalidate();
         assert!(!playlists.entry_ready());
-        playlists.accept_entry_locations(Some(Page {
-            total: 10_000,
-            rows: vec![PlaylistEntryLocationRow {
-                id: 41,
-                track_id: 99,
-                position: 6_000,
-                offset: 6_000,
-            }],
-        }));
+        playlists.accept_entry_locations(Some(entry_location(6_000)));
         assert_eq!(
             playlists.track_selection.active.map(|entry| entry.position),
             Some(6_000)
@@ -715,9 +700,7 @@ mod tests {
 
     #[test]
     fn row_refresh_preserves_selection_until_location_lookup_confirms_removal() {
-        let mut playlists = PlaylistBrowser::default();
-        playlists.select(1, "one".into(), 0);
-        playlists.prepare_entries(1, Instant::now());
+        let mut playlists = selected_playlist();
         playlists.select_entry(41, 3);
         playlists.prepare_entries(1, Instant::now());
         assert_eq!(playlists.selected_entry(), Some(41));

@@ -3,6 +3,11 @@ use gpui::GpuFrame;
 use rivu_analysis::{SpatialBin, VisualizerDemand, VisualizerFrame};
 use rivu_format::config::Config;
 
+const STEREO_STYLES: [AudioVisualizerStyle; 2] = [
+    AudioVisualizerStyle::StereoDensity,
+    AudioVisualizerStyle::SpatialSpectrum,
+];
+
 fn frame(style: AudioVisualizerStyle) -> AnalysisFrame {
     AnalysisFrame {
         sequence: 1,
@@ -90,10 +95,7 @@ fn cached_spatial_rows_follow_rate_and_bin_count_changes() {
 
 #[test]
 fn publications_preserve_quantized_straight_color_and_logarithmic_power() {
-    for style in [
-        AudioVisualizerStyle::StereoDensity,
-        AudioVisualizerStyle::SpatialSpectrum,
-    ] {
+    for style in STEREO_STYLES {
         let plot = plot(style);
         let mut config = Config {
             effect_primary_color: "#ff3300".parse().unwrap(),
@@ -240,10 +242,7 @@ fn trail_decays_only_in_accepted_sample_time_and_does_not_sum_bins() {
 
 #[test]
 fn missing_optional_payload_keeps_field_and_matching_metrics_until_replacement() {
-    for style in [
-        AudioVisualizerStyle::StereoDensity,
-        AudioVisualizerStyle::SpatialSpectrum,
-    ] {
+    for style in STEREO_STYLES {
         let plot = plot(style);
         let accepted = frame(style);
         plot.update(&accepted);
@@ -324,10 +323,7 @@ fn generation_demand_settings_and_visibility_invalidate_old_fields() {
 
 #[test]
 fn signal_switch_rejects_old_fields_until_selected_signal_arrives() {
-    for style in [
-        AudioVisualizerStyle::StereoDensity,
-        AudioVisualizerStyle::SpatialSpectrum,
-    ] {
+    for style in STEREO_STYLES {
         let plot = plot(style);
         let mut input = frame(style);
         plot.update(&input);
@@ -439,10 +435,7 @@ fn shared_panel_slot_retains_one_frame_until_replacement_or_clear() {
 
 #[test]
 fn restored_field_survives_rejected_replacement_until_publication_succeeds() {
-    for style in [
-        AudioVisualizerStyle::StereoDensity,
-        AudioVisualizerStyle::SpatialSpectrum,
-    ] {
+    for style in STEREO_STYLES {
         let plot = plot(style);
         let mut frame = frame(style);
         plot.update(&frame);
@@ -571,10 +564,7 @@ fn failed_publication_recovers_same_or_equal_new_input_without_reaccepting_value
 
 #[test]
 fn hidden_analysis_releases_fields_without_recoloring_or_consuming_audio() {
-    for style in [
-        AudioVisualizerStyle::StereoDensity,
-        AudioVisualizerStyle::SpatialSpectrum,
-    ] {
+    for style in STEREO_STYLES {
         let plot = plot(style);
         plot.update(&frame(style));
         assert!(!plot.data.borrow().field().is_empty());
@@ -608,10 +598,7 @@ fn hidden_analysis_releases_fields_without_recoloring_or_consuming_audio() {
 
 #[test]
 fn hidden_range_change_remaps_retained_density_and_spatial_on_paused_reveal() {
-    for style in [
-        AudioVisualizerStyle::StereoDensity,
-        AudioVisualizerStyle::SpatialSpectrum,
-    ] {
+    for style in STEREO_STYLES {
         let plot = plot(style);
         let mut audio = frame(style);
         if style == AudioVisualizerStyle::StereoDensity {
@@ -721,10 +708,7 @@ fn hidden_range_change_remaps_retained_density_and_spatial_on_paused_reveal() {
 
 #[test]
 fn hidden_range_round_trip_reuses_publication_and_visible_round_trip_remaps() {
-    for style in [
-        AudioVisualizerStyle::StereoDensity,
-        AudioVisualizerStyle::SpatialSpectrum,
-    ] {
+    for style in STEREO_STYLES {
         let plot = plot(style);
         plot.update(&frame(style));
         let original = publication(&plot).unwrap();
