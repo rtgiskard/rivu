@@ -565,9 +565,9 @@ link:25_gpu_rendering.adoc#admission-and-retirement[GPU admission and retirement
 
 Removed panel entries are pruned. For instantaneous styles, window suspension
 retains only final drawing data: radial styles keep at most 32 levels and rotation;
-stereo styles keep their immutable fixed-size field; fractals keep bounded segments, not simulation; and
+stereo styles keep their immutable fixed-size field; Fractal Beams and Flow retain bounded segments. GPUI releases Spectral Waves textures on window suspension.
 Oscilloscope keeps at most 2048 normalized stereo sweep points (16 KiB), never
-its PCM owner. Pause and inactive fractal tabs instead retain the bounded scene
+its PCM owner. Pause and inactive generative light tabs instead retain the bounded scene
 without running it. Layout removal, semantic invalidation and window destruction
 release these publications. There is no general screenshot cache. Physical GPU
 retirement is defined in

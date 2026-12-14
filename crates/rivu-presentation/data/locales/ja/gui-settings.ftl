@@ -119,6 +119,7 @@ settings-stereo-density = ステレオ密度
 settings-spatial-spectrum = 空間スペクトル
 settings-fractal-beams = フラクタルビーム
 settings-fractal-flow = フラクタルフロー
+settings-spectral-waves = スペクトルウェーブ
 settings-oscilloscope = オシロスコープ
 settings-ffmpeg-audio-decoding = FFmpeg による音声デコード
 settings-age-in-days = 経過日数

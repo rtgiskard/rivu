@@ -118,6 +118,7 @@ settings-stereo-density = 스테레오 밀도
 settings-spatial-spectrum = 공간 스펙트럼
 settings-fractal-beams = 프랙털 광선
 settings-fractal-flow = 프랙털 흐름
+settings-spectral-waves = 스펙트럼 파동
 settings-oscilloscope = 오실로스코프
 settings-ffmpeg-audio-decoding = FFmpeg 오디오 디코딩
 settings-age-in-days = 경과 일수

@@ -2312,7 +2312,7 @@ dependencies = [
 [[package]]
 name = "gpui"
 version = "0.2.2"
-source = "git+https://github.com/rtgiskard/gpui-wgpu?rev=2efc47788fda6eeb9148ed082a3589372f1c4c0c#2efc47788fda6eeb9148ed082a3589372f1c4c0c"
+source = "git+https://github.com/rtgiskard/gpui-wgpu?rev=20d403dc7c55dc452c53d786fdbf0c2f772f389f#20d403dc7c55dc452c53d786fdbf0c2f772f389f"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -2417,7 +2417,7 @@ dependencies = [
 [[package]]
 name = "gpui_linux"
 version = "0.1.0"
-source = "git+https://github.com/rtgiskard/gpui-wgpu?rev=2efc47788fda6eeb9148ed082a3589372f1c4c0c#2efc47788fda6eeb9148ed082a3589372f1c4c0c"
+source = "git+https://github.com/rtgiskard/gpui-wgpu?rev=20d403dc7c55dc452c53d786fdbf0c2f772f389f#20d403dc7c55dc452c53d786fdbf0c2f772f389f"
 dependencies = [
  "accesskit",
  "accesskit_unix",
@@ -2507,7 +2507,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform"
 version = "0.1.0"
-source = "git+https://github.com/rtgiskard/gpui-wgpu?rev=2efc47788fda6eeb9148ed082a3589372f1c4c0c#2efc47788fda6eeb9148ed082a3589372f1c4c0c"
+source = "git+https://github.com/rtgiskard/gpui-wgpu?rev=20d403dc7c55dc452c53d786fdbf0c2f772f389f#20d403dc7c55dc452c53d786fdbf0c2f772f389f"
 dependencies = [
  "anyhow",
  "console_error_panic_hook",
@@ -2569,7 +2569,7 @@ dependencies = [
 [[package]]
 name = "gpui_wgpu"
 version = "0.1.0"
-source = "git+https://github.com/rtgiskard/gpui-wgpu?rev=2efc47788fda6eeb9148ed082a3589372f1c4c0c#2efc47788fda6eeb9148ed082a3589372f1c4c0c"
+source = "git+https://github.com/rtgiskard/gpui-wgpu?rev=20d403dc7c55dc452c53d786fdbf0c2f772f389f#20d403dc7c55dc452c53d786fdbf0c2f772f389f"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -5608,6 +5608,7 @@ name = "rivu-visuals"
 version = "0.2.40"
 dependencies = [
  "anyhow",
+ "bytemuck",
  "futures",
  "gpui",
  "parking_lot 0.13.0",

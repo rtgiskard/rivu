@@ -58,7 +58,8 @@ impl PanelKind {
                         | AudioVisualizerStyle::Rings
                         | AudioVisualizerStyle::BarsRings
                         | AudioVisualizerStyle::FractalBeams
-                        | AudioVisualizerStyle::FractalFlow,
+                        | AudioVisualizerStyle::FractalFlow
+                        | AudioVisualizerStyle::SpectralWaves,
                     ..
                 })
         )
@@ -400,7 +401,8 @@ impl VisualizerRuntime {
                     match options.style {
                         AudioVisualizerStyle::Bars
                         | AudioVisualizerStyle::Rings
-                        | AudioVisualizerStyle::BarsRings => spectrum = true,
+                        | AudioVisualizerStyle::BarsRings
+                        | AudioVisualizerStyle::SpectralWaves => spectrum = true,
                         AudioVisualizerStyle::StereoDensity => visualizer.stereo_density = true,
                         AudioVisualizerStyle::SpatialSpectrum => visualizer.spatial_spectrum = true,
                         AudioVisualizerStyle::Oscilloscope => visualizer.pcm = true,

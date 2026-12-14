@@ -1,5 +1,5 @@
 //! Shared generative light views with accepted targets and display-clocked simulation.
-use super::{fractal_beams, fractal_flow, palette::mix_rgb};
+use super::{fractal_beams, fractal_flow, palette::mix_rgb, spectral_waves};
 use crate::VisualLabels;
 use crate::VisualParameters;
 use gpui::{
@@ -30,13 +30,16 @@ pub(super) struct LightSegment {
 pub(super) fn fractal_style(style: AudioVisualizerStyle) -> bool {
     matches!(
         style,
-        AudioVisualizerStyle::FractalBeams | AudioVisualizerStyle::FractalFlow
+        AudioVisualizerStyle::FractalBeams
+            | AudioVisualizerStyle::FractalFlow
+            | AudioVisualizerStyle::SpectralWaves
     )
 }
 
 enum Scene {
     Beams(fractal_beams::Scene),
     Flow(fractal_flow::Scene),
+    Waves(Box<spectral_waves::Scene>),
 }
 
 impl Scene {
@@ -44,6 +47,9 @@ impl Scene {
         match style {
             AudioVisualizerStyle::FractalBeams => Some(Self::Beams(fractal_beams::Scene::new())),
             AudioVisualizerStyle::FractalFlow => Some(Self::Flow(fractal_flow::Scene::new())),
+            AudioVisualizerStyle::SpectralWaves => {
+                Some(Self::Waves(Box::new(spectral_waves::Scene::new())))
+            }
             _ => None,
         }
     }
@@ -52,6 +58,7 @@ impl Scene {
         match self {
             Self::Beams(scene) => scene.advance(dt, drive),
             Self::Flow(scene) => scene.advance(dt, drive),
+            Self::Waves(scene) => scene.advance(dt, drive),
         }
     }
 
@@ -59,6 +66,7 @@ impl Scene {
         match self {
             Self::Beams(scene) => scene.segments(),
             Self::Flow(scene) => scene.segments(),
+            Self::Waves(_) => &[],
         }
     }
 }
@@ -292,7 +300,13 @@ impl FractalState {
         if !self.visible {
             return;
         }
-        if !frame.visualizer.demand.band_energy {
+        let available = match self.style {
+            AudioVisualizerStyle::SpectralWaves => {
+                frame.spectrum_requested && !frame.spectrum_db.is_empty()
+            }
+            _ => frame.visualizer.demand.band_energy,
+        };
+        if !available {
             self.suspend();
             return;
         }
@@ -303,11 +317,19 @@ impl FractalState {
         if self.scene.is_none() {
             self.scene = Scene::new(self.style);
         }
-        self.target = Drive {
-            bands: frame
+        let bands = if let Some(Scene::Waves(scene)) = &mut self.scene {
+            let balance =
+                (frame.rms_right - frame.rms_left) / (frame.rms_right + frame.rms_left + 0.001);
+            scene.accept(&frame.spectrum_db, self.db_range, self.sensitivity, balance);
+            [0.0; 3]
+        } else {
+            frame
                 .visualizer
                 .band_rms
-                .map(|v| response(v, self.db_range, self.sensitivity)),
+                .map(|v| response(v, self.db_range, self.sensitivity))
+        };
+        self.target = Drive {
+            bands,
             energy: response(
                 ((f64::from(frame.rms_left).powi(2) + f64::from(frame.rms_right).powi(2)) * 0.5)
                     .sqrt() as f32,
@@ -334,6 +356,9 @@ impl FractalState {
     }
 
     fn has_light(&self) -> bool {
+        if let Some(Scene::Waves(scene)) = &self.scene {
+            return scene.lit();
+        }
         self.gpu_frame.as_ref().is_some_and(|frame| {
             matches!(frame.content(), gpui::GpuContent::Segments { segments, .. } if !segments.is_empty())
         })
@@ -384,12 +409,16 @@ impl FractalState {
         match &mut self.scene {
             Some(Scene::Beams(scene)) => scene.rebuild_segments(),
             Some(Scene::Flow(scene)) => scene.rebuild_segments(),
+            Some(Scene::Waves(_)) => return,
             None => {}
         }
         self.publish();
     }
 
     fn publish(&mut self) {
+        if self.style == AudioVisualizerStyle::SpectralWaves {
+            return;
+        }
         // Material changes can republish a suspended scene without a live clock.
         // Retired hidden scenes have no geometry and keep their final frame.
         if self.scene.is_none() {
@@ -437,7 +466,7 @@ impl FractalState {
     }
 
     fn publication(&mut self) -> anyhow::Result<Arc<GpuFrame>> {
-        // Flow has at most 96 * 23 lines; Beams has 3 * 63 * 4.
+        // Flow has 96 * 23 lines and Beams 3 * 63 * 4.
         const MAX_SEGMENTS: usize = 96 * 23;
         let palette = if let Some(palette) = &self.gpu_palette {
             palette.clone()
@@ -548,21 +577,32 @@ impl FractalState {
         if side < 24.0 {
             return;
         }
-        if let Some(frame) = &self.gpu_frame {
-            let scene_bounds = Bounds::new(
+        let scene_bounds = if self.style == AudioVisualizerStyle::SpectralWaves {
+            bounds
+        } else {
+            Bounds::new(
                 point(
                     bounds.left() + (bounds.size.width - px(side)) * 0.5,
                     bounds.top() + (bounds.size.height - px(side)) * 0.5,
                 ),
                 size(px(side), px(side)),
+            )
+        };
+        if let Some(Scene::Waves(scene)) = &self.scene {
+            scene.paint(
+                bounds,
+                [self.colors[0], self.colors[1], self.background],
+                self.bloom,
+                window,
             );
-            if let Err(error) = window.paint_gpu(scene_bounds, GpuSource::Fixed(frame.clone())) {
-                eprintln!("rivu fractal GPU paint: {error:#}");
-            }
+        } else if let Some(frame) = &self.gpu_frame
+            && let Err(error) = window.paint_gpu(scene_bounds, GpuSource::Fixed(frame.clone()))
+        {
+            eprintln!("rivu fractal GPU paint: {error:#}");
         }
         paint_scene_guides(
             self.guide_labels.as_ref().expect("localized guide labels"),
-            bounds,
+            scene_bounds,
             options,
             self.background,
             window,
@@ -571,7 +611,7 @@ impl FractalState {
     }
 }
 
-// Both simulations use centered scene coordinates with +y down. These fixed
+// All scenes use centered scene coordinates with +y down. These fixed
 // spatial references describe the drawing, never audio level or frequency.
 fn paint_scene_guides(
     labels: &[gpui::SharedString; 7],
@@ -592,21 +632,22 @@ fn paint_scene_guides(
         bounds.left() + bounds.size.width * 0.5,
         bounds.top() + bounds.size.height * 0.5,
     );
-    let scale = px(side * 0.47);
+    let scale_x = bounds.size.width * 0.47;
+    let scale_y = bounds.size.height * 0.47;
     if options.reference_lines {
         for coordinate in [-1.0, -0.5, 0.0, 0.5, 1.0] {
             let color = rgb(0xb1bbc5).alpha(if coordinate == 0.0 { 0.30 } else { 0.14 });
             window.paint_quad(fill(
                 Bounds::new(
-                    point(center.x + scale * coordinate, center.y - scale),
-                    size(px(1.0), scale * 2.0),
+                    point(center.x + scale_x * coordinate, center.y - scale_y),
+                    size(px(1.0), scale_y * 2.0),
                 ),
                 color,
             ));
             window.paint_quad(fill(
                 Bounds::new(
-                    point(center.x - scale, center.y + scale * coordinate),
-                    size(scale * 2.0, px(1.0)),
+                    point(center.x - scale_x, center.y + scale_y * coordinate),
+                    size(scale_x * 2.0, px(1.0)),
                 ),
                 color,
             ));
@@ -634,11 +675,11 @@ fn paint_scene_guides(
         let label_y = if text.starts_with('x') {
             center.y + px(3.0)
         } else if text.starts_with('y') {
-            (center.y + scale * y - px(15.0)).max(bounds.top() + px(18.0))
+            (center.y + scale_y * y - px(15.0)).max(bounds.top() + px(18.0))
         } else {
-            center.y - scale
+            center.y - scale_y
         };
-        let origin = point(center.x + scale * x - line.width() * align, label_y);
+        let origin = point(center.x + scale_x * x - line.width() * align, label_y);
         if origin.x < bounds.left() + px(2.0)
             || origin.x + line.width() > bounds.right() - px(2.0)
             || origin.y + px(14.0) > bounds.bottom() - px(2.0)

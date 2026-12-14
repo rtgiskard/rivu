@@ -483,7 +483,7 @@ link:25_gpu_rendering.adoc#implemented-fixed-schema-slices[GPU rendering].
 
 == Audio Visualizer ownership
 
-All eleven styles use one `audio_visualizer` panel kind. Layout instances retain
+All styles use one `audio_visualizer` panel kind. Layout instances retain
 style, reference lines, and labels, while style-specific global parameters keep
 their existing configuration groups. Titles resolve from each instance's style.
 
@@ -637,15 +637,23 @@ Both styles take band power from the stereo FFT bins with window-energy normaliz
 not from summed dB values or maximum-pooled display bands. Opposite-phase
 channels retain their energy.
 
-A first valid frame seeds geometry; display ticks advance simulation toward the
-latest accepted band-power targets. Each energy rise injects one onset, not one
+Spectral Waves uses the musical-band spectrum. A bounded history of smoothed
+peaks feeds successive curves across the panel width. Interpolation between
+history samples keeps the motion continuous across display rates.
+The GPU generates curves and particles, blends them additively, and combines
+three scales of downsampled light for Bloom. Zero Bloom skips the glow texture
+and all three downsampling passes. GPUI resolves the latest input once per scene
+instance and reuses its rendered texture across placements and paused redraws.
+
+A first valid frame seeds geometry. Display ticks advance simulation toward the
+latest accepted targets. Each energy rise injects one onset, not one
 per tick. Paint and resize never advance the scene. After a pause or inactive tab,
 fresh input reanchors time without catch-up or a synthetic onset. Inactive styles
 do not request band-power analysis. Real sample gaps reset simulation; sparse
 publications alone do not. Scene and final-drawing retention follow
 link:22_cache.adoc#resource-boundaries[Resource boundaries].
 
-Glow uses widening translucent strokes, not image feedback or blur. Three ordered
+Fractal Beams and Flow use widening translucent strokes for glow. Three ordered
 layers share segment endpoints. Once all strokes fall below visible strength,
 the empty drawing is retained without repeated GPU publication or repaint;
 simulation continues so renewed audio can reveal the evolving scene.

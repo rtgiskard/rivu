@@ -124,10 +124,10 @@ normal initial state.
   arrives. See link:23_visuals.adoc#waveform[Waveform capture].
 
 * `visualizations.general.background` sets the background for all views (default
-  `"#08090C"`). Radial, stereo-analysis, fractal, and Oscilloscope styles use the
+  `"#08090C"`). Radial, stereo-analysis, generative light, and Oscilloscope styles use the
   Audio Visualizer primary and secondary colors instead of the shared palette.
 * `visualizations.general.db_range` supplies the display span for Spectrum, Spectrogram,
-  and the radial/stereo/fractal styles unless their settings override it. It does
+  and the radial/stereo/generative light styles unless their settings override it. It does
   not affect Waveform gain, Oscilloscope amplitude, or volume.
 * `visualizations.general.analysis_fft_size`, `visualizations.general.analysis_window`, and
   `visualizations.general.analysis_rate_hz` apply to live-analysis styles, not Waveform,
@@ -151,10 +151,10 @@ or clear an explicit value to restore inheritance. See
 
 Settings → Visualizations groups shared controls, shared effects, and New panel
 defaults under General, with separate pages for view-specific controls. General
-has one shared editor for the colors used by radial, stereo-analysis, fractal, and
+has one shared editor for the colors used by radial, stereo-analysis, generative light, and
 Oscilloscope styles, one range override
-for radial, stereo-analysis, and fractal styles, and sensitivity and Bloom for
-radial and fractal styles. These are shared values, not separate preferences per
+for radial, stereo-analysis, and generative light styles, and sensitivity and Bloom for
+radial and generative light styles. These are shared values, not separate preferences per
 view. View-specific pages contain only independent parameters.
 
 Style, reference lines, and labels under New panel defaults affect new panels only;
@@ -179,7 +179,7 @@ settings are preserved.
 `visualizations.general.db_range` defaults to `70` dB. The optional
 `visualizations.spectrum.db_range` and `visualizations.spectrogram.db_range` override
 their respective views. `visualizations.reactive.db_range` is shared by radial,
-stereo-analysis, and fractal styles. Every supplied range must be finite and
+stereo-analysis, and generative light styles. Every supplied range must be finite and
 between `1` and `160` dB, inclusive. An explicit override remains an override even
 if it equals the shared default; changing General later affects only views without
 overrides.
@@ -339,15 +339,15 @@ Instance choices move with the panel and persist through link:05_layout.adoc#lay
 (both default `false`) seed new panels only.
 
 Reference lines and labels are independently optional. Radial guides show
-normalized bar levels; analysis views use their measured axes; fractal guides
+normalized bar levels; analysis views use their measured axes; generative light guides
 show normalized scene coordinates, not audio measurements. Small views omit
-labels that would overlap. Eleven styles are available:
+labels that would overlap. Available styles include
 
 * `spectrum`, `spectrogram`, and `waveform` use the views described above, with
   the same instance-local overlay choices as the other styles.
 * `bars`, `rings`, and `bars_rings` use the radial Spectrum presentation.
   Rotation, bar width/glow, ring opacity, inner diameter, and idle fade apply
-  to these styles only. Sensitivity and Bloom also affect the fractal styles.
+  to these styles only. Sensitivity and Bloom also affect the generative light styles.
 * `stereo_density` shows a Mid/Side occupancy field: horizontal Side `(L−R)/2`,
   vertical Mid `(L+R)/2`, both fixed at ±1 without automatic gain. Equal channels
   form a vertical trace; opposite channels form a horizontal trace. Its readout
@@ -363,6 +363,11 @@ labels that would overlap. Eleven styles are available:
   these are not detected beats.
 * `fractal_flow` maps low, mid, and high energy to filament motion;
   energy rises brighten the trails.
+* `spectral_waves` spreads low to high frequencies from left to right across
+  the panel. Peaks ripple through luminous ribbons and drifting particles.
+  Repeated strong attacks can curl the ribbons into a vortex. Bass drives
+  the swell, treble scatters particles and stereo balance shifts the flow. Adjust the two
+  effect colors, sensitivity and Bloom under Visualizations → General.
 * `oscilloscope` displays unwindowed stereo PCM using the primary and secondary
   colors as solid traces. By default, channels are separate, with left above
   right. Enabling Overlay channels draws both traces on the same time and amplitude axes.
@@ -382,18 +387,19 @@ labels that would overlap. Eleven styles are available:
   a gain of `2` displays input amplitude limits of ±0.5.
   Sensitivity, dB range, Bloom, radial effects, and idle fade do not apply.
 
-Both fractal styles are generative art, not amplitude or phase measurements.
+Fractal Beams, Fractal Flow and Spectral Waves are generative light styles.
+Their guides describe positions within the scene.
 
 FFT size, rate and window applicability are defined in
 <<shared-visualization-settings,Shared visualization settings>>.
 `visualizations.reactive.db_range`
 inherits `visualizations.general.db_range` when omitted; it controls analysis color
-mapping and radial/fractal level normalization, not playback volume or the
+mapping and level normalization for radial and generative light styles, not playback volume or the
 Oscilloscope's amplitude scale. The two analysis styles retain a 0.5-second
 exponential trail measured in accepted audio time, so pausing freezes the field.
 Seeking, signal gaps, style changes, and FFT size/window changes clear the trail.
 
-Fractal sensitivity and dB range map energy to shape and brightness; Bloom controls
+For generative light, sensitivity and dB range map energy to shape and brightness. Bloom controls
 the halo. Rotation, bar/ring shape, and idle fade do not apply. Silence extinguishes
 the light; pause freezes it. Seeking, signal gaps, hiding the window, and FFT
 changes reset the scene, while switching to an inactive tab preserves it.

@@ -31,6 +31,7 @@ impl Renderer {
             SpatialSpectrum => Self::Stereo(1),
             FractalBeams => Self::Fractal(0),
             FractalFlow => Self::Fractal(1),
+            SpectralWaves => Self::Fractal(2),
             Oscilloscope => Self::Oscilloscope,
             Waveform | Spectrum | Spectrogram => return None,
         })
@@ -41,7 +42,7 @@ impl Renderer {
 struct RendererSet {
     radial: bool,
     stereo: [bool; 2],
-    fractal: [bool; 2],
+    fractal: [bool; 3],
     oscilloscope: bool,
 }
 
@@ -64,7 +65,7 @@ impl RendererSet {
 pub struct StyleCoordinator {
     pub(super) radial: RadialRenderer,
     stereo: [StereoRenderer; 2],
-    fractal: [FractalRenderer; 2],
+    fractal: [FractalRenderer; 3],
     oscilloscope: OscilloscopeRenderer,
     // Layout ownership outlives visibility.
     presentations: Cell<RendererSet>,
@@ -87,6 +88,7 @@ impl StyleCoordinator {
             fractal: [
                 AudioVisualizerStyle::FractalBeams,
                 AudioVisualizerStyle::FractalFlow,
+                AudioVisualizerStyle::SpectralWaves,
             ]
             .map(FractalRenderer::new),
             oscilloscope: OscilloscopeRenderer::new(),
@@ -94,7 +96,7 @@ impl StyleCoordinator {
             presentations: Cell::new(RendererSet {
                 radial: true,
                 stereo: [true; 2],
-                fractal: [true; 2],
+                fractal: [true; 3],
                 oscilloscope: true,
             }),
         }

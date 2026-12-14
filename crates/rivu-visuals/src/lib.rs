@@ -8,6 +8,7 @@ mod oscilloscope_renderer;
 mod palette;
 mod parameters;
 mod radial_renderer;
+mod spectral_waves;
 mod stereo_renderer;
 mod style_coordinator;
 mod waveform;

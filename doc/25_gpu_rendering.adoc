@@ -270,6 +270,9 @@ Current application/GPU responsibilities are:
 |Spectrum Line/Solid
 |Curve/geometry generation and CPU path tessellation
 |Path geometry adapter with the shared material
+|Spectral Waves
+|Musical-band history and display clock
+|GPUI executes the ribbon, particle and optional Bloom passes on its own device and composites the result directly from a GPU texture. Only the uniform block and placement data cross from CPU to GPU.
 |Fractal Beams/Flow
 |Simulation, trajectories and accepted-audio-time advancement
 |Shared segment endpoints, intensity/color groups and layer parameters; instanced expansion

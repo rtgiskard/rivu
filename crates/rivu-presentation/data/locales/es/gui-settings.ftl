@@ -119,6 +119,7 @@ settings-stereo-density = Densidad estéreo
 settings-spatial-spectrum = Espectro espacial
 settings-fractal-beams = Rayos fractales
 settings-fractal-flow = Flujo fractal
+settings-spectral-waves = Ondas espectrales
 settings-oscilloscope = Osciloscopio
 settings-ffmpeg-audio-decoding = Decodificación de audio con FFmpeg
 settings-age-in-days = Antigüedad en días

@@ -249,6 +249,7 @@ pub enum AudioVisualizerStyle {
     FractalBeams,
     FractalFlow,
     Oscilloscope,
+    SpectralWaves,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

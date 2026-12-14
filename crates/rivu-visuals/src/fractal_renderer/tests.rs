@@ -6,6 +6,26 @@ fn accept(visual: &FractalRenderer, frame: &AnalysisFrame) {
 }
 
 #[test]
+fn spectral_waves_freeze_and_discard_old_light_on_source_change() {
+    let waves = plot(AudioVisualizerStyle::SpectralWaves);
+    let mut audio = frame(100);
+    audio.visualizer = VisualizerFrame::default();
+    audio.spectrum_requested = true;
+    audio.spectrum_db = vec![-20.0; 120];
+    accept(&waves, &audio);
+    assert!(waves.data.borrow().has_light());
+    waves.suspend();
+    assert!(!waves.animate(Duration::from_secs(2)));
+    assert!(waves.data.borrow().has_light());
+    audio.generation += 1;
+    audio.rms_left = 0.;
+    audio.rms_right = 0.;
+    audio.spectrum_db.fill(-140.);
+    accept(&waves, &audio);
+    assert!(!waves.data.borrow().has_light());
+}
+
+#[test]
 fn finite_hot_stereo_rms_drives_fractals_instead_of_becoming_silence() {
     for style in [
         AudioVisualizerStyle::FractalBeams,

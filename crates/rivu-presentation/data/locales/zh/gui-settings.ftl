@@ -115,6 +115,7 @@ settings-stereo-density = 立体声密度
 settings-spatial-spectrum = 空间频谱
 settings-fractal-beams = 分形光束
 settings-fractal-flow = 分形流光
+settings-spectral-waves = 动态光浪
 settings-oscilloscope = 示波器
 settings-ffmpeg-audio-decoding = FFmpeg 音频解码
 settings-age-in-days = 天数

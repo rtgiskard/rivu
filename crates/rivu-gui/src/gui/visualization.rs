@@ -9,7 +9,7 @@ use rivu_format::config::AudioVisualizerStyle;
 use rivu_presentation::i18n::Localizer;
 use std::sync::Arc;
 
-pub(super) const AUDIO_VISUALIZER_STYLES: [AudioVisualizerStyle; 11] = [
+pub(super) const AUDIO_VISUALIZER_STYLES: [AudioVisualizerStyle; 12] = [
     AudioVisualizerStyle::Waveform,
     AudioVisualizerStyle::Spectrum,
     AudioVisualizerStyle::Spectrogram,
@@ -20,6 +20,7 @@ pub(super) const AUDIO_VISUALIZER_STYLES: [AudioVisualizerStyle; 11] = [
     AudioVisualizerStyle::SpatialSpectrum,
     AudioVisualizerStyle::FractalBeams,
     AudioVisualizerStyle::FractalFlow,
+    AudioVisualizerStyle::SpectralWaves,
     AudioVisualizerStyle::Oscilloscope,
 ];
 
@@ -35,6 +36,7 @@ pub(super) fn visualization_style_id(style: AudioVisualizerStyle) -> &'static st
         AudioVisualizerStyle::SpatialSpectrum => "settings-spatial-spectrum",
         AudioVisualizerStyle::FractalBeams => "settings-fractal-beams",
         AudioVisualizerStyle::FractalFlow => "settings-fractal-flow",
+        AudioVisualizerStyle::SpectralWaves => "settings-spectral-waves",
         AudioVisualizerStyle::Oscilloscope => "settings-oscilloscope",
     }
 }
