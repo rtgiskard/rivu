@@ -46,16 +46,16 @@ fn albums_are_directory_scoped_compilations_with_ordered_whole_queue_actions() {
         .unwrap();
     assert_eq!(compilation.artist, "Various artists");
     assert_eq!(compilation.track_count, 3);
-    assert_eq!(
+    let compilation_titles = || {
         store
             .album_tracks_page(&compilation.key, None, 0, 24)
             .unwrap()
             .rows
-            .iter()
-            .map(|row| row.title.as_str())
-            .collect::<Vec<_>>(),
-        ["A", "Z", "N"]
-    );
+            .into_iter()
+            .map(|row| row.title)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(compilation_titles(), ["A", "Z", "N"]);
     assert!(albums.rows.iter().all(|album| !album.key.title.is_empty()));
     assert_eq!(store.track_count().unwrap(), MAX_QUERY_ROWS + 9);
     let large = AlbumKey {
@@ -102,16 +102,7 @@ fn albums_are_directory_scoped_compilations_with_ordered_whole_queue_actions() {
             [],
         )
         .unwrap();
-    assert_eq!(
-        store
-            .album_tracks_page(&compilation.key, None, 0, 24)
-            .unwrap()
-            .rows
-            .iter()
-            .map(|row| row.title.as_str())
-            .collect::<Vec<_>>(),
-        ["A", "Z", "N"]
-    );
+    assert_eq!(compilation_titles(), ["A", "Z", "N"]);
     store
         .conn
         .execute(

@@ -23,6 +23,13 @@ impl TestSource {
     }
 }
 
+fn embedded_track(directory: &Path) -> (ArtworkManager, TestSource) {
+    let source = directory.join("track.wav");
+    tagged_wav(&source);
+    let manager = ArtworkManager::new(directory).with_default_image(DEFAULT_SVG);
+    (manager, source_fixture(source))
+}
+
 fn source_fixture(path: PathBuf) -> TestSource {
     TestSource {
         id: 1,
@@ -572,10 +579,7 @@ fn embedded_picture_is_deduplicated_and_relocated_content_does_not_reload() {
         .prefix("rivu artwork #")
         .tempdir()
         .unwrap();
-    let source = directory.path().join("track.wav");
-    tagged_wav(&source);
-    let manager = ArtworkManager::new(directory.path()).with_default_image(DEFAULT_SVG);
-    let mut selected = source_fixture(source);
+    let (manager, mut selected) = embedded_track(directory.path());
     assert!(manager.cached(selected.source()).is_none());
     let first = manager.load(selected.source()).unwrap();
     let path = file_path(first.uri());
@@ -906,10 +910,7 @@ fn concurrent_requests_probe_once_and_share_a_complete_image() {
         return;
     }
     let directory = tempfile::tempdir().unwrap();
-    let source = directory.path().join("track.wav");
-    tagged_wav(&source);
-    let manager = ArtworkManager::new(directory.path()).with_default_image(DEFAULT_SVG);
-    let selected = source_fixture(source);
+    let (manager, selected) = embedded_track(directory.path());
     let barrier = std::sync::Barrier::new(4);
     let probes = std::sync::atomic::AtomicUsize::new(0);
     std::thread::scope(|scope| {
@@ -1170,10 +1171,7 @@ fn held_results_can_exceed_target_and_idle_results_are_evicted() {
 #[test]
 fn manual_cleanup_respects_age_and_regenerates_after_manager_restart() {
     let directory = tempfile::tempdir().unwrap();
-    let source = directory.path().join("track.wav");
-    tagged_wav(&source);
-    let manager = ArtworkManager::new(directory.path()).with_default_image(DEFAULT_SVG);
-    let selected = source_fixture(source);
+    let (manager, selected) = embedded_track(directory.path());
     let held = manager.load(selected.source()).unwrap();
     let original = file_path(held.uri());
     age_file(&original);

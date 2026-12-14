@@ -5,13 +5,18 @@ use std::os::unix::{
     net::UnixListener,
 };
 
-fn fixture() -> (SocketTestDirectory, Options) {
+fn migration_paths() -> (SocketTestDirectory, Options) {
     let directory = socket_test_directory();
     let options = Options {
         data_dir: directory.path().to_path_buf(),
         config: directory.path().join("config.toml"),
         explicit_data_dir: true,
     };
+    (directory, options)
+}
+
+fn fixture() -> (SocketTestDirectory, Options) {
+    let (directory, options) = migration_paths();
     let connection = Connection::open(options.data_dir.join("library.db")).unwrap();
     database::create_current(&connection).unwrap();
     drop(connection);
@@ -182,12 +187,7 @@ fn config_preflight_rejects_fifos_without_a_writer_including_symlinks() {
 
 #[test]
 fn explicitly_missing_database_fails_without_creating_it_or_changing_config() {
-    let directory = socket_test_directory();
-    let options = Options {
-        data_dir: directory.path().to_path_buf(),
-        config: directory.path().join("config.toml"),
-        explicit_data_dir: true,
-    };
+    let (_directory, options) = migration_paths();
     fs::write(&options.config, "[playback]\n").unwrap();
     for mode in [Mode::Check, Mode::Apply] {
         let mut report = Report::default();
@@ -458,12 +458,7 @@ fn transactional_change_failure_rolls_back_and_reentry_keeps_distinct_backups() 
 }
 
 fn version_two_fixture() -> (SocketTestDirectory, Options) {
-    let directory = socket_test_directory();
-    let options = Options {
-        data_dir: directory.path().to_path_buf(),
-        config: directory.path().join("config.toml"),
-        explicit_data_dir: true,
-    };
+    let (directory, options) = migration_paths();
     let conn = Connection::open(options.data_dir.join("library.db")).unwrap();
     conn.execute_batch(include_str!("../tests/fixtures/schema2.sql"))
         .unwrap();
@@ -839,12 +834,7 @@ fn schema_two_preflight_rejects_changed_constraints_and_defaults() {
             "favorite INTEGER NOT NULL DEFAULT 0",
         ),
     ] {
-        let directory = socket_test_directory();
-        let options = Options {
-            data_dir: directory.path().to_path_buf(),
-            config: directory.path().join("config.toml"),
-            explicit_data_dir: true,
-        };
+        let (_directory, options) = migration_paths();
         let path = options.data_dir.join("library.db");
         let conn = Connection::open(&path).unwrap();
         let schema = include_str!("../tests/fixtures/schema2.sql").replace(original, changed);

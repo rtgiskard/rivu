@@ -592,19 +592,7 @@ fn paged_totals_follow_local_writes_and_rollback() {
             rec("/music/b/three.wav", "three", "Other", 1.0),
         ]))
         .unwrap();
-    let count = || {
-        store
-            .library_view_page(
-                Some("needle"),
-                None,
-                None,
-                rivu_protocol::model::LibrarySort::Id,
-                0,
-                0,
-            )
-            .unwrap()
-            .total
-    };
+    let count = || library_search_total(&store, "needle");
     assert_eq!(count(), 2);
     let first = store
         .library_view_page(
@@ -652,20 +640,7 @@ fn paged_totals_follow_local_writes_and_rollback() {
         assert_eq!(page.rows.len(), total);
     }
     // A different predicate or projection must not inherit another scope's count.
-    assert_eq!(
-        store
-            .library_view_page(
-                Some("other"),
-                None,
-                None,
-                rivu_protocol::model::LibrarySort::Id,
-                0,
-                0,
-            )
-            .unwrap()
-            .total,
-        1
-    );
+    assert_eq!(library_search_total(&store, "other"), 1);
     store.set_favorite(&[first], true).unwrap();
     assert_eq!(
         store
@@ -1303,12 +1278,8 @@ fn library_root_pages_reuse_search_filters_sort_and_total() {
     );
 }
 
-#[test]
-fn library_root_queries_bound_root_batches_and_page_rows() {
-    use rivu_protocol::model::{LibrarySort, MAX_QUERY_ROWS};
-    let store = Store::open(Path::new(":memory:")).unwrap();
-    assert!(store.library_root_counts(&[]).unwrap().is_empty());
-    for id in 0..MAX_QUERY_ROWS + 3 {
+fn insert_numbered_tracks(store: &Store, numbers: impl IntoIterator<Item = usize>) {
+    for id in numbers {
         store
             .conn
             .execute(
@@ -1317,6 +1288,14 @@ fn library_root_queries_bound_root_batches_and_page_rows() {
             )
             .unwrap();
     }
+}
+
+#[test]
+fn library_root_queries_bound_root_batches_and_page_rows() {
+    use rivu_protocol::model::{LibrarySort, MAX_QUERY_ROWS};
+    let store = Store::open(Path::new(":memory:")).unwrap();
+    assert!(store.library_root_counts(&[]).unwrap().is_empty());
+    insert_numbered_tracks(&store, 0..MAX_QUERY_ROWS + 3);
     // Duplicate inputs are occurrences, not a set, and remain in request order.
     let roots = (0..MAX_QUERY_ROWS)
         .map(|index| {
@@ -1567,15 +1546,7 @@ fn library_pages_use_literal_unicode_search_and_database_sorting() {
 #[test]
 fn batches_traverse_stably_validate_bounds_and_break_tied_positions() {
     let store = Store::open(Path::new(":memory:")).unwrap();
-    for id in 1..=5 {
-        store
-            .conn
-            .execute(
-                "INSERT INTO tracks(path,title) VALUES(?1,?2)",
-                params![format!("/music/{id}.wav"), format!("Track {id}")],
-            )
-            .unwrap();
-    }
+    insert_numbered_tracks(&store, 1..=5);
     assert!(store.track_batch(None, None, None, None, 0).is_err());
     let mut ids = Vec::new();
     let mut after = None;
@@ -1588,15 +1559,7 @@ fn batches_traverse_stably_validate_bounds_and_break_tied_positions() {
         }
     }
     assert_eq!(ids, [1, 2, 3, 4, 5]);
-    for id in 6..=(rivu_protocol::model::MAX_QUERY_ROWS + 3) {
-        store
-            .conn
-            .execute(
-                "INSERT INTO tracks(path,title) VALUES(?1,?2)",
-                params![format!("/music/{id}.wav"), format!("Track {id}")],
-            )
-            .unwrap();
-    }
+    insert_numbered_tracks(&store, 6..=(rivu_protocol::model::MAX_QUERY_ROWS + 3));
     assert!(
         store
             .track_batch(

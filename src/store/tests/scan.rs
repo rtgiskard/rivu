@@ -936,20 +936,9 @@ fn optional_scan_metadata_clears_and_restores_queue_values() {
 
 #[test]
 fn scan_metadata_outside_queue_rows_refreshes_without_queue_invalidation() {
-    let cue = CueSegment {
-        sheet: "/music/album.cue".into(),
-        number: 1,
-        start_frame: 0,
-        end_frame: Some(4500),
-    };
     let (store, mut scan, id) = queued_scan(ScanResult {
         roots: vec!["/music".into()],
-        segments: vec![CueRecord::registered(
-            std::sync::Arc::new(record()),
-            cue,
-            cue_metadata(),
-            Some(60.0),
-        )],
+        segments: vec![standard_segment(std::sync::Arc::new(record()))],
         ..ScanResult::default()
     });
     let page = store.queue_page(None, 0, 10).unwrap();
@@ -1086,10 +1075,8 @@ fn unqueued_metadata_changes_do_not_invalidate_queue() {
     assert_eq!(store.queue_page(None, 0, 10).unwrap(), page);
 }
 
-#[test]
-fn source_lookup_prefers_ordinary_then_lowest_cue_id_even_when_missing() {
+fn shared_source_store() -> Store {
     let store = Store::open(Path::new(":memory:")).unwrap();
-    let path = Path::new("/music/shared.wav");
     store
         .conn
         .execute_batch(
@@ -1099,6 +1086,13 @@ fn source_lookup_prefers_ordinary_then_lowest_cue_id_even_when_missing() {
              (30,'/music/shared.wav',NULL,NULL,NULL,0);",
         )
         .unwrap();
+    store
+}
+
+#[test]
+fn source_lookup_prefers_ordinary_then_lowest_cue_id_even_when_missing() {
+    let store = shared_source_store();
+    let path = Path::new("/music/shared.wav");
     assert!(store.known_source(path).unwrap().unwrap().cue.is_none());
     assert_eq!(
         store
@@ -1134,16 +1128,7 @@ fn source_lookup_prefers_ordinary_then_lowest_cue_id_even_when_missing() {
 
 #[test]
 fn batch_source_lookup_preserves_order_and_identity_preference() {
-    let store = Store::open(Path::new(":memory:")).unwrap();
-    store
-        .conn
-        .execute_batch(
-            "INSERT INTO tracks(id,path,cue_sheet,cue_number,cue_start_frame,missing) VALUES
-             (20,'/music/shared.wav','/music/a.cue',1,0,0),
-             (5,'/music/shared.wav','/music/z.cue',2,75,1),
-             (30,'/music/shared.wav',NULL,NULL,NULL,0);",
-        )
-        .unwrap();
+    let store = shared_source_store();
     let paths = vec![
         PathBuf::from("/missing.wav"),
         PathBuf::from("/music/shared.wav"),
@@ -1319,20 +1304,25 @@ fn uncertain_global_candidate_and_failed_scan_preserve_existing_identity() {
     assert_eq!(store.queue_projection().unwrap(), queue);
 }
 
+fn scan_original_source(store: &Store, root: &Path) -> (ScanRecord, i64) {
+    let mut original = record();
+    original.path = root.join("old/source.wav");
+    store
+        .apply_scan(&ScanResult {
+            records: vec![std::sync::Arc::new(original.clone())],
+            ..ScanResult::default()
+        })
+        .unwrap();
+    let id = store.require_file_id(&original.path);
+    (original, id)
+}
+
 #[test]
 fn one_missing_ordinary_source_and_two_new_copies_preserve_old_id_in_either_scan_order() {
     for reverse in [false, true] {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(Path::new(":memory:")).unwrap();
-        let mut original = record();
-        original.path = directory.path().join("old/source.wav");
-        store
-            .apply_scan(&ScanResult {
-                records: vec![std::sync::Arc::new(original.clone())],
-                ..ScanResult::default()
-            })
-            .unwrap();
-        let id = store.require_file_id(&original.path);
+        let (original, id) = scan_original_source(&store, directory.path());
         store.set_favorite(&[id], true).unwrap();
         store.enqueue_tracks(&[id]).unwrap();
         let queue_id = store.queue_ids().unwrap()[0];
@@ -1467,15 +1457,7 @@ fn exact_ordinary_identities_do_not_count_as_new_relocation_targets() {
 fn independent_ordinary_identity_is_never_automatically_reassigned_by_later_scan() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Path::new(":memory:")).unwrap();
-    let mut original = record();
-    original.path = directory.path().join("old/source.wav");
-    store
-        .apply_scan(&ScanResult {
-            records: vec![std::sync::Arc::new(original.clone())],
-            ..ScanResult::default()
-        })
-        .unwrap();
-    let id = store.require_file_id(&original.path);
+    let (original, id) = scan_original_source(&store, directory.path());
     store.keep_independent(id).unwrap();
     let mut copy = original.clone();
     copy.path = directory.path().join("new/copy.wav");

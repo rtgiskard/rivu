@@ -395,6 +395,17 @@ fn file_and_direct_configuration_inputs_share_the_byte_budget() {
     );
 }
 
+#[track_caller]
+fn assert_oversized(result: anyhow::Result<String>) {
+    let Err(error) = result else {
+        panic!("oversized serialization was accepted")
+    };
+    assert_eq!(
+        error.downcast_ref::<io::Error>().unwrap().kind(),
+        io::ErrorKind::InvalidData
+    );
+}
+
 #[test]
 fn serialized_configuration_enforces_the_exact_byte_budget() {
     let mut config = Config {
@@ -410,13 +421,7 @@ fn serialized_configuration_enforces_the_exact_byte_budget() {
             assert_eq!(saved.len(), size);
             assert_eq!(from_toml(&saved).unwrap(), config);
         } else {
-            let Err(error) = result else {
-                panic!("oversized serialization was accepted");
-            };
-            assert_eq!(
-                error.downcast_ref::<io::Error>().unwrap().kind(),
-                io::ErrorKind::InvalidData
-            );
+            assert_oversized(result);
         }
     }
 }
@@ -431,13 +436,7 @@ fn compact_configuration_cannot_expand_past_the_output_budget() {
     );
     assert_eq!(input.len(), MAX_CONFIG_BYTES);
     let config = from_toml(&input).unwrap();
-    let Err(error) = to_toml(&config) else {
-        panic!("oversized serialization was accepted");
-    };
-    assert_eq!(
-        error.downcast_ref::<io::Error>().unwrap().kind(),
-        io::ErrorKind::InvalidData
-    );
+    assert_oversized(to_toml(&config));
 }
 
 #[test]
@@ -448,13 +447,7 @@ fn escaped_configuration_cannot_expand_past_the_output_budget() {
     };
     config.validate().unwrap();
     assert!(config.output_device.as_ref().unwrap().len() < MAX_CONFIG_BYTES);
-    let Err(error) = to_toml(&config) else {
-        panic!("oversized serialization was accepted");
-    };
-    assert_eq!(
-        error.downcast_ref::<io::Error>().unwrap().kind(),
-        io::ErrorKind::InvalidData
-    );
+    assert_oversized(to_toml(&config));
 }
 
 #[test]

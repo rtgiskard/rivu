@@ -253,6 +253,16 @@ mod tests {
     use rivu_audio::MediaInfo;
     use std::path::Path;
 
+    fn wav_batch(directory: &Path, count: usize) -> Vec<PathBuf> {
+        (0..count)
+            .map(|index| {
+                let path = directory.join(format!("{index}.wav"));
+                wav(&path);
+                path
+            })
+            .collect()
+    }
+
     fn wav(path: &Path) {
         rivu_audio::test_support::write_i16_wav(path, 1, 8_000, [0; 80]).unwrap();
     }
@@ -405,13 +415,7 @@ mod tests {
     fn cache_batches_and_invalid_diagnostics_remain_bounded() {
         let workers = &BlockingExecutor::new(4);
         let directory = tempfile::tempdir().unwrap();
-        let files: Vec<_> = (0..SOURCE_BATCH_SIZE + 3)
-            .map(|index| {
-                let path = directory.path().join(format!("{index}.wav"));
-                wav(&path);
-                path
-            })
-            .collect();
+        let files = wav_batch(directory.path(), SOURCE_BATCH_SIZE + 3);
         let mut paths = files.clone();
         paths.extend(files.clone());
         paths.extend(
@@ -447,13 +451,7 @@ mod tests {
     fn source_batches_preserve_order_across_open_probe_failures_and_duplicates() {
         let workers = &BlockingExecutor::new(4);
         let directory = tempfile::tempdir().unwrap();
-        let files: Vec<_> = (0..SOURCE_BATCH_SIZE + 3)
-            .map(|index| {
-                let path = directory.path().join(format!("{index}.wav"));
-                wav(&path);
-                path
-            })
-            .collect();
+        let files = wav_batch(directory.path(), SOURCE_BATCH_SIZE + 3);
         let missing = directory.path().join("missing.wav");
         let broken = directory.path().join("broken.wav");
         std::fs::write(&broken, b"not encoded audio").unwrap();
@@ -505,13 +503,7 @@ mod tests {
     fn failed_lookup_batch_does_not_discard_later_sources_or_retry_duplicate_identities() {
         let workers = &BlockingExecutor::new(4);
         let directory = tempfile::tempdir().unwrap();
-        let files: Vec<_> = (0..SOURCE_BATCH_SIZE + 3)
-            .map(|index| {
-                let path = directory.path().join(format!("{index}.wav"));
-                wav(&path);
-                path
-            })
-            .collect();
+        let files = wav_batch(directory.path(), SOURCE_BATCH_SIZE + 3);
         let mut paths = files.clone();
         paths.push(files[0].clone());
         paths.extend_from_slice(&files[SOURCE_BATCH_SIZE..]);

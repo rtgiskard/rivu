@@ -91,6 +91,21 @@ impl Drop for SqlVmSteps<'_> {
     }
 }
 
+#[track_caller]
+fn library_search_total(store: &Store, query: &str) -> usize {
+    store
+        .library_view_page(
+            Some(query),
+            None,
+            None,
+            rivu_protocol::model::LibrarySort::Id,
+            0,
+            0,
+        )
+        .unwrap()
+        .total
+}
+
 fn all_tracks(store: &Store) -> Vec<Track> {
     let mut tracks = Vec::new();
     let mut after = None;

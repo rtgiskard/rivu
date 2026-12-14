@@ -57,19 +57,7 @@ fn writable_filtered_counts_refresh_external_commits_and_rollback() {
              ('/music/a','needle'),('/music/b','needle'),('/music/c','other');",
         )
         .unwrap();
-    let count = || {
-        store
-            .library_view_page(
-                Some("needle"),
-                None,
-                None,
-                rivu_protocol::model::LibrarySort::Id,
-                0,
-                0,
-            )
-            .unwrap()
-            .total
-    };
+    let count = || library_search_total(&store, "needle");
     assert_eq!(count(), 2);
     let external = Store::open(&path).unwrap();
     external
@@ -110,20 +98,7 @@ fn bitrate_reader_fresh_payloads_preserve_owned_count_caches() {
             .bitrate_bps
             .is_none()
     );
-    assert_eq!(
-        reader
-            .library_view_page(
-                Some("Source"),
-                None,
-                None,
-                rivu_protocol::model::LibrarySort::Id,
-                0,
-                0,
-            )
-            .unwrap()
-            .total,
-        1
-    );
+    assert_eq!(library_search_total(&reader, "Source"), 1);
     assert_eq!(
         reader
             .cached_count(CountDomain::Queue, &["retained bitrate count"], || Ok(7))
@@ -131,20 +106,7 @@ fn bitrate_reader_fresh_payloads_preserve_owned_count_caches() {
         7
     );
     assert!(writer.upgrade_bitrate(&source, 192_000, true).unwrap());
-    assert_eq!(
-        reader
-            .library_view_page(
-                Some("Source"),
-                None,
-                None,
-                rivu_protocol::model::LibrarySort::Id,
-                0,
-                0,
-            )
-            .unwrap()
-            .total,
-        1
-    );
+    assert_eq!(library_search_total(&reader, "Source"), 1);
     assert_eq!(
         reader
             .cached_count(CountDomain::Queue, &["retained bitrate count"], || panic!(
@@ -324,17 +286,7 @@ fn reader_snapshots_refresh_counts_after_domain_invalidation_and_rollback() {
     let reader = Store::open_reader(&path).unwrap();
     let counts = || {
         let snapshot = reader.read_snapshot().unwrap();
-        let filtered = snapshot
-            .library_view_page(
-                Some("needle"),
-                None,
-                None,
-                rivu_protocol::model::LibrarySort::Id,
-                0,
-                0,
-            )
-            .unwrap()
-            .total;
+        let filtered = library_search_total(&snapshot, "needle");
         let duplicates = snapshot.duplicate_groups_page(0, 0).unwrap().total;
         snapshot.finish().unwrap();
         (filtered, duplicates)
@@ -357,35 +309,9 @@ fn reader_snapshots_refresh_counts_after_domain_invalidation_and_rollback() {
     transaction
         .execute("UPDATE tracks SET title='transient'", [])
         .unwrap();
-    assert_eq!(
-        writer
-            .library_view_page(
-                Some("needle"),
-                None,
-                None,
-                rivu_protocol::model::LibrarySort::Id,
-                0,
-                0,
-            )
-            .unwrap()
-            .total,
-        0
-    );
+    assert_eq!(library_search_total(&writer, "needle"), 0);
     transaction.rollback().unwrap();
-    assert_eq!(
-        writer
-            .library_view_page(
-                Some("needle"),
-                None,
-                None,
-                rivu_protocol::model::LibrarySort::Id,
-                0,
-                0,
-            )
-            .unwrap()
-            .total,
-        1
-    );
+    assert_eq!(library_search_total(&writer, "needle"), 1);
 }
 
 #[test]

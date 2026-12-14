@@ -40,6 +40,22 @@ fn scan_paths(
     )
 }
 
+fn scan_uncached_with_roots(
+    paths: &[PathBuf],
+    roots: &[PathBuf],
+    progress: impl FnMut(ScanPhase, usize, Option<usize>, usize, Option<&Path>),
+) -> Result<ScanResult> {
+    super::scan_paths(
+        paths,
+        |paths| Ok(vec![None; paths.len()]),
+        false,
+        roots,
+        crate::config::Config::default().scan_max_depth,
+        &ScanCancellation::default(),
+        progress,
+    )
+}
+
 async fn scan_uncached_paths(
     workers: &crate::execution::BlockingExecutor,
     paths: &[PathBuf],
@@ -163,8 +179,7 @@ fn cue_lookup_batches_share_sources_across_sheet_batches() -> Result<()> {
 fn mixed_case_audio_and_cue_share_one_source_and_report_all_discovered_files() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path().to_path_buf();
-    let audio = root.join("audio.WaV");
-    wav(&audio, 75)?;
+    let audio = create_wav(root.join("audio.WaV"), 75)?;
     fs::write(
         root.join("sheet.CuE"),
         "FILE \"audio.WaV\" WAVE\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n",
@@ -227,6 +242,11 @@ fn scan_paths_at_depth(
         &ScanCancellation::default(),
         progress,
     )
+}
+
+fn create_wav(path: PathBuf, frames: u32) -> Result<PathBuf> {
+    wav(&path, frames)?;
+    Ok(path)
 }
 
 fn wav(path: &Path, frames: u32) -> Result<()> {
@@ -303,8 +323,7 @@ fn cancellation_is_shared_and_discards_discovery_or_accumulated_records() -> Res
 fn async_source_lookup_releases_the_only_blocking_slot() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path().to_path_buf();
-    let audio = root.join("audio.wav");
-    wav(&audio, 150)?;
+    let audio = create_wav(root.join("audio.wav"), 150)?;
     let workers = &crate::execution::BlockingExecutor::new(1);
     futures::executor::block_on(async {
         let cancellation = ScanCancellation::default();
@@ -515,8 +534,7 @@ fn bounded_playlist_reads_enforce_capacity_and_cancellation_boundaries() -> Resu
 fn regular_audio_symlink_is_scanned_hashed_and_used_by_cue() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let actual = tempfile::tempdir()?;
-    let target = actual.path().join("source.wav");
-    wav(&target, 225)?;
+    let target = create_wav(actual.path().join("source.wav"), 225)?;
     let audio = directory.path().join("audio.wav");
     std::os::unix::fs::symlink(&target, &audio)?;
     two_track_sheet(&directory.path().join("album.cue"))?;
@@ -608,8 +626,7 @@ fn in_place_source_changes_fail_scans_instead_of_mixing_versions() -> Result<()>
         for (cached, frames) in [(false, 75), (true, 75), (false, 300), (true, 300)] {
             let directory = tempfile::tempdir()?;
             let root = directory.path().to_path_buf();
-            let audio = root.join("audio.wav");
-            wav(&audio, 225)?;
+            let audio = create_wav(root.join("audio.wav"), 225)?;
             let baseline = scan_paths(std::slice::from_ref(&audio), &[], enabled)?;
             let (_, known) = known_records(&baseline).pop().unwrap();
             let mut changed = false;
@@ -671,13 +688,9 @@ fn missing_requests_keep_normalized_logical_roots_and_progress_paths() -> Result
     let requested = directory.path().join("unused/../missing.wav");
     let expected = directory.path().join("missing.wav");
     let mut progress_paths = Vec::new();
-    let result = super::scan_paths(
+    let result = scan_uncached_with_roots(
         &[requested],
-        |paths| Ok(vec![None; paths.len()]),
-        false,
         &[directory.path().to_path_buf()],
-        crate::config::Config::default().scan_max_depth,
-        &ScanCancellation::default(),
         |_, _, _, _, path| {
             if let Some(path) = path {
                 progress_paths.push(path.to_path_buf());
@@ -699,13 +712,9 @@ fn linked_root_keeps_alias_in_records_roots_and_progress() -> Result<()> {
     let alias = directory.path().join("linked");
     std::os::unix::fs::symlink(actual.path(), &alias)?;
     let mut progress_paths = Vec::new();
-    let result = super::scan_paths(
+    let result = scan_uncached_with_roots(
         &[alias.join("unused/../.")],
-        |paths| Ok(vec![None; paths.len()]),
-        false,
         std::slice::from_ref(&alias),
-        crate::config::Config::default().scan_max_depth,
-        &ScanCancellation::default(),
         |_, _, _, _, path| {
             if let Some(path) = path {
                 progress_paths.push(path.to_path_buf());
@@ -730,8 +739,7 @@ fn linked_root_keeps_alias_in_records_roots_and_progress() -> Result<()> {
 fn linked_files_and_directories_outside_roots_keep_distinct_aliases() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let actual = tempfile::tempdir()?;
-    let source = actual.path().join("audio.wav");
-    wav(&source, 150)?;
+    let source = create_wav(actual.path().join("audio.wav"), 150)?;
     for name in ["first.wav", "second.wav"] {
         std::os::unix::fs::symlink(&source, directory.path().join(name))?;
     }
@@ -804,8 +812,7 @@ fn cue_in_linked_tree_keeps_sheet_and_source_aliases_across_roots() -> Result<()
     std::os::unix::fs::symlink(actual.path(), &tree)?;
     std::os::unix::fs::symlink(other_actual.path(), &other_root)?;
     wav(&tree.join("audio.wav"), 150)?;
-    let remote = other_root.join("remote.wav");
-    wav(&remote, 150)?;
+    let remote = create_wav(other_root.join("remote.wav"), 150)?;
     let sheet = tree.join("album.cue");
     fs::write(
         &sheet,
@@ -814,13 +821,9 @@ fn cue_in_linked_tree_keeps_sheet_and_source_aliases_across_roots() -> Result<()
             other_root.join("unused/../remote.wav").display()
         ),
     )?;
-    let result = super::scan_paths(
+    let result = scan_uncached_with_roots(
         std::slice::from_ref(&root),
-        |paths| Ok(vec![None; paths.len()]),
-        false,
         &[root.clone(), other_root],
-        crate::config::Config::default().scan_max_depth,
-        &ScanCancellation::default(),
         |_, _, _, _, _| {},
     )?;
     assert!(result.errors.is_empty(), "{:?}", result.errors);
@@ -864,13 +867,9 @@ fn scan_progress_reports_deduplicated_audio_and_sheet_candidates() -> Result<()>
     ];
     let library_roots = vec![logical_path(directory.path())?];
     let mut events = Vec::new();
-    let result = super::scan_paths(
+    let result = scan_uncached_with_roots(
         &paths,
-        |paths| Ok(vec![None; paths.len()]),
-        false,
         &library_roots,
-        crate::config::Config::default().scan_max_depth,
-        &ScanCancellation::default(),
         |phase, processed, total, errors, path| {
             events.push((phase, processed, total, errors, path.map(Path::to_path_buf)));
         },
@@ -1097,8 +1096,7 @@ fn scan_depth_applies_to_logical_symlink_paths() -> Result<()> {
     let link = start.join("linked");
     fs::create_dir(&start)?;
     std::os::unix::fs::symlink(actual.path(), &link)?;
-    let audio = link.join("audio.wav");
-    wav(&audio, 150)?;
+    let audio = create_wav(link.join("audio.wav"), 150)?;
     let deeper = link.join("deeper");
     fs::create_dir(&deeper)?;
     wav(&deeper.join("too-deep.wav"), 150)?;
@@ -1143,13 +1141,9 @@ fn cue_sources_require_logical_membership_in_any_configured_root() -> Result<()>
         ),
     )?;
     let library_roots = vec![logical_path(inside.path())?];
-    let control = super::scan_paths(
+    let control = scan_uncached_with_roots(
         std::slice::from_ref(&sheet),
-        |paths| Ok(vec![None; paths.len()]),
-        false,
         &[logical_path(inside.path())?, logical_path(outside.path())?],
-        crate::config::Config::default().scan_max_depth,
-        &ScanCancellation::default(),
         |_, _, _, _, _| {},
     )?;
     assert!(control.errors.is_empty(), "{:?}", control.errors);
@@ -1162,13 +1156,9 @@ fn cue_sources_require_logical_membership_in_any_configured_root() -> Result<()>
         1
     );
     let mut events = Vec::new();
-    let result = super::scan_paths(
+    let result = scan_uncached_with_roots(
         std::slice::from_ref(&sheet),
-        |paths| Ok(vec![None; paths.len()]),
-        false,
         &library_roots,
-        crate::config::Config::default().scan_max_depth,
-        &ScanCancellation::default(),
         |phase, processed, total, errors, path| {
             events.push((phase, processed, total, errors, path.map(Path::to_path_buf)));
         },
@@ -1262,8 +1252,7 @@ fn signed_mtime_cache_keys_preserve_epoch_and_reject_unavailable_or_out_of_range
 #[test]
 fn epoch_zero_reuses_cache_while_forced_scan_rehashes() -> Result<()> {
     let directory = tempfile::tempdir()?;
-    let audio = directory.path().join("audio.wav");
-    wav(&audio, 150)?;
+    let audio = create_wav(directory.path().join("audio.wav"), 150)?;
     File::options()
         .write(true)
         .open(&audio)?
@@ -1875,8 +1864,7 @@ fn m3u_metadata_line_breaks_preserve_imported_path_sequence() -> Result<()> {
 #[test]
 fn m3u_path_line_breaks_preserve_existing_destination_bytes() -> Result<()> {
     let directory = tempfile::tempdir()?;
-    let audio = directory.path().join("audio.wav");
-    wav(&audio, 75)?;
+    let audio = create_wav(directory.path().join("audio.wav"), 75)?;
     let scan = scan_paths(std::slice::from_ref(&audio), &[], false)?;
     assert!(scan.errors.is_empty(), "{:?}", scan.errors);
     let valid = export_record(scan.tracks().next().unwrap());
@@ -2127,8 +2115,7 @@ fn import_charges_only_the_shared_sources_it_keeps() -> Result<()> {
     futures::executor::block_on(async {
         let directory = tempfile::tempdir()?;
         let root = directory.path().to_path_buf();
-        let kept = root.join("kept.wav");
-        wav(&kept, 75)?;
+        let kept = create_wav(root.join("kept.wav"), 75)?;
         // audio.wav probes successfully, but track 02 starts beyond its end.
         wav(&root.join("audio.wav"), 60)?;
         two_track_sheet(&root.join("album.cue"))?;
@@ -2226,8 +2213,7 @@ fn import_source_fifo_substitution_is_fatal_without_blocking_or_recursion() -> R
     futures::executor::block_on(async {
         let directory = tempfile::tempdir()?;
         let root = directory.path().to_path_buf();
-        let audio = root.join("audio.wav");
-        wav(&audio, 75)?;
+        let audio = create_wav(root.join("audio.wav"), 75)?;
         let playlist = root.join("list.m3u8");
         fs::write(&playlist, "audio.wav\n")?;
         let workers = &crate::execution::BlockingExecutor::new(4);

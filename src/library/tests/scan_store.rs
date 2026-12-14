@@ -447,8 +447,7 @@ fn stored_two_track_cue() -> Result<StoredCue> {
 fn source_tag_edit_refreshes_tags_without_losing_library_state() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path().to_path_buf();
-    let audio = root.join("audio.wav");
-    wav(&audio, 150)?;
+    let audio = create_wav(root.join("audio.wav"), 150)?;
     let store = crate::store::Store::open(Path::new(":memory:"))?;
     let initial = scan_paths(std::slice::from_ref(&root), &[], false)?;
     assert!(initial.errors.is_empty(), "{:?}", initial.errors);
@@ -500,8 +499,7 @@ fn replaygain_rescan_reloads_file_tags_after_database_edits_with_current_queue()
     for file_gain in [Some(-7.25), None] {
         let directory = tempfile::tempdir()?;
         let root = directory.path().to_path_buf();
-        let audio = root.join("audio.wav");
-        wav(&audio, 150)?;
+        let audio = create_wav(root.join("audio.wav"), 150)?;
         if file_gain.is_some() {
             rivu_metadata::edit_file(
                 &audio,
@@ -1045,14 +1043,12 @@ fn explicit_non_utf8_scopes_do_not_abort_valid_scan_reconciliation() -> Result<(
             let root = directory.path().to_path_buf();
             let good_root = root.join("good");
             fs::create_dir(&good_root)?;
-            let deleted = good_root.join("deleted.wav");
-            wav(&deleted, 150)?;
+            let deleted = create_wav(good_root.join("deleted.wav"), 150)?;
             let store = crate::store::Store::open(Path::new(":memory:"))?;
             store.apply_scan(&scan_paths(std::slice::from_ref(&good_root), &[], false)?)?;
             let deleted_id = store.require_file_id(&deleted);
             fs::remove_file(&deleted)?;
-            let good = good_root.join("good.wav");
-            wav(&good, 75)?;
+            let good = create_wav(good_root.join("good.wav"), 75)?;
             let bad_audio = root.join(OsStr::from_bytes(b"bad-\xff.wav"));
             let bad_directory = root.join(OsStr::from_bytes(b"bad-\xff"));
             let bad_sheet = root.join(OsStr::from_bytes(b"bad-\xff.cue"));
@@ -1223,8 +1219,7 @@ fn failed_audio_probe_is_not_missing_or_cleanable_but_true_deletion_is() -> Resu
 fn discovered_file_not_found_is_uncertain_until_a_later_explicit_request() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path().to_path_buf();
-    let audio = root.join("audio.wav");
-    wav(&audio, 150)?;
+    let audio = create_wav(root.join("audio.wav"), 150)?;
     let store = crate::store::Store::open(Path::new(":memory:"))?;
     store.apply_scan(&scan_paths(std::slice::from_ref(&root), &[], false)?)?;
     let id = store.require_file_id(&audio);
@@ -1386,8 +1381,7 @@ fn traversal_not_found_preserves_the_failed_subtree_and_its_identities() -> Resu
     let sheet = branch.join("album.cue");
     wav(&audio, 225)?;
     two_track_sheet(&sheet)?;
-    let deleted = root.join("deleted.wav");
-    wav(&deleted, 150)?;
+    let deleted = create_wav(root.join("deleted.wav"), 150)?;
     let store = crate::store::Store::open(Path::new(":memory:"))?;
     store.apply_scan(&scan_paths(&[root.clone(), audio.clone()], &[], false)?)?;
     let audio_id = store.require_file_id(&audio);
@@ -1431,8 +1425,7 @@ fn failed_requested_root_metadata_is_uncertain_not_deleted() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path().join("root");
     fs::create_dir(&root)?;
-    let audio = root.join("audio.wav");
-    wav(&audio, 150)?;
+    let audio = create_wav(root.join("audio.wav"), 150)?;
     let store = crate::store::Store::open(Path::new(":memory:"))?;
     store.apply_scan(&scan_paths(std::slice::from_ref(&root), &[], false)?)?;
     let id = store.require_file_id(&audio);
@@ -1492,8 +1485,7 @@ fn nested_scan_keeps_its_own_excluded_identity_and_user_data() -> Result<()> {
 #[test]
 fn ordinary_scan_rehashes_same_size_wav_after_pre_epoch_mtime_change() -> Result<()> {
     let directory = tempfile::tempdir()?;
-    let audio = directory.path().join("audio.wav");
-    wav(&audio, 150)?;
+    let audio = create_wav(directory.path().join("audio.wav"), 150)?;
     File::options()
         .write(true)
         .open(&audio)?

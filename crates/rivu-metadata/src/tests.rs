@@ -7,6 +7,12 @@ use std::{
     path::Path,
 };
 
+fn regular_file_with_bytes(bytes: &[u8]) -> RegularFile {
+    let mut file = tempfile::tempfile().unwrap();
+    file.write_all(bytes).unwrap();
+    RegularFile::from_file(file).unwrap()
+}
+
 fn declared_tags(path: &Path) -> Tags {
     read_tags(&RegularFile::open(path).unwrap(), TagEncoding::Declared)
         .unwrap()
@@ -104,10 +110,8 @@ fn replaygain_reads_db_suffixes_and_rejects_invalid_values() {
         ("inf dB", None),
         ("1.0 loud", None),
     ] {
-        let mut file = tempfile::tempfile().unwrap();
-        file.write_all(&flac(&[&format!("REPLAYGAIN_TRACK_GAIN={gain}")], None))
-            .unwrap();
-        let file = RegularFile::from_file(file).unwrap();
+        let file =
+            regular_file_with_bytes(&flac(&[&format!("REPLAYGAIN_TRACK_GAIN={gain}")], None));
         let tags = read_tags(&file, TagEncoding::Declared).unwrap().unwrap();
         assert_eq!(tags.replaygain_track_gain, expected_gain);
     }
@@ -124,17 +128,14 @@ fn runtime_track_peak_is_positive_finite_and_never_uses_album_peak() {
         ("inf", None),
         ("1 dB", None),
     ] {
-        let mut file = tempfile::tempfile().unwrap();
-        file.write_all(&flac(
+        let file = regular_file_with_bytes(&flac(
             &[
                 "REPLAYGAIN_TRACK_GAIN=6 dB",
                 &format!("REPLAYGAIN_TRACK_PEAK={peak}"),
                 "REPLAYGAIN_ALBUM_PEAK=0.5",
             ],
             None,
-        ))
-        .unwrap();
-        let file = RegularFile::from_file(file).unwrap();
+        ));
         let (tags, actual) = read_playback_tags(&file).unwrap().unwrap();
         assert_eq!(read_playback_peak(&file).unwrap(), expected);
         assert_eq!(actual, expected);
@@ -144,10 +145,7 @@ fn runtime_track_peak_is_positive_finite_and_never_uses_album_peak() {
             tags
         );
     }
-    let mut file = tempfile::tempfile().unwrap();
-    file.write_all(&flac(&["REPLAYGAIN_ALBUM_PEAK=0.5"], None))
-        .unwrap();
-    let file = RegularFile::from_file(file).unwrap();
+    let file = regular_file_with_bytes(&flac(&["REPLAYGAIN_ALBUM_PEAK=0.5"], None));
     assert_eq!(read_playback_tags(&file).unwrap().unwrap().1, None);
 }
 
@@ -260,9 +258,7 @@ fn invalid_replaygain_patch_does_not_replace_source() {
 
 #[test]
 fn unsupported_content_has_no_tags_or_artwork() {
-    let mut file = tempfile::tempfile().unwrap();
-    file.write_all(b"unsupported container").unwrap();
-    let file = RegularFile::from_file(file).unwrap();
+    let file = regular_file_with_bytes(b"unsupported container");
     assert_eq!(read_tags(&file, TagEncoding::Declared).unwrap(), None);
     assert_eq!(read_playback_tags(&file).unwrap(), None);
     assert_eq!(read_playback_peak(&file).unwrap(), None);
@@ -274,9 +270,7 @@ fn unsupported_content_has_no_tags_or_artwork() {
 
 #[test]
 fn supported_untagged_content_has_empty_tags() {
-    let mut file = tempfile::tempfile().unwrap();
-    file.write_all(&flac(&[], None)).unwrap();
-    let file = RegularFile::from_file(file).unwrap();
+    let file = regular_file_with_bytes(&flac(&[], None));
     assert_eq!(
         read_tags(&file, TagEncoding::Declared).unwrap(),
         Some(Tags::default())
@@ -648,9 +642,7 @@ fn explicit_encoding_preserves_primary_precedence_and_secondary_fill() {
         &["TITLE=Primary Unicode 日本語", "TRACKNUMBER=1"],
         None,
     ));
-    let mut file = tempfile::tempfile().unwrap();
-    file.write_all(&bytes).unwrap();
-    let file = RegularFile::from_file(file).unwrap();
+    let file = regular_file_with_bytes(&bytes);
     let tags = read_tags(&file, TagEncoding::Windows1251).unwrap().unwrap();
     assert_eq!(tags.title.as_deref(), Some("Primary Unicode 日本語"));
     assert_eq!(tags.artist.as_deref(), Some("Артист"));
@@ -885,9 +877,7 @@ fn artwork_prefers_first_accepted_front_then_other_pictures() {
         picture(3, b"later"),
     ]
     .concat();
-    let mut file = tempfile::tempfile().unwrap();
-    file.write_all(&tagged_wav(&frames, false)).unwrap();
-    let file = RegularFile::from_file(file).unwrap();
+    let file = regular_file_with_bytes(&tagged_wav(&frames, false));
     let mut offered = Vec::new();
     let selected = read_artwork(&file, 1024, |data| {
         offered.push(data.to_vec());
@@ -1004,9 +994,7 @@ fn encoding_override_recovers_only_latin1_id3_and_is_strict() {
             frame(b"TALB", &unicode_album),
         ]
         .concat();
-        let mut file = tempfile::tempfile().unwrap();
-        file.write_all(&tagged_wav(&frames, false)).unwrap();
-        let file = RegularFile::from_file(file).unwrap();
+        let file = regular_file_with_bytes(&tagged_wav(&frames, false));
         let tags = read_tags(&file, mode).unwrap().unwrap();
         assert_eq!(tags.title.as_deref(), Some(expected));
         assert_eq!(tags.artist.as_deref(), Some("正しいUnicode"));

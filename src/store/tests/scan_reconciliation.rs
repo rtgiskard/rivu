@@ -1,5 +1,12 @@
 use super::*;
 
+fn playlist_track_ids(store: &Store, playlist: i64) -> Vec<i64> {
+    playlist_entries(store, playlist)
+        .into_iter()
+        .map(|entry| entry.track_id)
+        .collect()
+}
+
 #[test]
 fn moved_id_refreshes_tags_and_delete_does_not_reuse() {
     let (directory, s) = db();
@@ -146,10 +153,7 @@ fn shared_source_segments_keep_independent_ids_stats_and_missing_state() {
         assert!(!after[index].missing);
     }
     assert_eq!(
-        playlist_entries(&store, playlist)
-            .iter()
-            .map(|entry| entry.track_id)
-            .collect::<Vec<_>>(),
+        playlist_track_ids(&store, playlist),
         [ids[1], ids[2], ids[1], ids[3]]
     );
     rescan.segments.push(changed);
@@ -160,13 +164,7 @@ fn shared_source_segments_keep_independent_ids_stats_and_missing_state() {
         all_tracks(&store).iter().map(|t| t.id).collect::<Vec<_>>(),
         vec![ids[0], ids[2], ids[3]]
     );
-    assert_eq!(
-        playlist_entries(&store, playlist)
-            .iter()
-            .map(|e| e.track_id)
-            .collect::<Vec<_>>(),
-        vec![ids[2], ids[3]]
-    );
+    assert_eq!(playlist_track_ids(&store, playlist), vec![ids[2], ids[3]]);
     assert!(store.history(10).unwrap().is_empty());
 }
 
@@ -672,13 +670,7 @@ fn ambiguous_cue_relocation_preserves_ids_and_user_data_on_both_sides() {
                 assert!(!new.missing && !new.favorite);
                 assert_eq!(new.title, "Track 1");
             }
-            assert_eq!(
-                playlist_entries(&store, playlist)
-                    .iter()
-                    .map(|entry| entry.track_id)
-                    .collect::<Vec<_>>(),
-                old_ids
-            );
+            assert_eq!(playlist_track_ids(&store, playlist), old_ids);
         }
     }
 }
@@ -821,13 +813,7 @@ fn cue_relocation_keeps_unique_segments_when_another_segment_is_ambiguous() {
             assert!(track.favorite && !track.missing);
         }
     }
-    assert_eq!(
-        playlist_entries(&store, playlist)
-            .iter()
-            .map(|entry| entry.track_id)
-            .collect::<Vec<_>>(),
-        ids
-    );
+    assert_eq!(playlist_track_ids(&store, playlist), ids);
 }
 
 #[test]
