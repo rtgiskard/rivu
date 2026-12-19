@@ -1,17 +1,19 @@
-use crate::{configure_lofty, detect, options};
+mod id3;
+
+use crate::{Tags, configure_lofty, detect, options};
 use anyhow::{Context, Result, ensure};
+use id3::normalize_id3;
 use lofty::{
-    TextEncoding,
     config::WriteOptions,
-    file::{FileType, TaggedFileExt},
-    id3::v2::{Frame, Id3v2Tag},
-    probe::Probe,
-    tag::{Accessor, ItemKey, Tag, TagExt, TagType},
+    file::{FileType, TaggedFile, TaggedFileExt},
+    id3::v2::Id3v2Tag,
+    tag::{ItemKey, Tag, TagExt, TagType},
 };
+use rivu_format::tags::TagValuesRef;
 use serde::Serialize;
 use std::{
     fs::{self, File, Metadata},
-    io::{self, BufReader, Read, Seek, Write},
+    io::{self, Read, Seek, Write},
     os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
 };
@@ -142,12 +144,12 @@ fn text(value: &str) -> &str {
     value.trim_matches('\0').trim()
 }
 
-fn validate_patch(patch: &TagPatch) -> Result<()> {
+fn validate_patch(patch: &TagPatch, current: &Tags) -> Result<()> {
     if let Some(value) = patch
         .release_date
         .as_deref()
         .map(text)
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty() && Some(*s) != current.release_date.as_deref())
     {
         ensure!(
             matches!(value.len(), 4 | 7 | 10),
@@ -172,62 +174,147 @@ fn validate_patch(patch: &TagPatch) -> Result<()> {
     Ok(())
 }
 
-fn patch_tag(tag: &mut Tag, patch: &TagPatch) {
-    for (value, key) in [
-        (&patch.title, ItemKey::TrackTitle),
-        (&patch.artist, ItemKey::TrackArtist),
-        (&patch.album, ItemKey::AlbumTitle),
+// Capture the effective values before merging native tags. Merging can itself
+// change precedence, so the merged Tag is not a trustworthy verification baseline.
+#[derive(Default)]
+struct EditValues {
+    tags: Tags,
+    track_total: Option<u32>,
+    disc_total: Option<u32>,
+    peak: Option<f64>,
+}
+
+fn numbers(tag: &Tag, number: ItemKey, total: ItemKey) -> (Option<u32>, Option<u32>) {
+    let pair = crate::number_pair(tag, number);
+    let count = crate::positive_number(tag, total).or_else(|| crate::positive(pair?.1?));
+    (pair.map(|(n, _)| n), count)
+}
+
+impl EditValues {
+    fn read(parsed: &TaggedFile) -> Self {
+        let mut values = Self::default();
+        for tag in crate::ordered_tags(parsed) {
+            crate::fill_descriptive(&mut values.tags, tag);
+            let (track, tracks) = numbers(tag, ItemKey::TrackNumber, ItemKey::TrackTotal);
+            let (disc, discs) = numbers(tag, ItemKey::DiscNumber, ItemKey::DiscTotal);
+            values.tags.track_number = values.tags.track_number.or(track);
+            values.tags.disc_number = values.tags.disc_number.or(disc);
+            values.track_total = values.track_total.or(tracks);
+            values.disc_total = values.disc_total.or(discs);
+            values.peak = values.peak.or_else(|| crate::playback_peak(tag));
+        }
+        values
+    }
+
+    fn view(&self) -> TagValuesRef<'_> {
+        let tags = &self.tags;
+        TagValuesRef {
+            title: tags.title.as_deref().unwrap_or_default(),
+            artist: tags.artist.as_deref().unwrap_or_default(),
+            album: tags.album.as_deref().unwrap_or_default(),
+            release_date: tags.release_date.as_deref(),
+            track_number: tags.track_number,
+            disc_number: tags.disc_number,
+            replaygain_track_gain: tags.replaygain_track_gain,
+        }
+    }
+}
+
+fn edited<'a>(old: TagValuesRef<'a>, patch: &'a TagPatch) -> TagValuesRef<'a> {
+    TagValuesRef {
+        title: patch.title.as_deref().map_or(old.title, text),
+        artist: patch.artist.as_deref().map_or(old.artist, text),
+        album: patch.album.as_deref().map_or(old.album, text),
+        release_date: patch
+            .release_date
+            .as_deref()
+            .map(text)
+            .or(old.release_date)
+            .filter(|s| !s.is_empty()),
+        track_number: patch.track_number.unwrap_or(old.track_number),
+        disc_number: patch.disc_number.unwrap_or(old.disc_number),
+        replaygain_track_gain: patch
+            .replaygain_track_gain
+            .unwrap_or(old.replaygain_track_gain),
+    }
+}
+
+fn patch_tag(tag: &mut Tag, before: &EditValues, expected: TagValuesRef<'_>, merged: bool) {
+    let old = before.view();
+    for (original, value, key) in [
+        (old.title, expected.title, ItemKey::TrackTitle),
+        (old.artist, expected.artist, ItemKey::TrackArtist),
+        (old.album, expected.album, ItemKey::AlbumTitle),
     ] {
-        if let Some(value) = value {
-            let value = text(value);
-            if !value.is_empty() && crate::first(tag, key) == Some(value) {
-                continue;
-            }
+        if original != value {
             tag.remove_key(key);
             if !value.is_empty() {
                 tag.insert_text(key, value.to_owned());
             }
         }
     }
-    if let Some(value) = &patch.release_date {
-        for key in [ItemKey::ReleaseDate, ItemKey::RecordingDate, ItemKey::Year] {
+    if expected.release_date != old.release_date {
+        for key in crate::DATE_KEYS {
             tag.remove_key(key);
         }
-        let value = text(value);
-        if !value.is_empty() {
+        if let Some(value) = expected.release_date {
             tag.insert_text(ItemKey::RecordingDate, value.to_owned());
         }
     }
-    if let Some(value) = patch.track_number {
-        match value {
-            Some(value) => tag.set_track(value),
-            None => tag.remove_track(),
+    // Vorbis accepts ordered raw values, including "03/12". Only split them
+    // when replacing the number or converting to a single-valued native pair.
+    let canonicalize = tag.tag_type() == TagType::Ape;
+    for (number, count, original, wanted, total) in [
+        (
+            ItemKey::TrackNumber,
+            ItemKey::TrackTotal,
+            old.track_number,
+            expected.track_number,
+            before.track_total,
+        ),
+        (
+            ItemKey::DiscNumber,
+            ItemKey::DiscTotal,
+            old.disc_number,
+            expected.disc_number,
+            before.disc_total,
+        ),
+    ] {
+        let (current, current_total) = if merged {
+            numbers(tag, number, count)
+        } else {
+            (original, total)
+        };
+        let replace = canonicalize || current != wanted;
+        if replace {
+            if let Some(value) = wanted {
+                tag.insert_text(number, value.to_string());
+            } else if current.is_some() {
+                tag.remove_key(number);
+            }
+        }
+        if let Some(value) = total
+            && (canonicalize
+                || current_total != total
+                || (replace && crate::positive_number(tag, count).is_none()))
+        {
+            tag.insert_text(count, value.to_string());
         }
     }
-    if let Some(value) = patch.disc_number {
-        match value {
-            Some(value) => tag.set_disk(value),
-            None => tag.remove_disk(),
-        }
-    }
-    if let Some(value) = patch.replaygain_track_gain {
+    if expected.replaygain_track_gain != old.replaygain_track_gain {
         tag.remove_key(ItemKey::ReplayGainTrackGain);
-        if let Some(value) = value {
+        if let Some(value) = expected.replaygain_track_gain {
             tag.insert_text(ItemKey::ReplayGainTrackGain, format!("{value} dB"));
         }
     }
 }
 
-fn read_target(file: &mut File, kind: FileType) -> Result<(Tag, Vec<TagType>)> {
+fn read_target(file: &File, kind: FileType) -> Result<(Tag, Vec<TagType>, EditValues)> {
     configure_lofty(true);
-    file.rewind()?;
-    let mut parsed = Probe::with_file_type(BufReader::new(file), kind)
-        .options(options(true).implicit_conversions(true))
-        .read()?;
-    let target_type = match kind {
-        FileType::Wav | FileType::Aiff => TagType::Id3v2,
-        _ => kind.primary_tag_type(),
-    };
+    let mut parsed =
+        crate::read_with_encoding(file, kind, crate::TagEncoding::Declared, true, true)?;
+    let before = EditValues::read(&parsed);
+    let target_type = kind.primary_tag_type();
     ensure!(
         kind.tag_support(target_type).is_writable(),
         "Unsupported metadata write format"
@@ -241,8 +328,10 @@ fn read_target(file: &mut File, kind: FileType) -> Result<(Tag, Vec<TagType>)> {
         if !secondary.contains(&tag.tag_type()) {
             secondary.push(tag.tag_type());
         }
-        // Numeric conversion consumes a single value, unlike text multivalues.
-        // Keep valid primary numbers/totals; secondary values fill missing numbers.
+        // Numbers are applied from the effective pairs in patch_tag. A date
+        // alias in a secondary tag must not outrank the primary date.
+        let protected_dates =
+            crate::release_date(&target).map_or(&[][..], |(rank, _)| &crate::DATE_KEYS[..=rank]);
         for item in tag.items() {
             if matches!(
                 item.key(),
@@ -250,13 +339,9 @@ fn read_target(file: &mut File, kind: FileType) -> Result<(Tag, Vec<TagType>)> {
                     | ItemKey::DiscNumber
                     | ItemKey::TrackTotal
                     | ItemKey::DiscTotal
-            ) {
-                if crate::positive_number(&target, item.key()).is_some()
-                    || crate::positive_number(&tag, item.key()).is_none()
-                {
-                    continue;
-                }
-                target.remove_key(item.key());
+            ) || protected_dates.contains(&item.key())
+            {
+                continue;
             }
             if !target.items().any(|existing| existing == item) {
                 target.push(item.clone());
@@ -271,7 +356,13 @@ fn read_target(file: &mut File, kind: FileType) -> Result<(Tag, Vec<TagType>)> {
             }
         }
     }
-    Ok((target, secondary))
+    // ID3v1 Year has no direct mapping to ID3v2.
+    if let Some(date) = &before.tags.release_date
+        && crate::release_date(&target).is_none()
+    {
+        target.insert_text(ItemKey::RecordingDate, date.clone());
+    }
+    Ok((target, secondary, before))
 }
 
 fn write_options() -> WriteOptions {
@@ -307,29 +398,6 @@ fn write_target(tag: NativeTarget, secondary: &[TagType], file: &mut File) -> Re
         },
     }
     Ok(())
-}
-
-fn normalize_id3(tag: Tag) -> Id3v2Tag {
-    let original: Id3v2Tag = tag.into();
-    let mut frames: Vec<_> = original.into_iter().collect();
-    frames.sort_by(|left, right| left.id_str().cmp(right.id_str()));
-    let mut normalized = Id3v2Tag::new();
-    for mut frame in frames {
-        if frame.id().is_outdated() {
-            continue;
-        }
-        match &mut frame {
-            Frame::Text(t) => t.encoding = TextEncoding::UTF8,
-            Frame::UserText(t) => t.encoding = TextEncoding::UTF8,
-            Frame::Comment(t) => t.encoding = TextEncoding::UTF8,
-            Frame::UnsynchronizedText(t) => t.encoding = TextEncoding::UTF8,
-            Frame::UserUrl(t) => t.encoding = TextEncoding::UTF8,
-            Frame::KeyValue(t) => t.encoding = TextEncoding::UTF8,
-            _ => {}
-        }
-        normalized.insert(frame);
-    }
-    normalized
 }
 
 fn has_canonical_id3(file: &mut File, tag: &Id3v2Tag) -> Result<bool> {
@@ -379,41 +447,6 @@ fn read_probe_bytes(file: &mut File, bytes: &mut [u8]) -> io::Result<bool> {
         Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
         Err(error) => Err(error),
     }
-}
-
-fn validate_requested(after: &crate::Tags, patch: &TagPatch) -> Result<()> {
-    for (requested, actual) in [
-        (&patch.title, &after.title),
-        (&patch.artist, &after.artist),
-        (&patch.album, &after.album),
-        (&patch.release_date, &after.release_date),
-    ] {
-        if let Some(value) = requested {
-            let value = text(value);
-            ensure!(
-                actual.as_deref() == (!value.is_empty()).then_some(value),
-                "Writer did not preserve a requested text value"
-            );
-        }
-    }
-    for (requested, actual) in [
-        (patch.track_number, after.track_number),
-        (patch.disc_number, after.disc_number),
-    ] {
-        if let Some(value) = requested {
-            ensure!(
-                actual == value,
-                "Writer did not preserve a requested number"
-            );
-        }
-    }
-    if let Some(value) = patch.replaygain_track_gain {
-        ensure!(
-            after.replaygain_track_gain == value,
-            "Writer did not preserve a requested ReplayGain value"
-        );
-    }
-    Ok(())
 }
 
 fn identity(a: &Metadata, b: &Metadata) -> bool {
@@ -514,7 +547,6 @@ fn edit_file_inner(
     patch: &TagPatch,
     capture_source: bool,
 ) -> Result<(EditReport, Option<WrittenSource>)> {
-    validate_patch(patch)?;
     let original_path = fs::symlink_metadata(path).context("Inspecting metadata edit source")?;
     ensure!(
         original_path.is_file()
@@ -539,19 +571,21 @@ fn edit_file_inner(
     );
     file.try_lock().context("Locking metadata edit source")?;
     let kind = detect(&file)?.context("Unsupported metadata write format")?;
-    let (mut tag, secondary) = read_target(&mut file, kind)?;
+    if kind == FileType::Dsf {
+        crate::dsd::validate_dsf(&file, original.len())?;
+    }
+    let (mut tag, secondary, before) = read_target(&file, kind)?;
+    validate_patch(patch, &before.tags)?;
     let mut hasher = capture_source.then(blake3::Hasher::new);
     let id3 = tag.tag_type() == TagType::Id3v2;
     let can_skip_write = !id3 || matches!(kind, FileType::Mpeg | FileType::Aac);
-    let mut current = crate::Tags::default();
-    let same_requested = can_skip_write && secondary.is_empty() && {
-        crate::fill_missing(&mut current, &tag);
-        validate_requested(&current, patch).is_ok()
-    };
+    let current = before.view();
+    let expected = edited(current, patch);
+    let same_requested = can_skip_write && secondary.is_empty() && expected == current;
     let native = if !id3 && same_requested {
         None
     } else {
-        patch_tag(&mut tag, patch);
+        patch_tag(&mut tag, &before, expected, !secondary.is_empty());
         Some(if id3 {
             NativeTarget::Id3(normalize_id3(tag))
         } else {
@@ -576,7 +610,7 @@ fn edit_file_inner(
             EditReport {
                 path: path.to_owned(),
                 outcome: EditOutcome::Unchanged,
-                tags: current,
+                tags: before.tags,
             },
             source,
         ));
@@ -597,9 +631,26 @@ fn edit_file_inner(
         output.as_file_mut(),
     )
     .context("Writing native metadata to temporary copy")?;
-    let after = crate::read_descriptive_tags(output.as_file(), crate::TagEncoding::Declared)?
-        .context("Written file lost metadata format")?;
-    validate_requested(&after, patch)?;
+    configure_lofty(false);
+    ensure!(
+        detect(output.as_file())? == Some(kind),
+        "Written file changed metadata format"
+    );
+    let after = EditValues::read(&crate::read_with_encoding(
+        output.as_file(),
+        kind,
+        crate::TagEncoding::Declared,
+        true,
+        false,
+    )?);
+    ensure!(
+        after.view() == expected
+            && after.track_total == before.track_total
+            && after.disc_total == before.disc_total
+            && after.peak == before.peak,
+        "Written metadata does not match the requested edit"
+    );
+    let after = after.tags;
     validate(&target, &file, &original)?;
     let same = same_bytes(&mut file, output.as_file_mut(), hasher.as_mut())?;
     let source = hasher

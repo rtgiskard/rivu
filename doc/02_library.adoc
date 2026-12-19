@@ -487,7 +487,11 @@ complete temporary copy and stop other writers first (the lock is advisory).
 ID3 tags are normalized to v2.4 with UTF-8; WAV/AIFF use ID3, and FLAC/Ogg use
 Vorbis Comments. Convertible secondary values and artwork are merged before
 secondary tags are removed; unsupported native-only data may be lost.
-Dates retain year, month or full-date precision. Audio is not transcoded.
+New dates accept `YYYY`, `YYYY-MM` or `YYYY-MM-DD`. Saving other changes preserves
+an existing timestamp. Changing or clearing a track or disc number retains its total.
+If conversion would change other effective tag values, the original file is not
+replaced. DSF writes require the metadata offset (or file end for untagged files)
+to match the end of the audio data. Audio is not transcoded.
 GUI saves update the verified full-file BLAKE3 fingerprint, size and modification
 time for every library row at the written path, including CUE segments. Only the
 edited ordinary track receives the saved tags; CUE metadata and boundaries stay intact.

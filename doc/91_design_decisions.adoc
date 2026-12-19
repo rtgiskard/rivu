@@ -574,8 +574,9 @@ Keep one stored value per descriptive tag (database format 6); rescans may repla
 it. Loading file tags only stages display values. Database synchronization and
 file saving are explicit actions, guarded by the displayed database baseline.
 
-The metadata worker normalizes a same-directory temporary copy and verifies the
-requested fields. Core saves additionally hash its final bytes with BLAKE3 before
+The metadata worker normalizes a same-directory temporary copy and checks the
+result against the original effective tag values with the requested edits applied.
+Core saves additionally hash its final bytes with BLAKE3 before
 atomic replacement and publish the verified tags, fingerprint, size and modification
 time; do not leave the old digest authoritative or require a rescan to obtain the
 new digest. Offline CLI edits do not compute an unused library fingerprint.

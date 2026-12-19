@@ -3,6 +3,7 @@
 #[cfg(feature = "artwork")]
 pub mod artwork;
 
+mod dsd;
 mod writer;
 mod xattrs;
 
@@ -42,7 +43,7 @@ use lofty::{
 use rivu_utils::regular_file::RegularFile;
 use std::{
     fs::File,
-    io::{BufReader, Seek},
+    io::{BufRead, BufReader, Seek, SeekFrom},
 };
 
 pub(crate) fn configure_lofty(preserve_format_items: bool) {
@@ -67,34 +68,60 @@ pub(crate) fn detect(mut file: &File) -> Result<Option<FileType>> {
     Ok(probe.file_type())
 }
 
-fn first(tag: &Tag, key: ItemKey) -> Option<&str> {
+fn text_values(tag: &Tag, key: ItemKey) -> impl Iterator<Item = &str> {
     tag.get_strings(key)
         .flat_map(|s| s.split('\0'))
         .map(str::trim)
-        .find(|s| !s.is_empty())
+}
+
+fn first(tag: &Tag, key: ItemKey) -> Option<&str> {
+    text_values(tag, key).find(|s| !s.is_empty())
+}
+
+fn positive(value: &str) -> Option<u32> {
+    value.trim().parse().ok().filter(|&n| n > 0)
+}
+
+fn number_pair(tag: &Tag, key: ItemKey) -> Option<(u32, Option<&str>)> {
+    text_values(tag, key).find_map(|value| {
+        let mut parts = value.split('/');
+        Some((positive(parts.next()?)?, parts.next()))
+    })
 }
 
 fn positive_number(tag: &Tag, key: ItemKey) -> Option<u32> {
-    first(tag, key)
-        .and_then(|s| s.split('/').next()?.trim().parse().ok())
-        .filter(|n| *n > 0)
+    number_pair(tag, key).map(|(number, _)| number)
 }
 
-fn replaygain_number(tag: &Tag) -> Option<f64> {
-    let value = first(tag, ItemKey::ReplayGainTrackGain)?;
-    let value = if value
-        .as_bytes()
-        .get(value.len().saturating_sub(2)..)?
-        .eq_ignore_ascii_case(b"db")
-    {
-        value[..value.len() - 2].trim_end()
-    } else {
-        value
-    };
+const DATE_KEYS: [ItemKey; 3] = [ItemKey::ReleaseDate, ItemKey::RecordingDate, ItemKey::Year];
+
+fn release_date(tag: &Tag) -> Option<(usize, &str)> {
+    DATE_KEYS
+        .into_iter()
+        .enumerate()
+        .find_map(|(rank, key)| first(tag, key).map(|value| (rank, value)))
+}
+
+fn finite_number(value: &str) -> Option<f64> {
     value.parse::<f64>().ok().filter(|value| value.is_finite())
 }
 
-fn fill_missing(result: &mut Tags, tag: &Tag) {
+fn replaygain_number(tag: &Tag) -> Option<f64> {
+    text_values(tag, ItemKey::ReplayGainTrackGain).find_map(|value| {
+        let value = if value
+            .as_bytes()
+            .last_chunk::<2>()
+            .is_some_and(|suffix| suffix.eq_ignore_ascii_case(b"db"))
+        {
+            value[..value.len() - 2].trim_end()
+        } else {
+            value
+        };
+        finite_number(value)
+    })
+}
+
+fn fill_descriptive(result: &mut Tags, tag: &Tag) {
     if result.title.is_none() {
         result.title = first(tag, ItemKey::TrackTitle).map(str::to_owned);
     }
@@ -105,16 +132,7 @@ fn fill_missing(result: &mut Tags, tag: &Tag) {
         result.album = first(tag, ItemKey::AlbumTitle).map(str::to_owned);
     }
     if result.release_date.is_none() {
-        result.release_date = first(tag, ItemKey::ReleaseDate)
-            .or_else(|| first(tag, ItemKey::RecordingDate))
-            .or_else(|| first(tag, ItemKey::Year))
-            .map(str::to_owned);
-    }
-    if result.track_number.is_none() {
-        result.track_number = positive_number(tag, ItemKey::TrackNumber);
-    }
-    if result.disc_number.is_none() {
-        result.disc_number = positive_number(tag, ItemKey::DiscNumber);
+        result.release_date = release_date(tag).map(|(_, value)| value.to_owned());
     }
     if result.replaygain_track_gain.is_none() {
         result.replaygain_track_gain = replaygain_number(tag);
@@ -134,8 +152,8 @@ fn read_descriptive_tags(file: &File, encoding: TagEncoding) -> Result<Option<Ta
     Ok(read_tags_and_peak(file, encoding, Some(&mut tags), false)?.map(|_| tags))
 }
 
-/// Read runtime playback peak alongside tags in one pass, without adding it to
-/// the persistent/descriptive Tags model. Unsupported containers return None.
+/// Read descriptive tags and the separate runtime playback peak.
+/// Unsupported containers return None.
 pub fn read_playback_tags(file: &RegularFile) -> Result<Option<(Tags, Option<f64>)>> {
     let mut tags = Tags::default();
     Ok(
@@ -149,6 +167,21 @@ pub fn read_playback_peak(file: &RegularFile) -> Result<Option<f64>> {
     Ok(read_tags_and_peak(file.as_file(), TagEncoding::Declared, None, true)?.flatten())
 }
 
+// Primary format wins; other native tags fill only missing fields.
+fn ordered_tags(parsed: &lofty::file::TaggedFile) -> impl Iterator<Item = &Tag> {
+    parsed.primary_tag().into_iter().chain(
+        parsed
+            .tags()
+            .iter()
+            .filter(|t| t.tag_type() != parsed.primary_tag_type()),
+    )
+}
+
+fn playback_peak(tag: &Tag) -> Option<f64> {
+    text_values(tag, ItemKey::ReplayGainTrackPeak)
+        .find_map(|value| finite_number(value).filter(|peak| *peak > 0.0))
+}
+
 fn read_tags_and_peak(
     file: &File,
     encoding: TagEncoding,
@@ -159,22 +192,20 @@ fn read_tags_and_peak(
     let Some(kind) = detect(file)? else {
         return Ok(None);
     };
-    let parsed = read_with_encoding(file, kind, encoding)?;
+    let parsed = read_with_encoding(file, kind, encoding, descriptive.is_some(), false)?;
     let mut peak = None;
-    // Primary format wins; other native tags fill only missing fields.
-    for tag in parsed.primary_tag().into_iter().chain(
-        parsed
-            .tags()
-            .iter()
-            .filter(|t| t.tag_type() != parsed.primary_tag_type()),
-    ) {
+    for tag in ordered_tags(&parsed) {
         if let Some(tags) = descriptive.as_deref_mut() {
-            fill_missing(tags, tag);
+            fill_descriptive(tags, tag);
+            tags.track_number = tags
+                .track_number
+                .or_else(|| positive_number(tag, ItemKey::TrackNumber));
+            tags.disc_number = tags
+                .disc_number
+                .or_else(|| positive_number(tag, ItemKey::DiscNumber));
         }
         if read_peak && peak.is_none() {
-            peak = first(tag, ItemKey::ReplayGainTrackPeak)
-                .and_then(|text| text.trim().parse::<f64>().ok())
-                .filter(|peak| peak.is_finite() && *peak > 0.0);
+            peak = playback_peak(tag);
             if peak.is_some() && descriptive.is_none() {
                 break;
             }
@@ -187,12 +218,21 @@ fn read_with_encoding(
     mut file: &File,
     kind: FileType,
     encoding: TagEncoding,
+    preserve_order: bool,
+    pictures: bool,
 ) -> Result<lofty::file::TaggedFile> {
     use lofty::file::AudioFile;
     file.rewind()?;
     let reader = &mut BufReader::new(file);
-    // Join legacy TYER/TDAT/TIME dates before summarizing on both paths.
-    let options = options(false).implicit_conversions(true);
+    if kind == FileType::Flac && preserve_order {
+        return read_flac_tags(reader, encoding, pictures);
+    }
+    // Vorbis numbering conversions overwrite duplicate values. Keep legacy
+    // date conversion enabled for containers that carry ID3 tags.
+    let options = options(pictures).implicit_conversions(!matches!(
+        kind,
+        FileType::Opus | FileType::Vorbis | FileType::Speex
+    ));
     if encoding == TagEncoding::Declared {
         return Ok(Probe::with_file_type(reader, kind)
             .options(options)
@@ -212,13 +252,47 @@ fn read_with_encoding(
         FileType::Aac => read!(lofty::aac::AacFile),
         FileType::Wav => read!(lofty::iff::wav::WavFile),
         FileType::Aiff => read!(lofty::iff::aiff::AiffFile),
-        FileType::Flac => read!(lofty::flac::FlacFile),
+        FileType::Dsf => read!(lofty::dsf::DsfFile),
+        FileType::Dff => read!(lofty::iff::dff::DffFile),
         FileType::Ape => read!(lofty::ape::ApeFile),
         FileType::Mpc => read!(lofty::musepack::MpcFile),
         _ => Probe::with_file_type(reader, kind)
             .options(options)
             .read()?,
     })
+}
+
+fn read_flac_tags(
+    reader: &mut (impl BufRead + Seek),
+    encoding: TagEncoding,
+    pictures: bool,
+) -> Result<lofty::file::TaggedFile> {
+    use lofty::{file::AudioFile, flac::FlacFile, id3::v2::util::synchsafe::SynchsafeInteger};
+
+    let Some(header) = reader
+        .fill_buf()?
+        .first_chunk::<10>()
+        .filter(|header| header.starts_with(b"ID3"))
+    else {
+        return Ok(FlacFile::read_from(reader, options(pictures))?.into());
+    };
+    // A leading ID3v2 tag needs implicit legacy date conversion. Read the
+    // native FLAC stream separately to keep its Vorbis numbers in file order.
+    let id3_size = u64::from(u32::from_be_bytes(header[6..].try_into()?).unsynch());
+    let legacy_dates = header[3] == 3;
+    let mut parsed =
+        FlacFile::read_from(reader, options(pictures).implicit_conversions(legacy_dates))?;
+    if let Some(mut id3) = parsed.remove_id3v2() {
+        recover_id3_text(&mut id3, encoding)?;
+        if legacy_dates && parsed.vorbis_comments().is_some() {
+            drop(parsed);
+            let footer_size = if id3.flags().footer { 10 } else { 0 };
+            reader.seek(SeekFrom::Start(10 + id3_size + footer_size))?;
+            parsed = FlacFile::read_from(reader, options(pictures))?;
+        }
+        parsed.set_id3v2(id3);
+    }
+    Ok(parsed.into())
 }
 
 fn recover_id3_text(tag: &mut lofty::id3::v2::Id3v2Tag, encoding: TagEncoding) -> Result<()> {

@@ -150,6 +150,35 @@ fn runtime_track_peak_is_positive_finite_and_never_uses_album_peak() {
 }
 
 #[test]
+fn multivalue_numeric_tags_pick_the_first_valid_value() {
+    let file = regular_file_with_bytes(&flac(
+        &[
+            "TRACKNUMBER=0/12",
+            "TRACKNUMBER=03/12",
+            "TRACKNUMBER=04",
+            "DISCNUMBER=unknown",
+            "DISCNUMBER= 2 / 3 ",
+            "DISCNUMBER=3",
+            "REPLAYGAIN_TRACK_GAIN=NaN",
+            "REPLAYGAIN_TRACK_GAIN= +6 dB ",
+            "REPLAYGAIN_TRACK_GAIN=-3 dB",
+            "REPLAYGAIN_TRACK_PEAK=0",
+            "REPLAYGAIN_TRACK_PEAK=inf",
+            "REPLAYGAIN_TRACK_PEAK=0.8",
+            "REPLAYGAIN_TRACK_PEAK=0.5",
+        ],
+        None,
+    ));
+    let (tags, peak) = read_playback_tags(&file).unwrap().unwrap();
+    assert_eq!(tags.track_number, Some(3));
+    assert_eq!(tags.disc_number, Some(2));
+    assert_eq!(tags.replaygain_track_gain, Some(6.0));
+    assert_eq!(peak, Some(0.8));
+    assert_eq!(read_playback_peak(&file).unwrap(), Some(0.8));
+    assert_eq!(read_tags(&file, TagEncoding::Declared).unwrap(), Some(tags));
+}
+
+#[test]
 fn descriptive_edits_preserve_existing_replaygain_tags() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("gain.flac");
@@ -484,6 +513,7 @@ fn tagged_wav(frames: &[u8], secondary: bool) -> Vec<u8> {
         let mut info = b"INFO".to_vec();
         chunk(&mut info, b"INAM", b"Secondary\0");
         chunk(&mut info, b"IART", b"Secondary artist\0");
+        chunk(&mut info, b"ITRK", b"03/12\0");
         chunk(&mut info, b"XXXX", b"Unknown RIFF value\0");
         chunk(&mut body, b"LIST", &info);
     }
@@ -653,6 +683,133 @@ fn explicit_encoding_preserves_primary_precedence_and_secondary_fill() {
 }
 
 #[test]
+fn mixed_flac_retains_primary_date_and_inline_totals_across_edits() {
+    use lofty::file::AudioFile;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mixed.flac");
+    let frames = [frame(b"TDRL", b"\x031999"), frame(b"TRCK", b"\x032/20")].concat();
+    let mut bytes = b"ID3\x04\0\0".to_vec();
+    bytes.extend(syncsafe(frames.len()));
+    bytes.extend(frames);
+    bytes.extend(flac(
+        &["DATE=2024-03-09", "TRACKNUMBER=03/12", "DISCNUMBER=1/2"],
+        None,
+    ));
+    fs::write(&path, bytes).unwrap();
+
+    for (track, disc) in [(Some(3), Some(1)), (Some(4), None)] {
+        let patch = TagPatch {
+            title: Some("New".into()),
+            track_number: Some(track),
+            disc_number: Some(disc),
+            ..Default::default()
+        };
+        let saved = edit_file(&path, &patch).unwrap().tags;
+        assert_eq!(saved.release_date.as_deref(), Some("2024-03-09"));
+        assert_eq!((saved.track_number, saved.disc_number), (track, disc));
+        let parsed =
+            lofty::flac::FlacFile::read_from(&mut File::open(&path).unwrap(), options(false))
+                .unwrap();
+        let comments = parsed.vorbis_comments().unwrap();
+        if track == Some(3) {
+            assert_eq!(comments.get("TRACKNUMBER"), Some("03/12"));
+            assert_eq!(comments.get("DISCNUMBER"), Some("1/2"));
+        } else {
+            assert_eq!(comments.get("TRACKTOTAL"), Some("12"));
+            assert_eq!(comments.get("DISCTOTAL"), Some("2"));
+        }
+    }
+}
+
+#[test]
+fn changing_numbers_preserves_separate_total_text() {
+    use lofty::file::AudioFile;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("totals.flac");
+    fs::write(
+        &path,
+        flac(
+            &[
+                "TRACKNUMBER=03",
+                "TRACKTOTAL=012",
+                "DISCNUMBER=1",
+                "DISCTOTAL=02",
+            ],
+            None,
+        ),
+    )
+    .unwrap();
+    let patch = TagPatch {
+        track_number: Some(Some(4)),
+        disc_number: Some(None),
+        ..Default::default()
+    };
+    edit_file(&path, &patch).unwrap();
+    let parsed =
+        lofty::flac::FlacFile::read_from(&mut File::open(&path).unwrap(), options(false)).unwrap();
+    let comments = parsed.vorbis_comments().unwrap();
+    assert_eq!(comments.get("TRACKTOTAL"), Some("012"));
+    assert_eq!(comments.get("DISCTOTAL"), Some("02"));
+}
+
+#[test]
+fn title_edit_never_publishes_a_changed_replaygain() {
+    // Lofty's ID3 conversion can collapse multiple gain values to the last one.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("multiple.wav");
+    let bytes = tagged_wav(
+        &frame(b"TXXX", b"\x03REPLAYGAIN_TRACK_GAIN\0-6 dB\0-3 dB"),
+        false,
+    );
+    fs::write(&path, &bytes).unwrap();
+    assert_eq!(declared_tags(&path).replaygain_track_gain, Some(-6.0));
+    let patch = TagPatch {
+        title: Some("New".into()),
+        ..Default::default()
+    };
+    match edit_file(&path, &patch) {
+        Ok(report) => assert_eq!(report.tags.title.as_deref(), Some("New")),
+        Err(error) => {
+            assert!(matches!(error.outcome, EditFailureOutcome::BeforeReplace));
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+        }
+    }
+    assert_eq!(declared_tags(&path).replaygain_track_gain, Some(-6.0));
+}
+
+#[test]
+fn ordered_vorbis_numbers_drive_metadata_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ordered.flac");
+    let original = flac(&["TITLE=Old", "TRACKNUMBER=03", "TRACKNUMBER=04"], None);
+
+    fs::write(&path, &original).unwrap();
+    let report = edit_file(
+        &path,
+        &TagPatch {
+            title: Some("New".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(report.changed());
+    assert_eq!(declared_tags(&path).track_number, Some(3));
+
+    fs::write(&path, original).unwrap();
+    let report = edit_file(
+        &path,
+        &TagPatch {
+            track_number: Some(Some(4)),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(report.changed());
+    assert_eq!(declared_tags(&path).track_number, Some(4));
+}
+
+#[test]
 fn mixed_tags_merge_convertible_fields_remove_secondary_and_allow_clear() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("mixed.wav");
@@ -672,12 +829,13 @@ fn mixed_tags_merge_convertible_fields_remove_secondary_and_allow_clear() {
     let after = declared_tags(&path);
     assert_eq!(after.title.as_deref(), Some("Changed"));
     assert_eq!(after.artist, before.artist);
-    use lofty::file::AudioFile;
+    assert_eq!(after.track_number, Some(3));
+    use lofty::{file::AudioFile, tag::Accessor};
     let parsed =
         lofty::iff::wav::WavFile::read_from(&mut File::open(&path).unwrap(), options(true))
             .unwrap();
     assert!(parsed.riff_info().is_none());
-    assert!(parsed.id3v2().is_some());
+    assert_eq!(parsed.id3v2().unwrap().track_total(), Some(12));
     edit_file(
         &path,
         &TagPatch {
@@ -818,10 +976,16 @@ fn id3v23_date_precision_survives_v24_normalization() {
         .unwrap()
         .unwrap();
     assert_eq!(recovered.release_date, before.release_date);
+    let invalid = TagPatch {
+        release_date: Some("2024-03-09T12:35".into()),
+        ..Default::default()
+    };
+    assert!(edit_file(&path, &invalid).is_err());
     edit_file(
         &path,
         &TagPatch {
             title: Some("New".into()),
+            release_date: before.release_date.clone(),
             ..Default::default()
         },
     )
@@ -831,6 +995,41 @@ fn id3v23_date_precision_survives_v24_normalization() {
     let edited = fs::read(path).unwrap();
     let id3 = edited.windows(4).position(|w| w == b"ID3 ").unwrap() + 8;
     assert_eq!(edited[id3 + 3], 4);
+}
+
+#[test]
+fn flac_preserves_vorbis_number_order_and_legacy_id3_date_precision() {
+    let frames = [
+        frame(b"TYER", b"\x002024"),
+        frame(b"TDAT", b"\x000903"),
+        frame(b"TIME", b"\x001234"),
+        frame(b"TRCK", b"\x009"),
+    ]
+    .concat();
+    let mut bytes = b"ID3\x03\0\0".to_vec();
+    bytes.extend_from_slice(&syncsafe(frames.len()));
+    bytes.extend_from_slice(&frames);
+    bytes.extend_from_slice(&flac(
+        &[
+            "TRACKNUMBER=0",
+            "TRACKNUMBER=03",
+            "TRACKNUMBER=04",
+            "REPLAYGAIN_TRACK_PEAK=0",
+            "REPLAYGAIN_TRACK_PEAK=0.8",
+        ],
+        None,
+    ));
+    let file = regular_file_with_bytes(&bytes);
+    assert_eq!(read_playback_peak(&file).unwrap(), Some(0.8));
+    let (tags, peak) = read_playback_tags(&file).unwrap().unwrap();
+    assert_eq!(peak, Some(0.8));
+    assert_eq!(tags.track_number, Some(3));
+    assert_eq!(tags.release_date.as_deref(), Some("2024-03-09T12:34"));
+    for encoding in [TagEncoding::Declared, TagEncoding::Windows1251] {
+        let tags = read_tags(&file, encoding).unwrap().unwrap();
+        assert_eq!(tags.track_number, Some(3));
+        assert_eq!(tags.release_date.as_deref(), Some("2024-03-09T12:34"));
+    }
 }
 
 #[test]
