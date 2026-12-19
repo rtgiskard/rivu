@@ -978,7 +978,13 @@ impl WindowView {
             }
             cx.notify();
         }
-        if visualization_enabled_changed || waveform_seek_disabled {
+        if visualization_enabled_changed
+            || waveform_seek_disabled
+            || (matches!(
+                self.workspace.interaction.dragging(),
+                Some(Dragging::Seek(_))
+            ) && playback::seekable_duration(&self.state.playback).is_none())
+        {
             let cancellation = self.workspace.interaction.cancel();
             self.restore_cancelled_interaction(&cancellation, cx);
         }

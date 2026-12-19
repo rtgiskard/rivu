@@ -451,7 +451,7 @@ impl WindowView {
                         let cancellation = this.workspace.interaction.begin_slider(
                             *dragging,
                             *queue_id,
-                            this.state.playback.duration,
+                            crate::gui::playback::seekable_duration(&this.state.playback),
                         );
                         if cancellation.docking {
                             cx.stop_active_drag(window);

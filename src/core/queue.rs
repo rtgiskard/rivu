@@ -114,6 +114,7 @@ impl Core {
         self.state.queue.current_id = None;
         self.state.queue.current_position = None;
         self.state.current_track = None;
+        self.state.playback.duration = None;
         self.state.playback.stopped_source_generation = None;
         self.state.playback.audio_output = None;
         self.transport.output_prior_underruns = 0;

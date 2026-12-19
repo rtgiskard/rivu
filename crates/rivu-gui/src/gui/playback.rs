@@ -75,6 +75,13 @@ pub(super) fn speed_badge(
         .flex_shrink_0()
 }
 
+pub(in crate::gui) fn seekable_duration(playback: &PlaybackState) -> Option<f64> {
+    (playback.status != PlaybackStatus::Stopped)
+        .then_some(playback.duration)
+        .flatten()
+        .filter(|value| value.is_finite() && *value > 0.)
+}
+
 pub(super) fn seek_slider_delta(key: SliderKey) -> f64 {
     use rivu_presentation::keyboard::SEEK_STEP_SECONDS;
     match key {
@@ -93,14 +100,12 @@ fn slider_command(
 ) -> Option<Command> {
     match slider {
         Dragging::Seek(_) => {
-            // Match pointer seeking: a known duration and queue occurrence are required.
+            // Match pointer seeking: an active source, known duration and queue occurrence are required.
             let queue_id = queue_id?;
             if Some(queue_id) != current_queue_id {
                 return None;
             }
-            let duration = playback
-                .duration
-                .filter(|value| value.is_finite() && *value > 0.)?;
+            let duration = seekable_duration(playback)?;
             Some(match key {
                 SliderKey::Start => Command::SeekQueue {
                     queue_id,
@@ -396,11 +401,7 @@ impl Playback {
             .filter(|duration| *duration > 0.)
             .map_or(0., |duration| (preview_position / duration) as f32);
         let seek_enabled = self.state.queue.current_id.is_some()
-            && self
-                .state
-                .playback
-                .duration
-                .is_some_and(|value| value.is_finite() && value > 0.);
+            && seekable_duration(&self.state.playback).is_some();
         let queue_id = self.state.queue.current_id;
         let seek = Slider::new(
             ("seek", panel_id),
@@ -1102,6 +1103,7 @@ mod tests {
     #[test]
     fn seek_keys_target_only_the_rendered_queue_occurrence_with_a_playable_duration() {
         let mut state = PlaybackState {
+            status: PlaybackStatus::Playing,
             position: 12.,
             duration: Some(42.),
             ..Default::default()
@@ -1162,9 +1164,14 @@ mod tests {
                 assert!(command(key, Some(10), Some(10), &state).is_none());
             }
             state.duration = Some(42.);
-            let actual = command(key, Some(10), Some(10), &state).unwrap();
-            // `Command` has no `PartialEq`; its derived `Debug` spells every field.
-            assert_eq!(format!("{actual:?}"), format!("{expected:?}"));
+            state.status = PlaybackStatus::Stopped;
+            assert!(command(key, Some(10), Some(10), &state).is_none());
+            for status in [PlaybackStatus::Paused, PlaybackStatus::Playing] {
+                state.status = status;
+                let actual = command(key, Some(10), Some(10), &state).unwrap();
+                // `Command` has no `PartialEq`; its derived `Debug` spells every field.
+                assert_eq!(format!("{actual:?}"), format!("{expected:?}"));
+            }
         }
     }
 

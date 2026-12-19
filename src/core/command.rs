@@ -117,10 +117,7 @@ impl Core {
             Command::Scan { .. } | Command::CheckOtherTracks { .. }
         );
         let result = (|| {
-            if self
-                .transport
-                .deferred_navigation_control(&command, self.state.playback.status)
-            {
+            if self.transport.deferred_navigation_control(&command) {
                 return Ok(CommandExecution::Complete(CommandOutput::None));
             }
             if self.database_maintenance_active() {
@@ -661,7 +658,10 @@ impl Core {
             }
             Command::MutateConfig { change } => self.mutate_config(change)?,
             Command::SeekQueue { queue_id, seconds } => {
-                if self.state.queue.current_id == Some(queue_id) {
+                audio::validate_seek_position(seconds)?;
+                if self.state.queue.current_id == Some(queue_id)
+                    && self.state.playback.status != PlaybackStatus::Stopped
+                {
                     self.seek(seconds)?;
                 }
                 return Ok(CommandExecution::Complete(CommandOutput::None));

@@ -240,9 +240,9 @@ impl VisualizerRuntime {
         let position_changed = self.position != position || self.duration != duration;
         let settings_changed = !rivu_analysis::AnalysisSettings::from(self.config.as_ref())
             .signal_compatible_with(rivu_analysis::AnalysisSettings::from(config.as_ref()));
-        let signal_changed = self.source_generation != source_generation
-            || self.seek_revision != seek_revision
-            || settings_changed;
+        let source_changed = self.source_generation != source_generation;
+        let signal_changed =
+            source_changed || self.seek_revision != seek_revision || settings_changed;
         let track_changed = self.current_track_id != current_track_id;
         let stopping = status_changed && status == PlaybackStatus::Stopped;
         // The owner reports which live source was physically closed. Revision
@@ -466,14 +466,21 @@ impl VisualizerRuntime {
         let waveform_enabled = self.config.visualization_enabled && !self.shutting_down;
         let waveform_visible = self.active();
         self.waveform.update(cx, |waveform, cx| {
-            let seek_enabled =
-                waveform_visible && self.config.waveform_seek_enabled && self.has_waveform_panel;
+            // The waveform supplies its own timeline, even before playback knows the duration.
+            let seek_enabled = waveform_visible
+                && self.config.waveform_seek_enabled
+                && self.has_waveform_panel
+                && status != PlaybackStatus::Stopped;
             if let Some(generation) = waveform.set_seek_enabled(seek_enabled) {
                 cx.emit(visualization::WaveformEvent::Cancelled { generation });
             }
             waveform.retain_panels(
                 |id| {
-                    waveform_visible && matches!(self.panels.get(&id), Some(PanelKind::Waveform(_)))
+                    // Mouse input can reach the old frame before the new source paints.
+                    !source_changed
+                        && !track_changed
+                        && waveform_visible
+                        && matches!(self.panels.get(&id), Some(PanelKind::Waveform(_)))
                 },
                 cx,
             );

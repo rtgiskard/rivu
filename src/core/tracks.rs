@@ -94,7 +94,22 @@ impl Core {
                     .fingerprint
                     .clone_from(&playback.loaded_track.fingerprint);
             }
-            track.duration = self.state.playback.duration;
+            // Keep the loaded catalog duration distinct from the decoder's estimate.
+            // After stop, only a change to the catalog facts should replace that estimate.
+            track.duration = playback.loaded_track.duration;
+        } else if self.transport.session.is_none() {
+            let unchanged = matches!(
+                (&self.state.current_track, &track),
+                (Some(current), Some(next))
+                    if current.id == next.id
+                        && current.path == next.path
+                        && current.cue == next.cue
+                        && current.fingerprint == next.fingerprint
+                        && current.duration == next.duration
+            );
+            if !unchanged {
+                self.state.playback.duration = track.as_ref().and_then(|track| track.duration);
+            }
         }
         if track.as_ref() == self.state.current_track.as_deref() {
             return Ok(());

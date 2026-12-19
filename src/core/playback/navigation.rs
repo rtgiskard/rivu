@@ -94,11 +94,7 @@ impl PlaybackOwner {
         self.pending_navigation = None;
     }
 
-    pub(in crate::core) fn deferred_navigation_control(
-        &mut self,
-        command: &Command,
-        displayed: PlaybackStatus,
-    ) -> bool {
+    pub(in crate::core) fn deferred_navigation_control(&mut self, command: &Command) -> bool {
         let status = self.pending_navigation.as_mut().or_else(|| {
             self.autoplay
                 .as_mut()?
@@ -109,7 +105,7 @@ impl PlaybackOwner {
         let Some(status) = status else { return false };
         *status = match command {
             Command::Pause => PlaybackStatus::Paused,
-            Command::Toggle if displayed == PlaybackStatus::Playing => PlaybackStatus::Paused,
+            Command::Toggle if *status == PlaybackStatus::Playing => PlaybackStatus::Paused,
             Command::Resume | Command::Toggle => PlaybackStatus::Playing,
             _ => return false,
         };
@@ -487,10 +483,15 @@ impl Core {
 
     pub(in crate::core) fn navigation_status(&self) -> PlaybackStatus {
         self.transport
-            .autoplay
-            .as_ref()
-            .and_then(|search| search.scan.as_ref())
-            .map_or(self.state.playback.status, |scan| scan.status)
+            .pending_navigation
+            .or_else(|| {
+                self.transport
+                    .autoplay
+                    .as_ref()
+                    .and_then(|search| search.scan.as_ref())
+                    .map(|scan| scan.status)
+            })
+            .unwrap_or(self.state.playback.status)
     }
 
     pub(in crate::core) fn set_repeat(&mut self, mode: RepeatMode) {

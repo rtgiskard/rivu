@@ -868,15 +868,23 @@ fn delayed_keyboard_seeks_cannot_target_next_duplicate_occurrence_or_stopped_pla
     }
     let queue_id = core.state.queue.current_id.unwrap();
     core.command(Command::Stop).unwrap();
+    assert_eq!(core.state.queue.current_id, Some(queue_id));
     let revision = core.state.playback.seek_revision;
-    core.command(Command::SeekRelative {
-        queue_id,
-        delta: 5.0,
-    })
-    .unwrap();
-    assert_eq!(core.state.playback.status, PlaybackStatus::Stopped);
-    assert_eq!(core.state.playback.position, 0.0);
-    assert_eq!(core.state.playback.seek_revision, revision);
+    for command in [
+        Command::SeekRelative {
+            queue_id,
+            delta: 5.0,
+        },
+        Command::SeekQueue {
+            queue_id,
+            seconds: 5.0,
+        },
+    ] {
+        core.command(command).unwrap();
+        assert_eq!(core.state.playback.status, PlaybackStatus::Stopped);
+        assert_eq!(core.state.playback.position, 0.0);
+        assert_eq!(core.state.playback.seek_revision, revision);
+    }
 }
 
 #[test]
@@ -1654,7 +1662,7 @@ fn shuffle_autoplay_scan_interleaves_commands_and_rechecks_queue_structure() {
 
     core.database_unavailable = true;
     assert!(!core.autoplay_scan_ready());
-    assert!(operation_ack(&mut core, Operation::Command(Command::Pause)).is_success());
+    assert!(operation_ack(&mut core, Operation::Command(Command::Toggle)).is_success());
     core.database_unavailable = false;
     assert!(core.autoplay_scan_ready());
     let total = core.state.queue.total;
@@ -1704,7 +1712,7 @@ fn manual_transport_during_autoplay_recovery() {
     for (first, second, id, status) in [
         (Command::Pause, Command::Previous, 1, Paused),
         (Command::Pause, Command::Next, 3, Paused),
-        (Command::Toggle, Command::Previous, 1, Playing),
+        (Command::Toggle, Command::Previous, 1, Paused),
         (Command::CycleRepeat, Command::Resume, 2, Playing),
         (
             Command::Repeat {

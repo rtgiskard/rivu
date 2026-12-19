@@ -916,6 +916,12 @@ impl FrontendHandle {
         futures::executor::block_on(self.query_for_gui(query))
     }
     #[cfg(test)]
+    pub(crate) fn capture_commands(&mut self) -> impl Fn() -> Option<AppCommand> + use<> {
+        let (commands, requests) = async_channel::bounded(QUEUE_CAPACITY);
+        self.commands = commands;
+        move || requests.try_recv().ok().map(|request| request.command)
+    }
+    #[cfg(test)]
     pub(crate) fn publish_local_error(&self, message: Option<String>) {
         match message {
             Some(message) => self.shared.error(message, false),

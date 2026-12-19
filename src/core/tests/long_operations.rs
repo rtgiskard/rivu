@@ -478,3 +478,23 @@ fn existing_playback_controls_remain_usable_while_database_is_write_locked() {
     assert_queue_saved(&core);
     lock.execute_batch("ROLLBACK").unwrap();
 }
+
+#[test]
+fn eof_during_scan_saving_toggles_deferred_navigation_status_both_ways() {
+    use PlaybackStatus::{Paused, Playing};
+
+    let (_directory, mut core, lock) = saving_with_write_lock();
+    let _audio = recording_audio(&mut core);
+    edit_preferences(&mut core, |config| config.repeat = RepeatMode::One);
+    started(&mut core, Some(10.0)).unwrap();
+    progress(&mut core, 3.0, 3.0);
+    core.audio_event(ended_event(core.transport.generation, None, None))
+        .unwrap();
+    assert_eq!(core.navigation_status(), Playing);
+    for expected in [Paused, Playing, Paused] {
+        core.command(Command::Toggle).unwrap();
+        assert_eq!(core.navigation_status(), expected);
+    }
+    finish_saving(&mut core, lock);
+    assert_eq!(core.shared.read().playback.status, Paused);
+}

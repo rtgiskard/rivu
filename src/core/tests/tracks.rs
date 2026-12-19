@@ -1919,3 +1919,46 @@ fn album_member_queries_follow_library_content_changes() {
     };
     assert_eq!(page.rows[0].title, "Changed member");
 }
+
+#[test]
+fn stopped_metadata_edits_preserve_decoder_duration() {
+    for catalog_duration in [None, Some(10.0)] {
+        let (_directory, mut core) = fixture_with_database(catalog_duration);
+        pending(&mut core, 1);
+        started(&mut core, Some(7.5)).unwrap();
+        core.command(edit_title(1, "During playback")).unwrap();
+        core.stop().unwrap();
+        core.command(edit_title(1, "After stop")).unwrap();
+        let current = core.state.current_track().unwrap();
+        assert_eq!(current.title, "After stop");
+        assert_eq!(current.duration, catalog_duration);
+        assert_eq!(core.state.playback.duration, Some(7.5));
+    }
+}
+
+#[test]
+fn stopped_track_rescan_refreshes_published_playback_duration() {
+    let (_directory, mut core) = playing_fixture(1);
+    assert_eq!(core.state.playback.duration, Some(10.0));
+    core.stop().unwrap();
+    assert_eq!(core.state.playback.status, PlaybackStatus::Stopped);
+    assert_eq!(core.state.playback.duration, Some(10.0));
+    let mut updated = record_for_known_file(&core, core.track(1).unwrap().path);
+    updated.media.duration = Some(4.5);
+    updated.size += 128;
+    let impacts = core
+        .store
+        .apply_scan(&ScanResult {
+            records: vec![Arc::new(updated)],
+            ..Default::default()
+        })
+        .unwrap();
+    core.apply_catalog_changes(impacts).unwrap();
+    assert_eq!(core.state.current_track().unwrap().duration, Some(4.5));
+    assert_eq!(core.state.playback.duration, Some(4.5));
+
+    core.state.current_track = None;
+    core.state.playback.duration = None;
+    core.refresh_current_track().unwrap();
+    assert_eq!(core.state.playback.duration, Some(4.5));
+}
