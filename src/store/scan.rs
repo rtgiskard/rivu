@@ -710,14 +710,17 @@ impl Store {
             .chain(result.roots.iter().map(PathBuf::as_path))
             .map(|path| path.to_str().context("Source path is not UTF-8"))
             .collect::<Result<_>>()?;
+        let encoded = (!requested.is_empty())
+            .then(|| serde_json::to_string(&requested))
+            .transpose()?;
+        drop(requested);
+        let records = std::mem::take(&mut result.records);
         let mut current = HashSet::new();
         result.segments.clear();
-        let mut ordinary = vec![false; result.records.len()];
-        if !requested.is_empty() {
-            let encoded = serde_json::to_string(&requested)?;
+        let mut ordinary = vec![false; records.len()];
+        if let Some(encoded) = encoded {
             let roots = serde_json::to_string(&super::tracks::other_root_prefixes(library_roots)?)?;
-            let source_indices: HashMap<&Path, usize> = result
-                .records
+            let source_indices: HashMap<&Path, usize> = records
                 .iter()
                 .enumerate()
                 .map(|(index, source)| (source.path.as_path(), index))
@@ -756,22 +759,27 @@ impl Store {
                     disc_number: row.get(9)?,
                     release_date: row.get(10)?,
                 };
-                let start = cue.start_frame as f64 / 75.0;
-                let duration = result.records[index].media.duration.and_then(|duration| {
-                    let end = cue.end_frame.map_or(duration, |frame| frame as f64 / 75.0);
-                    (duration.is_finite() && start < duration && end > start)
-                        .then_some(end.min(duration) - start)
-                });
+                let duration = match records[index].cue_segment_duration(
+                    cue.number,
+                    cue.start_frame,
+                    cue.end_frame,
+                ) {
+                    Ok(duration) => duration,
+                    Err(error) => {
+                        result.push_error(|| format!("{}: {error}", cue.sheet.display()));
+                        continue;
+                    }
+                };
                 result.segments.push(CueRecord::registered(
-                    Arc::clone(&result.records[index]),
+                    Arc::clone(&records[index]),
                     cue,
                     metadata,
-                    duration,
+                    Some(duration),
                 ));
             }
         }
         result.roots.retain(|path| current.contains(path));
-        result.records = std::mem::take(&mut result.records)
+        result.records = records
             .into_iter()
             .zip(ordinary)
             .filter_map(|(source, ordinary)| ordinary.then_some(source))

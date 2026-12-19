@@ -122,7 +122,7 @@ impl ScanResult {
             .chain(self.segments.iter().map(CueRecord::view))
     }
 
-    fn push_error(&mut self, error: impl FnOnce() -> String) {
+    pub(crate) fn push_error(&mut self, error: impl FnOnce() -> String) {
         if self.errors.len() < MAX_REPORTED_SCAN_ERRORS - 1 {
             self.errors.push(error());
         } else if self.errors.len() == MAX_REPORTED_SCAN_ERRORS - 1 {
@@ -978,33 +978,15 @@ fn cue_records(
             .context("CUE source was not prepared")?
             .as_ref()
             .map_err(|error| anyhow!("{error}"))?;
-        let duration = source
-            .media
-            .duration
-            .filter(|duration| duration.is_finite() && *duration > 0.0)
-            .with_context(|| {
-                format!(
-                    "CUE source {} has no finite duration",
-                    source.path.display()
-                )
-            })?;
-        let start = track.start_frame as f64 / 75.0;
-        let end = track
-            .end_frame
-            .map_or(duration, |frame| frame as f64 / 75.0);
-        if start >= duration || end <= start || end > duration + 1.0 / 75.0 {
-            bail!(
-                "CUE track {} has invalid boundaries {start}..{end} for source duration {duration}",
-                track.number
-            );
-        }
+        let duration =
+            source.cue_segment_duration(track.number, track.start_frame, track.end_frame)?;
         if track.title.is_none() {
             if let Some(retained) = &mut sheet.retained {
                 retained.reserve(8)?;
             }
             track.title = Some(format!("Track {:02}", track.number));
         }
-        durations.push(Some(end.min(duration) - start));
+        durations.push(Some(duration));
     }
     if let Some(retained) = &mut sheet.retained {
         retained.reserve(4 * std::mem::size_of::<usize>())?;

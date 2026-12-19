@@ -1970,3 +1970,66 @@ fn repeated_scan_staging_releases_its_retained_workspace() {
         assert_eq!(budget.remaining(), 8192);
     }
 }
+
+#[test]
+fn other_check_rejects_out_of_bounds_registered_cue_segments_without_clearing_missing() {
+    let store = Store::open(Path::new(":memory:")).unwrap();
+    let mut source = record();
+    source.path = "/other/album.wav".into();
+    source.media.duration = Some(90.0);
+    let source = std::sync::Arc::new(source);
+    let first_cue = CueSegment {
+        sheet: "/other/album.cue".into(),
+        number: 1,
+        start_frame: 0,
+        end_frame: Some(2250),
+    };
+    let second_cue = CueSegment {
+        sheet: "/other/album.cue".into(),
+        number: 2,
+        start_frame: 4500,
+        end_frame: None,
+    };
+    store
+        .apply_scan(&ScanResult {
+            records: vec![source.clone()],
+            segments: vec![
+                CueRecord::registered(source.clone(), first_cue, cue_metadata(), Some(30.0)),
+                CueRecord::registered(source.clone(), second_cue, cue_metadata(), Some(30.0)),
+            ],
+            ..Default::default()
+        })
+        .unwrap();
+    let first_id = store
+        .track_id_for_identity(crate::store::TrackIdentity::Cue(
+            Path::new("/other/album.cue"),
+            1,
+        ))
+        .unwrap()
+        .unwrap();
+    let second_id = store
+        .track_id_for_identity(crate::store::TrackIdentity::Cue(
+            Path::new("/other/album.cue"),
+            2,
+        ))
+        .unwrap()
+        .unwrap();
+    let mut absent = ScanResult {
+        roots: vec![source.path.clone()],
+        ..Default::default()
+    };
+    store.apply_other_tracks_check(&mut absent, &[]).unwrap();
+    assert!(store.track(first_id).unwrap().unwrap().missing);
+    assert!(store.track(second_id).unwrap().unwrap().missing);
+
+    let mut shortened = source.as_ref().clone();
+    shortened.media.duration = Some(30.0);
+    let mut rechecked = ScanResult {
+        records: vec![std::sync::Arc::new(shortened)],
+        ..Default::default()
+    };
+    store.apply_other_tracks_check(&mut rechecked, &[]).unwrap();
+    assert!(!store.track(first_id).unwrap().unwrap().missing);
+    assert!(store.track(second_id).unwrap().unwrap().missing);
+    assert_eq!(rechecked.errors().len(), 1);
+}

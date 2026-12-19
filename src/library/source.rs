@@ -184,6 +184,29 @@ impl ScanRecord {
     pub(super) fn retained_bytes(&self) -> usize {
         self.shared_storage_bytes() + media_retained_bytes(&self.media)
     }
+
+    pub(crate) fn cue_segment_duration(
+        &self,
+        number: u32,
+        start_frame: u64,
+        end_frame: Option<u64>,
+    ) -> Result<f64> {
+        let duration = self
+            .media
+            .duration
+            .filter(|duration| duration.is_finite() && *duration > 0.0)
+            .with_context(|| {
+                format!("CUE source {} has no finite duration", self.path.display())
+            })?;
+        let start = start_frame as f64 / 75.0;
+        let end = end_frame.map_or(duration, |frame| frame as f64 / 75.0);
+        if start >= duration || end <= start || end > duration + 1.0 / 75.0 {
+            bail!(
+                "CUE track {number} has invalid boundaries {start}..{end} for source duration {duration}"
+            );
+        }
+        Ok(end.min(duration) - start)
+    }
 }
 
 fn media_retained_bytes(media: &MediaInfo) -> usize {

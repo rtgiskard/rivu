@@ -1921,6 +1921,29 @@ fn album_member_queries_follow_library_content_changes() {
 }
 
 #[test]
+fn play_count_at_max_saturates_without_blocking_navigation_or_edits() {
+    let (directory, mut core) = playing_fixture(1);
+    write_pcm(&directory.path().join("2.wav"));
+    core.command(Command::SetPlayCount {
+        track_id: 1,
+        play_count: i64::MAX as u64,
+    })
+    .unwrap();
+    assert_eq!(play_count(&core, 1), i64::MAX as u64);
+    progress(&mut core, 3.0, 3.0);
+    assert_eq!(play_count(&core, 1), i64::MAX as u64);
+    assert!(core.transport.session.as_ref().unwrap().counted);
+    core.command(Command::PlayQueue { queue_id: 2 }).unwrap();
+    assert_eq!(core.state.queue.current_id, Some(2));
+    core.command(Command::SetPlayCount {
+        track_id: 1,
+        play_count: 7,
+    })
+    .unwrap();
+    assert_eq!(play_count(&core, 1), 7);
+}
+
+#[test]
 fn stopped_metadata_edits_preserve_decoder_duration() {
     for catalog_duration in [None, Some(10.0)] {
         let (_directory, mut core) = fixture_with_database(catalog_duration);

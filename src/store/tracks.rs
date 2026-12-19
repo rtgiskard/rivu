@@ -999,15 +999,28 @@ impl Store {
     }
 
     pub fn library_stats(&self) -> Result<rivu_protocol::model::LibraryStats> {
-        Ok(self
+        // SUM can overflow i64. TOTAL is exact for nonnegative integer sums below
+        // 2^53; at the boundary even a rounded result must take the exact path.
+        let mut aggregate = self
             .conn
-            .prepare_cached("SELECT COUNT(*),COALESCE(SUM(play_count),0) FROM tracks")?
-            .query_row([], |row| {
-                Ok(rivu_protocol::model::LibraryStats {
-                    total: row.get::<_, i64>(0)? as usize,
-                    play_count: row.get::<_, i64>(1)? as u64,
-                })
-            })?)
+            .prepare_cached("SELECT COUNT(*), TOTAL(play_count) FROM tracks")?;
+        let mut rows = aggregate.query([])?;
+        let row = rows.next()?.context("Missing library aggregate")?;
+        let total = row.get::<_, i64>(0)? as usize;
+        let sum: f64 = row.get(1)?;
+        let play_count = if sum < (1_u64 << f64::MANTISSA_DIGITS) as f64 {
+            sum as u64
+        } else {
+            // The aggregate cursor keeps the same read snapshot open.
+            let mut statement = self.conn.prepare_cached("SELECT play_count FROM tracks")?;
+            let mut counts = statement.query([])?;
+            let mut exact = 0_u64;
+            while let Some(row) = counts.next()? {
+                exact = exact.saturating_add(row.get::<_, i64>(0)? as u64);
+            }
+            exact
+        };
+        Ok(rivu_protocol::model::LibraryStats { total, play_count })
     }
 
     pub fn directory_page(
@@ -1604,14 +1617,43 @@ impl Store {
     pub fn set_play_count(&self, track: i64, play_count: u64) -> Result<super::TrackStats> {
         let play_count =
             i64::try_from(play_count).context("play count exceeds SQLite integer range")?;
-        let tx = self.conn.unchecked_transaction()?;
-        let (mut stats, changed) = match tx.query_row(
+        self.update_play_count(
+            track,
             "UPDATE tracks SET play_count=?1 WHERE id=?2 AND play_count<>?1 RETURNING play_count,last_played",
-            params![play_count, track], super::TrackStats::from_row,
-        ).optional()? {
+            params![play_count, track],
+        )
+    }
+
+    pub fn increment_play_count(&self, track: i64) -> Result<super::TrackStats> {
+        self.update_play_count(
+            track,
+            "UPDATE tracks SET play_count=play_count+1 WHERE id=?1 AND play_count<?2 RETURNING play_count,last_played",
+            params![track, i64::MAX],
+        )
+    }
+
+    fn update_play_count(
+        &self,
+        track: i64,
+        sql: &str,
+        update_params: impl rusqlite::Params,
+    ) -> Result<super::TrackStats> {
+        let tx = self.conn.unchecked_transaction()?;
+        let (mut stats, changed) = match tx
+            .query_row(sql, update_params, super::TrackStats::from_row)
+            .optional()?
+        {
             Some(stats) => (stats, true),
-            None => (tx.query_row("SELECT play_count,last_played FROM tracks WHERE id=?1", [track], super::TrackStats::from_row)
-                .optional()?.with_context(|| format!("track {track} does not exist"))?, false),
+            None => (
+                tx.query_row(
+                    "SELECT play_count,last_played FROM tracks WHERE id=?1",
+                    [track],
+                    super::TrackStats::from_row,
+                )
+                .optional()?
+                .with_context(|| format!("track {track} does not exist"))?,
+                false,
+            ),
         };
         stats.changed = changed;
         if changed {
@@ -1621,23 +1663,6 @@ impl Store {
                 |row| row.get(0),
             )?;
         }
-        tx.commit()?;
-        self.cache_track_stats(track, stats);
-        Ok(stats)
-    }
-
-    pub fn increment_play_count(&self, track: i64) -> Result<super::TrackStats> {
-        let tx = self.conn.unchecked_transaction()?;
-        let mut stats = tx.query_row(
-            "UPDATE tracks SET play_count=play_count+1 WHERE id=?1 RETURNING play_count,last_played",
-            [track], super::TrackStats::from_row,
-        ).optional()?.with_context(|| format!("track {track} does not exist"))?;
-        stats.changed = true;
-        stats.queue = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM playlist_entries WHERE playlist_id=0 AND track_id=?1)",
-            [track],
-            |row| row.get(0),
-        )?;
         tx.commit()?;
         self.cache_track_stats(track, stats);
         Ok(stats)

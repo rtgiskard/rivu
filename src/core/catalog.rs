@@ -229,7 +229,8 @@ fn save_scan(
             return;
         }
     };
-    if !result.errors().is_empty() {
+    let initial_errors = result.errors().len();
+    if initial_errors != 0 {
         saved.scan_errors = Some(result.errors().join("\n"));
     }
     let store = match Store::open(database_path).context("Opening scan saving database failed") {
@@ -264,6 +265,10 @@ fn save_scan(
         }
         None => store.apply_scan_observing(&result, saved.observed_track_id),
     };
+    if result.errors().len() != initial_errors {
+        saved.scan_errors = Some(result.errors().join("\n"));
+        saved.progress.errors = result.errors().len();
+    }
     let impacts = match applied.with_context(|| {
         if scan.mode.is_import() {
             "Failed to save scan; playlist not created"

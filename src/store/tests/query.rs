@@ -1544,6 +1544,33 @@ fn library_pages_use_literal_unicode_search_and_database_sorting() {
 }
 
 #[test]
+fn library_play_count_is_exact_until_the_unsigned_limit() {
+    let store = Store::open(Path::new(":memory:")).unwrap();
+    assert_eq!(store.library_stats().unwrap().play_count, 0);
+    insert_numbered_tracks(&store, 1..=3);
+    let boundary = 1_u64 << 53;
+    store.set_play_count(1, boundary - 1).unwrap();
+    for extra in 0..=2 {
+        store.set_play_count(2, extra).unwrap();
+        assert_eq!(
+            store.library_stats().unwrap().play_count,
+            boundary - 1 + extra
+        );
+    }
+    let max = i64::MAX as u64;
+    store.set_play_count(1, max).unwrap();
+    store.set_play_count(2, 2).unwrap();
+    assert_eq!(store.library_stats().unwrap().play_count, max + 2);
+    store.set_play_count(2, max).unwrap();
+    store.set_play_count(3, 1).unwrap();
+    assert_eq!(store.library_stats().unwrap().play_count, u64::MAX);
+    store.increment_play_count(3).unwrap();
+    let stats = store.library_stats().unwrap();
+    assert_eq!(stats.play_count, u64::MAX);
+    assert_eq!(stats.total, 3);
+}
+
+#[test]
 fn batches_traverse_stably_validate_bounds_and_break_tied_positions() {
     let store = Store::open(Path::new(":memory:")).unwrap();
     insert_numbered_tracks(&store, 1..=5);

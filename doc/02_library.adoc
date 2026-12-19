@@ -517,8 +517,10 @@ Track number and Disc number are display/copy fields, not inline editors.
 
 Play count accepts integers from `0` to `9223372036854775807`. Setting it does not
 change last-played time or reset the current playback's already-counted state;
-pending playback statistics are recovered first. Decoder guidance is available
-beside its dropdown.
+pending playback statistics are recovered first. Automatic increments stop at
+that maximum. `library stats` reports the exact sum across tracks up to
+`18446744073709551615` and reports that maximum for larger totals.
+Decoder guidance is available beside its dropdown.
 
 ReplayGain stores one finite track gain in dB. Empty clears it; `0` means no gain.
 Scanning reads `REPLAYGAIN_TRACK_GAIN` alongside other source metadata. Rescans

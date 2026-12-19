@@ -2414,6 +2414,52 @@ fn other_check_empty_roots_rechecks_only_registered_sources_without_duration_fil
 }
 
 #[test]
+fn other_check_reports_cue_save_errors_and_commits_valid_segments() {
+    let (directory, mut core) = fixture();
+    edit_preferences(&mut core, |config| config.library_roots.clear());
+    let audio = directory.path().join("album.wav");
+    let playlist = directory.path().join("album.m3u8");
+    write_pcm_frames(&audio, 150);
+    std::fs::write(
+        directory.path().join("album.cue"),
+        "FILE album.wav WAVE\nTRACK 01 AUDIO\nINDEX 01 00:00:00\nTRACK 02 AUDIO\nINDEX 01 00:01:00\n",
+    )
+    .unwrap();
+    std::fs::write(&playlist, "album.cue\n").unwrap();
+    core.command(Command::ImportPlaylist {
+        path: playlist,
+        name: None,
+    })
+    .unwrap();
+    assert!(settle_scan(&mut core));
+    let id = core.store.playlist_summary_page(None, 0, 1).unwrap().rows[0].id;
+    let tracks = core.store.playlist_track_ids(id, 10).unwrap();
+    std::fs::remove_file(&audio).unwrap();
+    core.command(Command::CheckOtherTracks { force: true })
+        .unwrap();
+    assert!(settle_scan(&mut core));
+    assert!(core.track(tracks[0]).unwrap().missing);
+
+    write_pcm_frames(&audio, 75);
+    core.command(Command::CheckOtherTracks { force: true })
+        .unwrap();
+    assert!(!settle_scan(&mut core));
+    let status = core.scan_results.back().unwrap();
+    assert!(status.library_committed);
+    assert_eq!(status.progress.phase, ScanPhase::Failed);
+    assert_eq!(status.progress.errors, 1);
+    assert!(
+        status
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("CUE track 2 has invalid boundaries")
+    );
+    assert!(!core.track(tracks[0]).unwrap().missing);
+    assert!(core.track(tracks[1]).unwrap().missing);
+}
+
+#[test]
 fn other_check_rechecks_roots_after_preparation_and_before_saving() {
     let (directory, mut core) = fixture();
     edit_preferences(&mut core, |config| config.library_roots.clear());
