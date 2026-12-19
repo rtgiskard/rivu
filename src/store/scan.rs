@@ -389,10 +389,8 @@ impl ScopeJson {
 }
 
 impl rusqlite::ToSql for ScopeJson {
-    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
-        Ok(rusqlite::types::ToSqlOutput::Borrowed(
-            rusqlite::types::ValueRef::Text(&self.bytes),
-        ))
+    fn to_sql(&self, assign: rusqlite::types::Assign<'_>) -> rusqlite::Result<()> {
+        rusqlite::types::ValueRef::Text(&self.bytes).to_sql(assign)
     }
 }
 

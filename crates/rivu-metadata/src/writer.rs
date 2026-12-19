@@ -300,16 +300,7 @@ fn write_target(tag: NativeTarget, secondary: &[TagType], file: &mut File) -> Re
         NativeTarget::Other(tag) => match tag.tag_type() {
             TagType::Ape => lofty::ape::ApeTag::from(tag).save_to(file, options)?,
             TagType::VorbisComments => {
-                // Lofty's vendor extraction reorders remaining generic items.
-                // Remove it without swapping so multivalue precedence is stable.
-                let vendor = tag.get_string(ItemKey::EncoderSoftware).map(str::to_owned);
-                let mut tag = tag;
-                tag.remove_key(ItemKey::EncoderSoftware);
-                let mut native = lofty::ogg::tag::VorbisComments::from(tag);
-                if let Some(vendor) = vendor {
-                    native.set_vendor(vendor);
-                }
-                native.save_to(file, options)?
+                lofty::ogg::tag::VorbisComments::from(tag).save_to(file, options)?
             }
             TagType::Mp4Ilst => lofty::mp4::Ilst::from(tag).save_to(file, options)?,
             _ => anyhow::bail!("Unsupported native metadata target"),

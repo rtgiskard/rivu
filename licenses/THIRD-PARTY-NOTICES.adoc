@@ -7,7 +7,7 @@
 - Symphonia — https://www.mozilla.org/MPL/2.0/[MPL-2.0]. Source is in `vendor/symphonia-*` in the matching
   https://github.com/rtgiskard/rivu/releases[Rivu release's source archive] or on https://crates.io/[crates.io] at the versions in `Cargo.lock`.
 - PipeWire Rust bindings — MIT. https://crates.io/crates/pipewire/0.10.1[Source]
-- Lofty — MIT OR Apache-2.0. https://crates.io/crates/lofty/0.25.5[Source]
+- Lofty — MIT OR Apache-2.0. https://crates.io/crates/lofty/0.26.0[Source]
 - Signalsmith Stretch — MIT
   Copyright (c) 2022 Geraint Luff / Signalsmith Audio Ltd.
 - Signalsmith Linear — MIT
@@ -24,7 +24,7 @@
 
 === Storage and text
 
-- Rusqlite — MIT. https://crates.io/crates/rusqlite/0.43.0[Rusqlite]. Bundled SQLite is in the https://sqlite.org/copyright.html[public domain].
+- Rusqlite — MIT. https://crates.io/crates/rusqlite/0.44.0[Rusqlite]. Bundled SQLite is in the https://sqlite.org/copyright.html[public domain].
 - ICU4X — Unicode-3.0. https://www.unicode.org/license.txt[License]
 - `encoding_rs` — (Apache-2.0 OR MIT) AND BSD-3-Clause. https://docs.rs/crate/encoding_rs/0.8.44/source/[Source and licenses], https://docs.rs/crate/encoding_rs/0.8.44/source/LICENSE-WHATWG[WHATWG notice]
 

@@ -319,6 +319,7 @@ fn concrete_flac_edit_preserves_unknown_fields_pictures_multivalues_and_audio() 
             "TITLE=Old",
             "ARTIST=First",
             "ARTIST=Second",
+            "ENCODER=Original encoder",
             "X-CUSTOM=untouched",
             "DATE=2024-03-09",
         ],
@@ -354,6 +355,8 @@ fn concrete_flac_edit_preserves_unknown_fields_pictures_multivalues_and_audio() 
         tag.get_all("ARTIST").collect::<Vec<_>>(),
         ["First", "Second"]
     );
+    assert_eq!(tag.vendor(), "vendor");
+    assert_eq!(tag.get("ENCODER"), Some("Original encoder"));
     assert_eq!(tag.get("X-CUSTOM"), Some("untouched"));
     assert_eq!(tag.get("DATE"), Some("2024-03-09"));
     assert_eq!(parsed.pictures()[0].0.data(), image);
