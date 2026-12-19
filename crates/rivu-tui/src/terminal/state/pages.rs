@@ -403,6 +403,8 @@ impl LibraryTree {
         match self.entries.selected()? {
             DirectoryRow::OtherTracks => {
                 self.other_tracks = true;
+                self.anchor = None;
+                self.selected_track_id = None;
                 self.ancestors.push((
                     PathBuf::new(),
                     std::mem::take(&mut self.entries.selection),
@@ -413,6 +415,8 @@ impl LibraryTree {
             }
             DirectoryRow::Directory { path } => {
                 let path = path.clone();
+                self.anchor = None;
+                self.selected_track_id = None;
                 self.ancestors.push((
                     std::mem::replace(&mut self.directory, path),
                     std::mem::take(&mut self.entries.selection),

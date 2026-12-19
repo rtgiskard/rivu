@@ -2872,25 +2872,81 @@ fn batch_drafts_apply_band_parameters_before_resizing_regardless_of_field_order(
     }
 }
 
-#[test]
-fn accepted_edit_rebases_new_inflight_drafts_but_not_external_or_skipped_revisions() {
-    // No submitted EQ snapshots are needed: text first entered while a
-    // typed implementation edit was in flight still belongs to its node.
-    let mut origin = Some(7);
-    rebase_draft_origin(&mut origin, 7, 8, 8);
-    assert_eq!(origin, Some(8));
-    // Repeating the completion cannot rebase a later generation again.
-    rebase_draft_origin(&mut origin, 7, 8, 8);
-    assert_eq!(origin, Some(8));
-    let mut externally_stale = Some(6);
-    rebase_draft_origin(&mut externally_stale, 7, 8, 8);
-    assert_eq!(externally_stale, Some(6));
-    let mut skipped = Some(7);
-    rebase_draft_origin(&mut skipped, 7, 9, 9);
-    assert_eq!(skipped, Some(7));
-    rebase_draft_origin(&mut skipped, 7, 8, 9);
-    assert_eq!(skipped, Some(7));
-    let mut clean = None;
-    rebase_draft_origin(&mut clean, 7, 8, 8);
-    assert_eq!(clean, None);
+#[gpui::test]
+fn external_move_before_local_ack_does_not_rebase_the_draft(cx: &mut TestAppContext) {
+    let scene = fixture_with_owner(cx);
+    let owner = &scene.owner;
+    let editor = &scene.editor;
+    let id = select_node_target(cx, &scene.runtime, owner, editor);
+    draw(cx, scene.handle);
+    let field = EqField::Band(0, BandField::Q);
+    let input = field_input(cx, editor, &field);
+    enter_number(cx, scene.handle, &input, "2.4");
+    let origin = editor.read_with(cx, |editor, _| editor.revision);
+    let command = owner.update(cx, |owner, cx| {
+        owner.graph_edit(
+            GraphEdit::Move {
+                id,
+                position: [220., 160.],
+            },
+            cx,
+        );
+        owner.commands.pop_front().unwrap().command
+    });
+    let handle = &scene.runtime.handle;
+    let ack = futures::executor::block_on(handle.request_command(command));
+    assert!(ack.is_success());
+    let external = Command::ProcessingGraphEdit {
+        expected_revision: origin + 1,
+        edit: Box::new(GraphEdit::Move {
+            id,
+            position: [240., 180.],
+        }),
+    };
+    assert!(futures::executor::block_on(handle.request_command(external)).is_success());
+    owner.update(cx, |owner, cx| {
+        owner.pending -= 1;
+        owner.reconcile(owner.context.snapshot(), cx);
+        owner.graph_ack(ack.status(), true, cx);
+        owner.reconcile(owner.context.snapshot(), cx);
+    });
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.revision, origin + 2);
+        assert_eq!(editor.fields[&field].draft_revision, Some(origin));
+    });
+}
+
+#[gpui::test]
+fn local_graph_move_rebases_untouched_node_equalizer_draft(cx: &mut TestAppContext) {
+    let scene = fixture_with_owner(cx);
+    let owner = &scene.owner;
+    let runtime = &scene.runtime;
+    let editor = &scene.editor;
+    let handle = scene.handle;
+    let id = select_node_target(cx, runtime, owner, editor);
+    draw(cx, handle);
+    let input = field_input(cx, editor, &EqField::Band(0, BandField::Q));
+    enter_number(cx, handle, &input, "2.4");
+    owner.update(cx, |owner, cx| {
+        owner.graph_edit(
+            GraphEdit::Move {
+                id,
+                position: [220., 160.],
+            },
+            cx,
+        );
+    });
+    acknowledge_front(cx, runtime, owner, true);
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(
+            editor.fields[&EqField::Band(0, BandField::Q)].draft_revision,
+            Some(editor.revision)
+        );
+    });
+    press(cx, handle, "enter");
+    acknowledge_front(cx, runtime, owner, true);
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.config.bands[0].q, 2.4);
+        assert!(editor.error.is_none());
+    });
 }

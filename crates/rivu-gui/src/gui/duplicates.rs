@@ -48,6 +48,15 @@ enum ReviewFeedback {
     ReadFailed(String),
 }
 
+impl ReviewFeedback {
+    fn query_error(message: Option<String>, fallback: &'static str) -> Self {
+        match message {
+            Some(message) => Self::Text(message, StatusKind::Error),
+            None => Self::Localized(fallback, StatusKind::Error),
+        }
+    }
+}
+
 enum TaskReadOutcome {
     Ignored,
     Finished,
@@ -113,6 +122,9 @@ struct DuplicateReview {
     task_query_pending: bool,
     task_read_failed: Option<(u64, u64)>,
     feedback: Option<ReviewFeedback>,
+    cancel_error: Option<ReviewFeedback>,
+    groups_error: Option<ReviewFeedback>,
+    members_error: Option<ReviewFeedback>,
 }
 
 impl DuplicateReview {
@@ -241,6 +253,7 @@ impl DuplicateReview {
             },
             RelocationPhase::Verifying => return false,
         });
+        self.cancel_error = None;
         self.busy = None;
         true
     }
@@ -320,12 +333,15 @@ impl DuplicateReview {
             return;
         }
         match result {
-            Ok(()) => self.busy = Some(Busy::Cancelling(id)),
+            Ok(()) => {
+                self.cancel_error = None;
+                self.busy = Some(Busy::Cancelling(id));
+            }
             Err(error) => {
-                self.feedback = Some(ReviewFeedback::Text(
+                self.cancel_error = Some(ReviewFeedback::Text(
                     format!("{error:#}"),
                     StatusKind::Error,
-                ))
+                ));
             }
         }
     }
@@ -419,6 +435,26 @@ impl DuplicateReview {
         self.groups_projection.cancel();
         self.groups_dirty = true;
         self.groups_failed = false;
+        self.groups_error = None;
+    }
+
+    fn visible_feedback(&self) -> Option<&ReviewFeedback> {
+        // Query retries are unavailable until the active task finishes.
+        if self.busy.is_some()
+            && let Some(error) = self.cancel_error.as_ref().or(self.feedback.as_ref())
+        {
+            return Some(error);
+        }
+        let query_error = self.members_error.as_ref().or(self.groups_error.as_ref());
+        let action_error = self.feedback.as_ref().filter(|feedback| {
+            matches!(
+                feedback,
+                ReviewFeedback::Text(_, StatusKind::Error)
+                    | ReviewFeedback::Localized(_, StatusKind::Error)
+                    | ReviewFeedback::ReadFailed(_)
+            )
+        });
+        action_error.or(query_error).or(self.feedback.as_ref())
     }
 
     fn request_members(
@@ -447,6 +483,7 @@ impl DuplicateReview {
         self.members_dirty = true;
         self.members_failed = false;
         self.confirming = false;
+        self.members_error = None;
     }
 
     fn begin_groups(&mut self) -> Option<ReviewRead> {
@@ -507,11 +544,7 @@ impl DuplicateReview {
             return false;
         }
         self.groups_loading = false;
-        self.groups_failed = true;
-        self.feedback = Some(ReviewFeedback::Text(
-            response.result.unwrap_err().to_string(),
-            StatusKind::Error,
-        ));
+        self.fail_groups(Some(response.result.unwrap_err().to_string()));
         true
     }
 
@@ -566,13 +599,7 @@ impl DuplicateReview {
                 }
                 self.groups_retention.clear();
             }
-            result => {
-                self.groups_failed = true;
-                self.feedback = Some(match result {
-                    Err(error) => ReviewFeedback::Text(error.to_string(), StatusKind::Error),
-                    _ => ReviewFeedback::Localized("gl-duplicate-response", StatusKind::Error),
-                });
-            }
+            result => self.fail_groups(result.err().map(|error| error.to_string())),
         }
         true
     }
@@ -640,13 +667,18 @@ impl DuplicateReview {
         true
     }
 
+    fn fail_groups(&mut self, message: Option<String>) {
+        self.groups_failed = true;
+        self.groups_error = Some(ReviewFeedback::query_error(
+            message,
+            "gl-duplicate-response",
+        ));
+    }
+
     fn fail_members(&mut self, message: Option<String>) {
         self.members_failed = true;
         self.members_current = false;
-        self.feedback = Some(match message {
-            Some(message) => ReviewFeedback::Text(message, StatusKind::Error),
-            None => ReviewFeedback::Localized("gl-member-response", StatusKind::Error),
-        });
+        self.members_error = Some(ReviewFeedback::query_error(message, "gl-member-response"));
     }
 
     fn groups_query(&self) -> Query {
@@ -674,6 +706,7 @@ impl DuplicateReview {
             }
             self.groups_dirty = true;
             self.groups_failed = false;
+            self.groups_error = None;
         }
         let members_query = self.members_query();
         let impact = members_query
@@ -696,6 +729,7 @@ impl DuplicateReview {
             self.members_dirty = true;
             self.members_failed = false;
             self.confirming = false;
+            self.members_error = None;
         }
         groups_changed || members_changed
     }
@@ -752,6 +786,9 @@ impl DuplicateReview {
         self.members_current = false;
         self.groups_failed = false;
         self.members_failed = false;
+        self.cancel_error = None;
+        self.groups_error = None;
+        self.members_error = None;
         self.groups = None;
         self.members.clear();
         self.groups_retention.clear();
@@ -1817,7 +1854,7 @@ impl Duplicates {
                 );
             }
         }
-        if let Some(feedback) = &review.feedback {
+        if let Some(feedback) = review.visible_feedback() {
             let (message, kind) = match feedback {
                 ReviewFeedback::Text(message, kind) => (message.clone(), *kind),
                 ReviewFeedback::Localized(key, kind) => (self.context.i18n.text(key).into(), *kind),

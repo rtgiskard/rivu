@@ -1388,12 +1388,7 @@ impl Settings {
         unchanged: Option<&HashMap<Field, SubmittedInput>>,
         cx: &mut App,
     ) -> bool {
-        if unchanged.is_some_and(|inputs| {
-            inputs.get(&field).is_none_or(|submitted| {
-                self.inputs[&field].read(cx).text() != submitted.text
-                    || self.numeric_revision(field) != submitted.revision
-            })
-        }) {
+        if unchanged.is_some_and(|inputs| !inputs.contains_key(&field)) {
             return false;
         }
         self.inputs[&field].update(cx, |input, cx| input.set_text(value.into(), cx));
@@ -2238,14 +2233,15 @@ impl Settings {
                     self.model.draft.spectrum_bar_layout = layout;
                 }
                 // Preserve invalid/partial input and its caret, not just parsed edits.
-                self.fill_unchanged(Some(&submission.inputs), cx);
+                let mut unchanged = submission.inputs;
+                let submitted_count = unchanged.len();
+                unchanged.retain(|field, submitted| {
+                    self.inputs[field].read(cx).text() == submitted.text
+                        && self.numeric_revision(*field) == submitted.revision
+                });
+                self.fill_unchanged(Some(&unchanged), cx);
                 self.font_value = self.value(Field::Font, cx);
-                if self.inputs.iter().any(|(field, input)| {
-                    submission.inputs.get(field).is_some_and(|submitted| {
-                        input.read(cx).text() != submitted.text
-                            || self.numeric_revision(*field) != submitted.revision
-                    })
-                }) {
+                if unchanged.len() != submitted_count {
                     self.model.clear_success();
                 }
             }

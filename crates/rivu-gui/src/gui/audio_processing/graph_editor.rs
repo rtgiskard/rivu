@@ -271,7 +271,6 @@ impl AudioProcessing {
 
     pub(super) fn reconcile_graph(&mut self, cx: &mut Context<Self>) {
         let mut equalizer_completed = None;
-        let mut equalizer_rebased = None;
         let mut pending_completed = false;
         let graph = &self.state.system.config.processing_graph;
         let revision = graph.revision;
@@ -315,14 +314,16 @@ impl AudioProcessing {
                 .pending
                 .take()
                 .expect("pending graph edit");
-            let accepted_revision = pending.before.revision + 1;
+            let consecutive = revision == pending.before.revision + 1;
             equalizer_completed = pending
                 .equalizer_submitted
-                .map(|submission| (submission, revision == accepted_revision));
-            if revision == pending.before.revision + 1 {
-                equalizer_rebased = pending
-                    .equalizer_target
-                    .map(|id| (id, accepted_revision - 1, revision));
+                .map(|submission| (submission, consecutive));
+            if consecutive {
+                self.rebase_accepted_graph_equalizer_drafts(
+                    &pending.before,
+                    pending.equalizer_target,
+                    cx,
+                );
                 if let Some(id) = pending.select_after {
                     self.graph_editor.selected = Some(id);
                     self.graph_editor.target_port = 0;
@@ -347,11 +348,6 @@ impl AudioProcessing {
                 while self.graph_editor.redo.len() > HISTORY_LIMIT {
                     self.graph_editor.redo.pop_front();
                 }
-            } else {
-                self.graph_editor.undo.clear();
-                self.graph_editor.redo.clear();
-            }
-            if revision == accepted_revision {
                 for stamp in self.graph_editor.draft_stamps.values_mut() {
                     if stamp.revision + 1 == revision {
                         stamp.revision = revision;
@@ -371,6 +367,9 @@ impl AudioProcessing {
                         self.graph_editor.field_errors.remove(&submitted.key);
                     }
                 }
+            } else {
+                self.graph_editor.undo.clear();
+                self.graph_editor.redo.clear();
             }
         }
         // ACK can arrive after the publication. Settle pending edits above even
@@ -432,9 +431,6 @@ impl AudioProcessing {
             .expanded_backends
             .retain(|id| graph.nodes.iter().any(|node| node.id == *id));
         self.sync_graph_fields(cx);
-        if let Some((id, from_revision, to_revision)) = equalizer_rebased {
-            self.rebase_node_equalizer_drafts(id, from_revision, to_revision, cx);
-        }
         if let Some((submission, accepted)) = equalizer_completed {
             self.finish_node_equalizer_submission(submission, accepted, cx);
         }

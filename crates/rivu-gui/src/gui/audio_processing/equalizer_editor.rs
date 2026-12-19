@@ -6,7 +6,9 @@ use crate::projection::EqualizerFormat;
 use rivu_dsp::equalizer::config::{
     ChannelTarget, EqBand, EqualizerConfig, FilterKind, MAX_BANDS, MAX_FREQUENCY_RATE_RATIO,
 };
-use rivu_format::config::processing_graph::{EqImplementation, GraphEdit, GraphNodeKind};
+use rivu_format::config::processing_graph::{
+    EqImplementation, GraphEdit, GraphNodeKind, ProcessingGraph,
+};
 use rivu_protocol::model::EqBandEdit;
 use rivu_ui::{Slider, SliderInput, SliderKey};
 
@@ -3666,7 +3668,6 @@ impl AudioProcessing {
             }
             return;
         }
-        self.rebase_node_equalizer_drafts(submitted.node, submitted.revision, revision, cx);
         for field in submitted.fields {
             self.finish_equalizer_field(field, true, cx);
         }
@@ -3857,30 +3858,44 @@ fn reset_equalizer_config(config: &EqualizerConfig) -> EqualizerConfig {
     }
 }
 
-fn rebase_draft_origin(origin: &mut Option<u64>, from: u64, to: u64, current: u64) {
-    if from.checked_add(1) == Some(to) && to == current && *origin == Some(from) {
-        *origin = Some(to);
-    }
-}
-
 impl AudioProcessing {
-    pub(super) fn rebase_node_equalizer_drafts(
-        &mut self,
-        id: u64,
-        from: u64,
-        to: u64,
-        cx: &mut Context<Self>,
+    pub(super) fn rebase_accepted_graph_equalizer_drafts(
+        &self,
+        before: &ProcessingGraph,
+        target: Option<u64>,
+        cx: &mut App,
     ) {
-        let current = self.state.system.config.processing_graph.revision;
-        if from.checked_add(1) != Some(to) || to != current {
-            return;
-        }
-        if let Some(editor) = self.equalizer_editors.editors.get(&EqTarget::Node(id)) {
-            editor.update(cx, |editor, _| {
-                for field in editor.fields.values_mut().filter(|field| field.dirty) {
-                    rebase_draft_origin(&mut field.draft_revision, from, to, current);
-                }
-            });
+        let after = &self.state.system.config.processing_graph;
+        for (&eq_target, editor) in &self.equalizer_editors.editors {
+            let EqTarget::Node(id) = eq_target else {
+                continue;
+            };
+            let eligible = target == Some(id)
+                || matches!(
+                    (
+                        before.node(id).ok().map(|n| &n.kind),
+                        after.node(id).ok().map(|n| &n.kind),
+                    ),
+                    (
+                        Some(GraphNodeKind::Equalizer {
+                            config: before_config,
+                            ..
+                        }),
+                        Some(GraphNodeKind::Equalizer {
+                            config: after_config,
+                            ..
+                        }),
+                    ) if before_config == after_config
+                );
+            if eligible {
+                editor.update(cx, |editor, _| {
+                    for field in editor.fields.values_mut() {
+                        if field.dirty && field.draft_revision == Some(before.revision) {
+                            field.draft_revision = Some(after.revision);
+                        }
+                    }
+                });
+            }
         }
     }
 }

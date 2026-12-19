@@ -1749,3 +1749,85 @@ fn entry_navigation_and_search_do_not_reopen_failed_title_demand() {
     assert_eq!(detail.name, "collection");
     assert!(detail.summary_dirty);
 }
+
+#[test]
+fn closing_searched_child_container_with_left_preserves_parent_selection() {
+    let state = query_snapshot();
+    let mut tui = tui_state(&state);
+    tui.ui.view = View::Playlists(PagedList::default());
+    let catalog = tui.ui.query_request(&state).unwrap();
+    assert!(
+        tui.ui
+            .apply_query(&state, &catalog, Ok(response(&catalog, 3)))
+    );
+    key(&mut tui.ui, &state, KeyCode::Down);
+    let View::Playlists(rows) = &tui.ui.view else {
+        panic!("playlists catalog");
+    };
+    assert_eq!(rows.selection.selected(), Some(1));
+
+    key(&mut tui.ui, &state, KeyCode::Right);
+    assert!(matches!(tui.ui.view, View::PlaylistDetail { .. }));
+    submit(&mut tui.ui, &state, "song");
+    assert!(tui.ui.search.active);
+
+    key(&mut tui.ui, &state, KeyCode::Left);
+    assert!(!tui.ui.search.active);
+    let reload = tui.ui.query_request(&state).unwrap();
+    assert!(
+        tui.ui
+            .apply_query(&state, &reload, Ok(response(&reload, 3)))
+    );
+    let View::Playlists(rows) = &tui.ui.view else {
+        panic!("playlists catalog restored");
+    };
+    assert_eq!(rows.selection.selected(), Some(1));
+    key(&mut tui.ui, &state, KeyCode::Right);
+    assert!(matches!(&tui.ui.view, View::PlaylistDetail { detail, .. } if detail.playlist_id == 1));
+}
+
+#[test]
+fn closing_searched_directory_restores_selection_after_reload() {
+    let state = query_snapshot();
+    let mut tui = tui_state(&state);
+    let mut tree = LibraryTree {
+        directory: "/music".into(),
+        ..LibraryTree::default()
+    };
+    let directories = || {
+        ["/music/first", "/music/second"]
+            .into_iter()
+            .map(|path| DirectoryRow::Directory { path: path.into() })
+            .collect()
+    };
+    tree.entries.insert(0, 2, 2, directories());
+    tree.entries.selection.select(Some(1));
+    tui.ui.view = View::Tree(tree);
+    key(&mut tui.ui, &state, KeyCode::Right);
+    assert!(
+        matches!(&tui.ui.view, View::Tree(tree) if tree.directory == Path::new("/music/second"))
+    );
+    submit(&mut tui.ui, &state, "song");
+    assert!(tui.ui.search.active);
+
+    key(&mut tui.ui, &state, KeyCode::Left);
+    assert!(!tui.ui.search.active);
+    let reload = tui.ui.query_request(&state).unwrap();
+    let page = ViewResponse::DirectoryPage(Page {
+        total: 2,
+        rows: directories(),
+    });
+    assert!(
+        tui.ui
+            .apply_query(&state, &reload, Ok(result(&reload, page)))
+    );
+    let View::Tree(tree) = &tui.ui.view else {
+        panic!("parent directory restored");
+    };
+    assert_eq!(tree.directory, Path::new("/music"));
+    assert_eq!(tree.entries.selection.selected(), Some(1));
+    key(&mut tui.ui, &state, KeyCode::Right);
+    assert!(
+        matches!(&tui.ui.view, View::Tree(tree) if tree.directory == Path::new("/music/second"))
+    );
+}

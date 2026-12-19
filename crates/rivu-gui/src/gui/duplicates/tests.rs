@@ -438,6 +438,59 @@ fn obsolete_duplicate_timeout_preserves_new_demand_and_feedback() {
 }
 
 #[test]
+fn action_failure_takes_priority_over_stale_query_error() {
+    let (mut review, epoch) = active_relocation(7);
+    review.groups_error = Some(ReviewFeedback::Localized(
+        "gl-duplicate-response",
+        StatusKind::Error,
+    ));
+    assert!(review.accept_ack(epoch, false, &ack(false, None)));
+    assert!(matches!(
+        review.visible_feedback(),
+        Some(ReviewFeedback::Text(message, StatusKind::Error)) if message == "action failed"
+    ));
+}
+
+#[test]
+fn active_task_errors_take_priority_over_query_errors_until_completion() {
+    let mut review = ready_review();
+    let revisions = QueryRevisions::default();
+    review.request_groups(0, revisions, Instant::now());
+    let groups = review.begin_groups().unwrap();
+    review.confirm(true);
+    let (epoch, _) = review.submit(false).unwrap();
+    assert!(review.accept_ack(epoch, false, &ack(true, Some(7))));
+    assert!(review.timeout_groups(
+        groups.epoch,
+        &groups.query,
+        groups.generation,
+        timeout_response(),
+        revisions,
+    ));
+    let epoch = review.begin_task_read(7).unwrap();
+    assert!(review.timeout_task_read(epoch, 7, "task timed out"));
+    assert!(matches!(
+        review.visible_feedback(),
+        Some(ReviewFeedback::ReadFailed(message)) if message == "task timed out"
+    ));
+    review.accept_cancel(7, Err(anyhow::anyhow!("cancel failed")));
+    assert!(matches!(
+        review.visible_feedback(),
+        Some(ReviewFeedback::Text(message, StatusKind::Error)) if message == "cancel failed"
+    ));
+    review.accept_cancel(7, Ok(()));
+    assert!(matches!(
+        review.visible_feedback(),
+        Some(ReviewFeedback::ReadFailed(message)) if message == "task timed out"
+    ));
+    assert!(review.accept_task(&task(7, RelocationPhase::Completed)));
+    assert!(matches!(
+        review.visible_feedback(),
+        Some(ReviewFeedback::Text(message, StatusKind::Error)) if message == "timed out"
+    ));
+}
+
+#[test]
 fn retained_timeout_reports_once_and_late_success_only_retires() {
     let mut review = ready_review();
     review.busy = Some(Busy::Relocating(7));
@@ -899,8 +952,12 @@ fn accepted_ack_cancellation_and_terminal_status_keep_core_task_identity() {
     assert_eq!(review.cancellable_task(), Some(7));
     review.accept_cancel(7, Err(anyhow::anyhow!("send failed")));
     assert_eq!(review.cancellable_task(), Some(7));
-    assert!(matches!(&review.feedback, Some(ReviewFeedback::Text(_, _))));
+    assert!(matches!(
+        review.visible_feedback(),
+        Some(ReviewFeedback::Text(message, StatusKind::Error)) if message == "send failed"
+    ));
     review.accept_cancel(7, Ok(()));
+    assert!(review.visible_feedback().is_none());
     assert!(review.busy == Some(Busy::Cancelling(7)));
     assert_eq!(review.cancellable_task(), None);
     assert!(!review.accept_task(&task(8, RelocationPhase::Completed)));
@@ -918,8 +975,35 @@ fn committed_relocation_refresh_failure_warns_in_existing_feedback() {
     completed.error = Some("Relocation committed; refreshing views failed: unavailable".into());
     assert!(review.accept_task(&completed));
     assert!(review.busy.is_none());
+    let revisions = QueryRevisions::default();
+    let (groups, members) = start_reads(&mut review, revisions);
+    assert!(review.timeout_groups(
+        groups.epoch,
+        &groups.query,
+        groups.generation,
+        timeout_response(),
+        revisions,
+    ));
+    assert!(review.timeout_members(
+        members.epoch,
+        &members.query,
+        members.generation,
+        timeout_response(),
+        revisions,
+    ));
+    review.members_worker_finished();
+    review.groups_worker_finished();
+    let now = Instant::now();
+    review.request_members("fingerprint".into(), 0, revisions, now);
+    load_member_pair(&mut review, revisions, now);
     assert!(matches!(
-        review.feedback.as_ref(),
+        review.visible_feedback(),
+        Some(ReviewFeedback::Text(_, StatusKind::Error))
+    ));
+    review.request_groups(0, revisions, now);
+    load_groups(&mut review, revisions);
+    assert!(matches!(
+        review.visible_feedback(),
         Some(ReviewFeedback::Text(detail, StatusKind::Info))
             if detail.contains(completed.error.as_deref().unwrap())
     ));
@@ -1317,6 +1401,15 @@ fn equal_duplicate_pages_reuse_display_and_restore_fresh_actions() {
     let revisions = QueryRevisions::default();
     review.request_members("fingerprint".into(), 0, revisions, Instant::now());
     let before = review.members_retention.deadline().unwrap() - std::time::Duration::from_nanos(1);
+    load_member_pair(&mut review, revisions, before);
+    assert_eq!(review.members.as_ptr(), allocation);
+    assert!(review.members_current);
+    assert!(review.select_member(1, true));
+    assert!(review.can_relocate());
+    assert!(review.members_retention.deadline().is_none());
+}
+
+fn load_member_pair(review: &mut DuplicateReview, revisions: QueryRevisions, now: Instant) {
     let (read, _) = review.begin_members().unwrap();
     review.members_worker_finished();
     assert!(review.accept_members(
@@ -1338,13 +1431,8 @@ fn equal_duplicate_pages_reuse_display_and_restore_fresh_actions() {
             Vec::new(),
         ),
         revisions,
-        before,
+        now,
     ));
-    assert_eq!(review.members.as_ptr(), allocation);
-    assert!(review.members_current);
-    assert!(review.select_member(1, true));
-    assert!(review.can_relocate());
-    assert!(review.members_retention.deadline().is_none());
 }
 
 #[test]
@@ -1445,4 +1533,77 @@ fn duplicate_retention_wake_prunes_both_pages_on_executor_time(cx: &mut gpui::Te
         assert!(this.duplicate_review.members.is_empty());
         assert!(this.duplicate_review.deadline().is_none());
     });
+}
+
+#[test]
+fn retrying_members_clears_timeout_and_restores_actions_only_after_success() {
+    let revisions = QueryRevisions::default();
+    let mut review = ready_review();
+    let now = Instant::now();
+    review.request_members("fingerprint".into(), 0, revisions, now);
+    let (read, _) = review.begin_members().unwrap();
+    assert!(review.timeout_members(
+        read.epoch,
+        &read.query,
+        read.generation,
+        timeout_response(),
+        revisions,
+    ));
+    assert!(review.members_failed);
+    assert!(review.visible_feedback().is_some());
+    assert!(!review.can_relocate());
+
+    review.request_members("fingerprint".into(), 0, revisions, now);
+    assert!(review.visible_feedback().is_none());
+    assert!(!review.can_relocate());
+    assert!(review.begin_members().is_none());
+    review.members_worker_finished();
+    load_member_pair(&mut review, revisions, now);
+    assert!(!review.members_failed);
+    assert!(review.visible_feedback().is_none());
+    assert!(review.can_relocate());
+}
+
+#[test]
+fn group_refresh_clears_only_its_own_failure() {
+    let mut revisions = QueryRevisions::default();
+    let mut review = review();
+    let now = Instant::now();
+    review.request_groups(0, revisions, now);
+    let read = review.begin_groups().unwrap();
+    assert!(review.timeout_groups(
+        read.epoch,
+        &read.query,
+        read.generation,
+        timeout_response(),
+        revisions,
+    ));
+    review.groups_worker_finished();
+    revisions.library += 1;
+    assert!(review.sync_queries(revisions, now));
+    assert!(review.groups_failed);
+    assert!(review.visible_feedback().is_some());
+    revisions.duplicate_groups += 1;
+    assert!(review.sync_queries(revisions, now));
+    assert!(!review.groups_failed);
+    assert!(review.visible_feedback().is_none());
+}
+
+#[test]
+fn group_reload_preserves_relocation_feedback() {
+    let (mut review, _) = active_relocation(7);
+    assert!(review.accept_task(&task(7, RelocationPhase::Completed)));
+    let revisions = QueryRevisions {
+        duplicate_groups: 1,
+        ..Default::default()
+    };
+    assert!(review.sync_queries(revisions, Instant::now()));
+    load_groups(&mut review, revisions);
+    assert!(matches!(
+        review.feedback,
+        Some(ReviewFeedback::Localized(
+            "gl-relocation-completed",
+            StatusKind::Success
+        ))
+    ));
 }

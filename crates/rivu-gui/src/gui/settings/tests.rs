@@ -1155,3 +1155,16 @@ fn spectrum_switch_back_fences_identical_text_and_discard_fences_completion(
         assert_eq!(this.parse(cx).unwrap().spectrum_bar_layout, pending_layout);
     });
 }
+
+#[gpui::test]
+fn normalized_numeric_input_preserves_apply_success_feedback(cx: &mut TestAppContext) {
+    let (_directory, runtime, settings) = fixture(cx);
+    let window = open_window(cx, &settings);
+    edit_input(&settings, window, Field::ScanMaxDepth, "0012", cx);
+    let receipt = execute_ok(&runtime, submit(&settings, cx));
+    settings.update(cx, |this, cx| {
+        receipt.deliver(this, cx);
+        assert_eq!(this.value(Field::ScanMaxDepth, cx), "12");
+        assert_eq!(this.model.feedback(), &Some(Ok(())));
+    });
+}

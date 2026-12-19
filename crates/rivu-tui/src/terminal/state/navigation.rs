@@ -341,10 +341,8 @@ impl UiState {
                     self.mark_local_change();
                 }
             }
-            (View::Playlists(_), Action::Expand) => self.open_playlist(state),
-            (View::PlaylistDetail { .. }, Action::Cancel | Action::Parent) => {
-                self.close_playlist(state)
-            }
+            (View::Playlists(_), Action::Expand) => self.open_playlist(),
+            (View::PlaylistDetail { .. }, Action::Cancel | Action::Parent) => self.close_playlist(),
             (View::Recent(_) | View::Playlists(_), Action::Cancel) => {
                 if let View::Playlists(rows) = &mut self.view {
                     rows.navigate_action(action, self.page_size);
@@ -356,7 +354,7 @@ impl UiState {
             (
                 View::Tree(_),
                 Action::Cancel | Action::Parent | Action::Activate | Action::Expand,
-            ) => return self.tree_action(action, state),
+            ) => return self.tree_action(action),
             (_, Action::Activate) => {
                 if let Some(track_id) = self.selected_track() {
                     return KeyAction::Command(Command::Play { track_id });
@@ -380,7 +378,7 @@ impl UiState {
         }
     }
 
-    fn open_playlist(&mut self, state: &TuiSnapshot) {
+    fn open_playlist(&mut self) {
         let View::Playlists(playlists) = &mut self.view else {
             return;
         };
@@ -407,26 +405,26 @@ impl UiState {
             ),
             detail,
         };
-        self.clear_search(state);
+        self.search = SearchState::default();
         self.reopen_view_queries();
         self.mark_local_change();
     }
 
-    fn close_playlist(&mut self, state: &TuiSnapshot) {
+    fn close_playlist(&mut self) {
         let View::PlaylistDetail { playlists, .. } = std::mem::take(&mut self.view) else {
             unreachable!()
         };
-        self.reopen_view_queries();
         self.view = View::Playlists(PagedList {
             selection: playlists.0,
             viewport_rows: playlists.1,
             ..PagedList::default()
         });
-        self.clear_search(state);
+        self.search = SearchState::default();
+        self.reopen_view_queries();
         self.mark_local_change();
     }
 
-    fn tree_action(&mut self, action: Action, state: &TuiSnapshot) -> KeyAction {
+    fn tree_action(&mut self, action: Action) -> KeyAction {
         let View::Tree(mut tree) = std::mem::take(&mut self.view) else {
             unreachable!()
         };
@@ -458,9 +456,6 @@ impl UiState {
                 changed
             }
         };
-        if changed {
-            self.cancel_query();
-        }
         self.view = if close {
             self.cached_library = Some(View::Tree(tree));
             View::Queue
@@ -468,9 +463,8 @@ impl UiState {
             View::Tree(tree)
         };
         if changed {
-            if self.search.active {
-                self.clear_search(state);
-            }
+            self.search = SearchState::default();
+            self.cancel_query();
             self.mark_local_change();
         }
         command.map_or(KeyAction::Ignored, KeyAction::Command)
