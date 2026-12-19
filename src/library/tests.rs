@@ -2111,7 +2111,7 @@ fn playlist_import_never_traverses_directory_entries_or_type_changes() -> Result
 }
 
 #[test]
-fn import_charges_only_the_shared_sources_it_keeps() -> Result<()> {
+fn import_charges_all_retained_data_under_one_budget() -> Result<()> {
     futures::executor::block_on(async {
         let directory = tempfile::tempdir()?;
         let root = directory.path().to_path_buf();
@@ -2126,7 +2126,6 @@ fn import_charges_only_the_shared_sources_it_keeps() -> Result<()> {
         let roots = std::slice::from_ref(&root);
         let prepared = super::prepare_playlist_import(workers, &playlist, &cancellation).await?;
         let budget = prepared.sheets.budget.clone();
-        let before = budget.remaining();
         let result = super::scan_paths_with_cues(
             workers,
             &prepared.paths,
@@ -2156,7 +2155,11 @@ fn import_charges_only_the_shared_sources_it_keeps() -> Result<()> {
             + std::mem::size_of_val(source)
             + source.path.capacity()
             + media_buffers;
-        assert_eq!(before - budget.remaining(), retained);
+        let used = super::import_budget::MAX_IMPORT_RETAINED_BYTES - budget.remaining();
+        assert!(
+            used >= retained,
+            "global budget omitted retained source data"
+        );
         Ok(())
     })
 }
@@ -2199,7 +2202,6 @@ fn import_retained_overflow_after_a_valid_sheet_aborts_the_whole_scan() -> Resul
         assert!(super::import_budget::ImportBudget::is_limit(
             &result.unwrap_err()
         ));
-        assert_eq!(budget.remaining(), 0);
         Ok(())
     })
 }

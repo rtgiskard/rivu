@@ -1,10 +1,11 @@
 use anyhow::Result;
 
-/// Independent retained-data domains use checked reservations. Raw input limits
-/// remain separate; scoped workspace releases its charge with its owner.
+/// One import task uses a checked retained-data budget. Raw input limits remain
+/// separate; scoped workspace releases its charge with its owner.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ImportBudget(std::sync::Arc<std::sync::Mutex<usize>>);
 
+/// Total retained-data limit for one import task; not a process RSS limit.
 pub(crate) const MAX_IMPORT_RETAINED_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Debug)]
@@ -12,7 +13,11 @@ struct RetainedLimit;
 
 impl std::fmt::Display for RetainedLimit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("import exceeds retained data limit")
+        write!(
+            f,
+            "import exceeds {} MiB retained data limit",
+            MAX_IMPORT_RETAINED_BYTES / (1024 * 1024)
+        )
     }
 }
 impl std::error::Error for RetainedLimit {}
@@ -136,5 +141,14 @@ mod tests {
             workspace.retain(100);
         }
         assert_eq!(budget.remaining(), remaining - 100);
+    }
+
+    #[test]
+    fn cloned_budgets_share_one_import_limit() {
+        let budget = ImportBudget::default();
+        let other = budget.clone();
+        budget.reserve(MAX_IMPORT_RETAINED_BYTES / 2).unwrap();
+        assert!(other.reserve(MAX_IMPORT_RETAINED_BYTES / 2 + 1).is_err());
+        assert_eq!(budget.remaining(), MAX_IMPORT_RETAINED_BYTES / 2);
     }
 }

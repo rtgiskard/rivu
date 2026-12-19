@@ -87,10 +87,8 @@ pub(crate) struct PlaylistImport {
 
 pub(crate) struct ImportSheets {
     pub sheets: HashMap<PathBuf, super::cue::CueSheet>,
-    /// Shared immutable source payloads and lightweight segment storage (64 MiB).
+    /// Shared retained-data budget for this complete import task.
     pub budget: super::import_budget::ImportBudget,
-    /// Parsed sheet payloads (64 MiB), released by the final sheet owner.
-    pub parsed_budget: super::import_budget::ImportBudget,
 }
 
 /// Import a bounded CUE sheet in sheet order, or a UTF-8 M3U/M3U8 playlist.
@@ -137,7 +135,6 @@ pub(crate) async fn prepare_playlist_import(
 struct ImportBuilder {
     result: PlaylistImport,
     bytes_read: usize,
-    budget: super::import_budget::ImportBudget,
 }
 
 impl ImportBuilder {
@@ -155,11 +152,13 @@ impl ImportBuilder {
             self.result.items.len() + sheet.tracks.len() <= MAX_IMPORT_ENTRIES,
             "import expansion exceeds {MAX_IMPORT_ENTRIES} entries"
         );
-        self.budget
+        self.result
+            .sheets
+            .budget
             .reserve_vec(&mut self.result.items, sheet.tracks.len())?;
         for track in &sheet.tracks {
             cancellation.check()?;
-            self.budget.reserve(path.as_os_str().len())?;
+            self.result.sheets.budget.reserve(path.as_os_str().len())?;
             self.result.items.push(M3uItem {
                 path: path.clone(),
                 cue_track: Some(track.number),
@@ -185,12 +184,10 @@ async fn prepare_import(
             paths: Vec::new(),
             sheets: ImportSheets {
                 sheets: HashMap::new(),
-                budget: Default::default(),
-                parsed_budget: Default::default(),
+                budget: budget.clone(),
             },
         },
         bytes_read: 0,
-        budget: budget.clone(),
     };
     let (paths, mut path_charge) = if cue {
         let mut charge = budget.scoped();
@@ -203,40 +200,38 @@ async fn prepare_import(
         builder.bytes_read = bytes.len();
         parse_m3u_paths(workers, path, bytes, &budget, cancellation).await?
     };
-    let (mut paths, sources, checks) = workers
+    let (mut paths, sources, mut first_sources, _order_charge) = workers
         .execute({
             let budget = budget.clone();
             let cancellation = cancellation.clone();
             move || -> Result<_> {
-                let (sources, checks) = unique_import_sources(&paths, &budget, &cancellation)?;
-                Ok((paths, sources, checks))
+                let (sources, first_sources, order_charge) =
+                    unique_import_sources(&paths, &budget, &cancellation)?;
+                Ok((paths, sources, first_sources, order_charge))
             }
         })
         .await
         .context("Playlist import source ordering worker panicked")??;
     builder.result.paths = sources;
-    let mut pending = Some(checks);
     let mut non_regular = None;
     for index in 0..paths.len() {
         cancellation.check()?;
         let cue = is_cue_path(&paths[index]);
-        if let Some(mut checks) = pending.take_if(|checks| checks.first.front() == Some(&index)) {
+        if first_sources.front() == Some(&index) {
             if cue {
-                checks.first.pop_front();
+                first_sources.pop_front();
             } else {
                 let token = cancellation.clone();
                 let inspect = is_non_regular.clone();
-                (paths, checks, non_regular) = workers
-                    .execute(move || -> Result<_> {
-                        let invalid = checks.inspect_batch(&paths, &token, inspect)?;
-                        Ok((paths, checks, invalid))
+                let paths_for_worker = std::mem::take(&mut paths);
+                let first_for_worker = std::mem::take(&mut first_sources);
+                (paths, first_sources, non_regular) = workers
+                    .execute(move || {
+                        inspect_import_sources(paths_for_worker, first_for_worker, &token, inspect)
                     })
                     .await
                     .context("Import source inspection worker panicked")??;
                 cancellation.check()?;
-            }
-            if non_regular.is_none() && !checks.first.is_empty() {
-                pending = Some(checks);
             }
         }
         let path = std::mem::take(&mut paths[index]);
@@ -271,7 +266,7 @@ async fn prepare_import(
                                 &bytes,
                                 &path,
                                 &cancellation,
-                                &builder.result.sheets.parsed_budget,
+                                &builder.result.sheets.budget,
                             )
                         })
                         .transpose()?;
@@ -287,7 +282,11 @@ async fn prepare_import(
                 "import expansion exceeds {MAX_IMPORT_ENTRIES} entries"
             );
             path_charge.retain(path_bytes);
-            builder.budget.reserve_vec(&mut builder.result.items, 1)?;
+            builder
+                .result
+                .sheets
+                .budget
+                .reserve_vec(&mut builder.result.items, 1)?;
             builder.result.items.push(M3uItem {
                 path,
                 cue_track: None,
@@ -345,36 +344,30 @@ async fn parse_m3u_paths(
         .context("Playlist import parser panicked")?
 }
 
-#[derive(Debug)]
-struct SourceChecks {
-    // Only first occurrences need filesystem work. An unseen CUE is a barrier
-    // until the ordered expansion loop has read and validated it.
-    first: VecDeque<usize>,
-    _order_charge: super::import_budget::ImportBudgetScope,
-}
-
-impl SourceChecks {
-    fn inspect_batch(
-        &mut self,
-        paths: &[PathBuf],
-        cancellation: &ScanCancellation,
-        is_non_regular: impl Fn(&Path) -> bool,
-    ) -> Result<Option<usize>> {
-        for _ in 0..super::source::SOURCE_BATCH_SIZE {
-            cancellation.check()?;
-            let Some(index) = self.first.pop_front_if(|i| !is_cue_path(&paths[*i])) else {
-                break;
-            };
-            if is_non_regular(&paths[index]) {
-                return Ok(Some(index));
-            }
-        }
-        Ok(None)
-    }
-}
-
 fn non_regular_source(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|metadata| !metadata.is_file())
+}
+
+fn inspect_import_sources(
+    paths: Vec<PathBuf>,
+    mut first_sources: VecDeque<usize>,
+    cancellation: &ScanCancellation,
+    is_non_regular: impl Fn(&Path) -> bool,
+) -> Result<(Vec<PathBuf>, VecDeque<usize>, Option<usize>)> {
+    for _ in 0..super::source::SOURCE_BATCH_SIZE {
+        cancellation.check()?;
+        let Some(index) = first_sources.front().copied() else {
+            break;
+        };
+        if is_cue_path(&paths[index]) {
+            break;
+        }
+        first_sources.pop_front();
+        if is_non_regular(&paths[index]) {
+            return Ok((paths, first_sources, Some(index)));
+        }
+    }
+    Ok((paths, first_sources, None))
 }
 
 /// Select the first occurrence of every normalized source. Only unique sources
@@ -383,7 +376,11 @@ fn unique_import_sources(
     paths: &[PathBuf],
     budget: &super::import_budget::ImportBudget,
     cancellation: &ScanCancellation,
-) -> Result<(Vec<PathBuf>, SourceChecks)> {
+) -> Result<(
+    Vec<PathBuf>,
+    VecDeque<usize>,
+    super::import_budget::ImportBudgetScope,
+)> {
     let mut charge = budget.scoped();
     let mut first_sources = Vec::new();
     charge.reserve_vec(&mut first_sources, paths.len())?;
@@ -403,13 +400,7 @@ fn unique_import_sources(
     }
     first_sources.sort_unstable();
     cancellation.check()?;
-    Ok((
-        sources,
-        SourceChecks {
-            first: first_sources.into(),
-            _order_charge: charge,
-        },
-    ))
+    Ok((sources, first_sources.into(), charge))
 }
 
 /// Export a database-ordered stream of playlist occurrences atomically.
@@ -727,18 +718,20 @@ mod tests {
             .map(|index| PathBuf::from(format!("{index}.wav")))
             .collect();
         let token = ScanCancellation::default();
-        let (_, mut checks) = unique_import_sources(&paths, &Default::default(), &token)?;
-        assert_eq!(checks.inspect_batch(&paths, &token, |_| false)?, None);
-        assert_eq!(checks.first, [limit, limit + 1]);
-        let error = checks
-            .inspect_batch(&paths, &token, |path| {
-                assert_eq!(path, paths[limit]);
-                token.cancel();
-                false
-            })
-            .unwrap_err();
+        let (_, first_sources, _) = unique_import_sources(&paths, &Default::default(), &token)?;
+        let (_, remaining, invalid) =
+            inspect_import_sources(paths.clone(), first_sources, &token, |_| false)?;
+        assert!(invalid.is_none());
+        assert_eq!(remaining, [limit, limit + 1]);
+        let (_, first_sources, _) =
+            unique_import_sources(&paths, &Default::default(), &ScanCancellation::default())?;
+        let error = inspect_import_sources(paths.clone(), first_sources, &token, |path| {
+            assert_eq!(path, &paths[0]);
+            token.cancel();
+            false
+        })
+        .unwrap_err();
         assert!(error.to_string().contains("scan cancelled"));
-        assert_eq!(checks.first, [limit + 1]);
         Ok(())
     }
 
@@ -750,7 +743,7 @@ mod tests {
             .collect();
         let budget = super::super::import_budget::ImportBudget::default();
         let before = budget.remaining();
-        let (sources, checks) =
+        let (sources, first_sources, order_charge) =
             unique_import_sources(&paths, &budget, &ScanCancellation::default())?;
         assert_eq!(
             sources,
@@ -760,7 +753,7 @@ mod tests {
                 PathBuf::from("c.wav")
             ]
         );
-        assert_eq!(checks.first, [0, 1, 3]);
+        assert_eq!(first_sources, [0, 1, 3]);
         let retained = sources.capacity() * std::mem::size_of::<PathBuf>()
             + sources
                 .iter()
@@ -768,9 +761,9 @@ mod tests {
                 .sum::<usize>();
         assert_eq!(
             budget.remaining(),
-            before - retained - checks.first.capacity() * std::mem::size_of::<usize>()
+            before - retained - first_sources.capacity() * std::mem::size_of::<usize>()
         );
-        drop(checks);
+        drop(order_charge);
         assert_eq!(budget.remaining(), before - retained);
         Ok(())
     }
