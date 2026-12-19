@@ -61,7 +61,7 @@ rusqlite = { workspace = true, features = ["functions"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 tempfile = "3.27"
-zbus = "6.3"
+zbus = "6.8"
 url = "2"
 
 

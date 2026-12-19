@@ -116,6 +116,32 @@ async fn run_bus(
     executor: Arc<async_executor::Executor<'static>>,
 ) {
     let cancelled = cancelled.shared();
+    loop {
+        let disconnected = run_bus_once(
+            handle.clone(),
+            app.clone(),
+            Arc::clone(&i18n),
+            cancelled.clone(),
+            Arc::clone(&executor),
+        )
+        .await;
+        if !disconnected {
+            return;
+        }
+        futures::select_biased! {
+            _ = cancelled.clone().fuse() => return,
+            _ = futures::FutureExt::fuse(async_io::Timer::after(Duration::from_secs(1))) => {},
+        }
+    }
+}
+
+async fn run_bus_once(
+    handle: CoreHandle,
+    app: AppHandle,
+    i18n: Arc<Localizer>,
+    cancelled: Cancellation,
+    executor: Arc<async_executor::Executor<'static>>,
+) -> bool {
     let updates = handle.subscribe_revisions(RevisionInterest::Tray);
     let data = Arc::new(RwLock::new(TrayData {
         snapshot: handle.tray_snapshot(),
@@ -157,11 +183,12 @@ async fn run_bus(
         Some(Ok(connection)) => connection,
         Some(Err(error)) => {
             tracing::warn!(error = %error, "tray_unavailable: connecting to the session bus");
-            return;
+            return false;
         }
-        None => return,
+        None => return false,
     };
 
+    let mut disconnected = false;
     let service = async {
         let item_address = connection
             .unique_name()
@@ -186,6 +213,10 @@ async fn run_bus(
             loop {
                 futures::select_biased! {
                     _ = cancelled.clone().fuse() => break,
+                    _ = connection.closed().fuse() => {
+                        disconnected = true;
+                        break;
+                    }
                     update = updates.recv().fuse() => {
                         if update.is_err()
                             || apply_update(
@@ -211,11 +242,11 @@ async fn run_bus(
             tracing::warn!("tray_watcher_panicked");
         }
     };
-    if std::panic::AssertUnwindSafe(service)
+    let panicked = std::panic::AssertUnwindSafe(service)
         .catch_unwind()
         .await
-        .is_err()
-    {
+        .is_err();
+    if panicked {
         tracing::warn!("tray_publisher_panicked");
     }
     // Disconnecting releases the item and service name without an unbounded drain.
@@ -224,6 +255,7 @@ async fn run_bus(
         Ok(Err(error)) => tracing::warn!(error = %error, "tray_connection_close_failed"),
         Err(_) => tracing::warn!("tray_connection_close_timed_out"),
     }
+    disconnected && !panicked
 }
 
 async fn watch_watcher(connection: Connection, service_name: String, stop: oneshot::Receiver<()>) {
