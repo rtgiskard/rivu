@@ -161,7 +161,7 @@ pub(super) fn run(
             usize::from(native.channels()),
             cancel,
         )?;
-        if let Some(boundary) = boundary.filter(|port| *port != target) {
+        if let Some(boundary) = boundary {
             graph_order = validated.ancestors(boundary)?;
         }
         status.settings.graph_mode = Some(actual);

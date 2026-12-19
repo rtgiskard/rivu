@@ -1208,6 +1208,51 @@ fn auto_selects_exact_realtime_hybrid_or_offline_without_downgrading_nodes() {
 }
 
 #[test]
+fn explicit_hybrid_rejects_an_empty_prefix_or_no_processing_suffix() {
+    let cancel = AtomicBool::new(false);
+    let mut branched = chain(vec![speech(), unity_mix()]);
+    branched.edges.push(GraphEdge {
+        from: GraphPort { node: 1, port: 0 },
+        to: GraphPort { node: 4, port: 1 },
+    });
+    for (graph, target, auto) in [
+        (
+            ProcessingGraph::default(),
+            CHAIN_OUTPUT,
+            GraphExecutionMode::Realtime,
+        ),
+        (
+            chain(vec![preamp(-6.0)]),
+            CHAIN_OUTPUT,
+            GraphExecutionMode::Realtime,
+        ),
+        (
+            chain(vec![speech()]),
+            CHAIN_OUTPUT,
+            GraphExecutionMode::Offline,
+        ),
+        (branched.clone(), CHAIN_OUTPUT, GraphExecutionMode::Offline),
+        (
+            branched,
+            GraphPort { node: 4, port: 0 },
+            GraphExecutionMode::Offline,
+        ),
+    ] {
+        let error =
+            prepare_stereo(&graph, target, GraphExecutionMode::Hybrid, &cancel).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("No supported exact-quality hybrid suffix")
+        );
+        let (mode, boundary, _) =
+            prepare_stereo(&graph, target, GraphExecutionMode::Auto, &cancel).unwrap();
+        assert_eq!(mode, auto);
+        assert_eq!(boundary, None);
+    }
+}
+
+#[test]
 fn work_budget_candidates_keep_the_first_exact_admissible_suffix() {
     let graph = chain(vec![unity_fir(8193); 4]);
     let target = CHAIN_OUTPUT;

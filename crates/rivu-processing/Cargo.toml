@@ -13,7 +13,6 @@ test-support = []
 [dependencies]
 anyhow = "1"
 async-channel = "2"
-hound = "3.5"
 libc = "0.2"
 rivu-audio = { path = "../rivu-audio", default-features = false }
 rivu-dsp = { path = "../rivu-dsp", default-features = false, features = ["execution"] }
@@ -33,6 +32,7 @@ ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, fea
 [dev-dependencies]
 blake3 = "1"
 futures = "0.3"
+hound = "3.5"
 rivu-audio = { path = "../rivu-audio", default-features = false, features = ["test-support"] }
 rivu-protocol = { path = "../rivu-protocol", features = ["test-support"] }
 rivu-utils = { path = "../rivu-utils", default-features = false, features = ["test-support"] }

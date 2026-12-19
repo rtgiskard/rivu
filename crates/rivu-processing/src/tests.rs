@@ -359,11 +359,11 @@ fn shutdown_keeps_prepared_hybrid_nodes_when_the_offline_prefix_is_cancelled() {
         let (_directory, track, _) = source_fixture(1, 8_000, PCM);
         let mut service = Service::new();
         (service.sender, service.receiver) = async_channel::bounded(1);
-        let boundary = GraphPort { node: 1, port: 0 };
+        let boundary = GraphPort { node: 3, port: 0 };
         let id = service
             .start_graph(
                 track,
-                graph_config(vec![]),
+                graph_config(vec![bypassed_iir(), unity_fir(65)]),
                 graph_request(GraphExecutionMode::Hybrid),
             )
             .unwrap();
@@ -380,8 +380,14 @@ fn shutdown_keeps_prepared_hybrid_nodes_when_the_offline_prefix_is_cancelled() {
         assert_eq!(status.settings.graph_mode, Some(GraphExecutionMode::Hybrid));
         assert_eq!(status.settings.graph_boundary, Some(boundary));
         assert!(status.graph_plan.is_some());
-        assert_eq!(status.graph_nodes[0].phase, ProcessingPhase::Cancelled);
-        assert_eq!(status.graph_nodes[1].phase, ProcessingPhase::Complete);
+        for node in &status.graph_nodes {
+            let expected = match node.node {
+                1 | 3 => ProcessingPhase::Cancelled,
+                2 | 4 => ProcessingPhase::Complete,
+                id => panic!("unexpected graph node {id}"),
+            };
+            assert_eq!(node.phase, expected, "node {}", node.node);
+        }
         assert!(status.graph_outputs.is_empty());
         assert!(service.results().is_empty());
         assert_eq!(service.memory_bytes(), 0);

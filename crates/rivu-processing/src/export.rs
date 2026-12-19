@@ -1,11 +1,12 @@
 use super::render::check_cancel;
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use rivu_audio as audio;
 use rivu_dsp::equalizer::iir::Equalizer;
 use rivu_protocol::model::{AudioExportFormat, AudioExportRequest};
-use std::os::fd::AsRawFd;
 use std::{
     fs,
+    io::{BufWriter, Seek, SeekFrom, Write},
+    os::{fd::AsRawFd, unix::fs::FileExt},
     path::{Path, PathBuf},
     sync::atomic::AtomicBool,
 };
@@ -68,52 +69,19 @@ pub(super) fn prepare_encoded_export(
 }
 
 enum Sink<'a> {
-    Wav {
-        writer: hound::WavWriter<std::io::BufWriter<&'a mut fs::File>>,
-        bits: u16,
-        noise: audio::PcmDither,
-    },
+    Wav(WavWriter<'a>),
     Encoded(audio::AudioEncoder),
 }
 impl Sink<'_> {
     fn write(&mut self, samples: &[f32]) -> Result<()> {
         match self {
-            Self::Wav {
-                writer,
-                bits,
-                noise,
-            } => {
-                let bytes = u64::from(*bits / 8);
-                let remaining = (u64::from(u32::MAX) - 128) / bytes - u64::from(writer.len());
-                ensure!(
-                    samples.len() as u64 <= remaining,
-                    "Export exceeds the RIFF/WAVE size limit"
-                );
-                if *bits == 32 {
-                    ensure!(
-                        samples.iter().all(|sample| sample.is_finite()),
-                        "Export contains a non-finite sample"
-                    );
-                    for &sample in samples {
-                        writer.write_sample(sample)?;
-                    }
-                } else {
-                    audio::validate_full_scale(samples)?;
-                    for &sample in samples {
-                        writer.write_sample(noise.quantize(sample, *bits))?;
-                    }
-                }
-                Ok(())
-            }
+            Self::Wav(writer) => writer.write(samples),
             Self::Encoded(encoder) => encoder.write(samples),
         }
     }
     fn finish(self) -> Result<()> {
         match self {
-            Self::Wav { writer, .. } => {
-                writer.finalize()?;
-                Ok(())
-            }
+            Self::Wav(writer) => writer.finish(),
             Self::Encoded(mut encoder) => encoder.finish(),
         }
     }
@@ -244,31 +212,23 @@ pub(super) fn prepare_streaming_encoded_export(
         .as_ref()
         .map(|eq| Equalizer::new(eq, sample_rate, layout.len()))
         .transpose()?;
-    let spec = hound::WavSpec {
-        channels,
-        sample_rate: rate,
-        bits_per_sample: options.pcm_bits,
-        sample_format: if options.pcm_bits == 32 {
-            hound::SampleFormat::Float
-        } else {
-            hound::SampleFormat::Int
-        },
-    };
     let mut temporary = tempfile::NamedTempFile::new_in(
         canonical
             .parent()
             .context("Export destination has no parent")?,
     )?;
-    // Reopen the already-owned inode, not its directory entry. No encoder may
-    // replace or follow a raced scratch path supplied by somebody else.
-    let descriptor = PathBuf::from(format!("/proc/self/fd/{}", temporary.as_file().as_raw_fd()));
     let sink = if options.format == AudioExportFormat::Wav {
-        Sink::Wav {
-            writer: hound::WavWriter::new(std::io::BufWriter::new(temporary.as_file_mut()), spec)?,
-            bits: options.pcm_bits,
-            noise: audio::PcmDither::default(),
-        }
+        Sink::Wav(WavWriter::new(
+            temporary.as_file_mut(),
+            rate,
+            channels,
+            mask,
+            options.pcm_bits,
+        )?)
     } else {
+        // Give the encoder the already-owned inode via its descriptor.
+        let descriptor =
+            PathBuf::from(format!("/proc/self/fd/{}", temporary.as_file().as_raw_fd()));
         Sink::Encoded(audio::AudioEncoder::new(
             &descriptor,
             rate,
@@ -298,112 +258,102 @@ pub(super) fn prepare_streaming_encoded_export(
     };
     produce(&mut writer)?;
     writer.finish()?;
-    if options.format == AudioExportFormat::Wav {
-        set_wav_channel_mask(temporary.as_file_mut(), spec, mask, cancel)?;
-    }
     check_cancel(cancel)?;
     Ok((temporary, canonical))
 }
 
-/// Hound guesses extensible masks; ordinary PCM mono/stereo has implicit masks.
-/// Locate and validate the actual RIFF fmt chunk before replacing dwChannelMask
-/// on the same unpublished file; hound still owns all encoding and finalization.
-fn set_wav_channel_mask(
-    file: &mut fs::File,
-    spec: hound::WavSpec,
-    mask: u32,
-    cancel: &AtomicBool,
-) -> Result<()> {
-    use std::io::{Read, Seek, SeekFrom, Write};
+/// Stream PCM at its final offset and write the complete RIFF header before publication.
+struct WavWriter<'a> {
+    output: BufWriter<&'a mut fs::File>,
+    header: [u8; 68],
+    header_len: u32,
+    data_len: u32,
+    bits: u16,
+    noise: audio::PcmDither,
+}
 
-    file.rewind()?;
-    let length = file.metadata()?.len();
-    let mut riff = [0_u8; 12];
-    file.read_exact(&mut riff)?;
-    ensure!(
-        &riff[..4] == b"RIFF"
-            && &riff[8..] == b"WAVE"
-            && u64::from(u32::from_le_bytes(riff[4..8].try_into()?)) + 8 == length,
-        "Export writer produced an invalid RIFF/WAVE container"
-    );
-    let mut position = 12_u64;
-    while position + 8 <= length {
-        file.seek(SeekFrom::Start(position))?;
-        let mut chunk = [0_u8; 8];
-        file.read_exact(&mut chunk)?;
-        let size = u64::from(u32::from_le_bytes(chunk[4..].try_into()?));
-        let payload = position + 8;
-        ensure!(size <= length - payload, "Truncated export WAV chunk");
-        if &chunk[..4] == b"fmt " {
-            if size == 16 && spec.sample_format == hound::SampleFormat::Int {
-                if (spec.channels == 1 && mask == 4) || (spec.channels == 2 && mask == 3) {
-                    return Ok(());
-                }
-                // An unusual mono/stereo speaker assignment needs extensible
-                // PCM. Grow only this header, moving data backwards in bounded blocks.
-                let mut format = [0_u8; 40];
-                file.read_exact(&mut format[..16])?;
-                let mut block = [0_u8; 65536];
-                let insertion = payload + 16;
-                let mut end = length;
-                ensure!(
-                    length + 24 - 8 <= u64::from(u32::MAX),
-                    "Export exceeds RIFF size limit"
-                );
-                file.set_len(length + 24)?;
-                while end > insertion {
-                    check_cancel(cancel)?;
-                    let count = (end - insertion).min(block.len() as u64) as usize;
-                    let start = end - count as u64;
-                    file.seek(SeekFrom::Start(start))?;
-                    file.read_exact(&mut block[..count])?;
-                    file.seek(SeekFrom::Start(start + 24))?;
-                    file.write_all(&block[..count])?;
-                    end = start;
-                }
-                format[..2].copy_from_slice(&0xfffe_u16.to_le_bytes());
-                format[16..18].copy_from_slice(&22_u16.to_le_bytes());
-                format[18..20].copy_from_slice(&spec.bits_per_sample.to_le_bytes());
-                format[20..24].copy_from_slice(&mask.to_le_bytes());
-                format[24..]
-                    .copy_from_slice(&[1, 0, 0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113]);
-                file.seek(SeekFrom::Start(position + 4))?;
-                file.write_all(&40_u32.to_le_bytes())?;
-                file.write_all(&format)?;
-                file.seek(SeekFrom::Start(4))?;
-                file.write_all(&((length + 24 - 8) as u32).to_le_bytes())?;
-                return Ok(());
-            }
-            ensure!(size >= 40, "Export WAV has no extensible speaker layout");
-            let mut format = [0_u8; 40];
-            file.read_exact(&mut format)?;
-            // WAVEFORMATEX (18 bytes), valid bits (2), mask (4), subtype GUID (16).
-            const MASK_OFFSET: u64 = 20;
-            let subtype = if spec.sample_format == hound::SampleFormat::Float {
-                3
-            } else {
-                1
-            };
-            let guid = [
+impl<'a> WavWriter<'a> {
+    fn new(file: &'a mut fs::File, rate: u32, channels: u16, mask: u32, bits: u16) -> Result<Self> {
+        // 16-bit mono/stereo can use the compact PCM header if its layout is implicit.
+        let extensible = bits != 16 || !matches!(mask, 3 | 4);
+        let fmt_len = if extensible { 40_u32 } else { 16 };
+        let data_header = 20 + fmt_len as usize;
+        let header_len = 28 + fmt_len;
+        let mut header = [0; 68];
+        let block_align = channels * (bits / 8);
+        let format_tag = if extensible { 0xfffe_u16 } else { 1 };
+        header[..4].copy_from_slice(b"RIFF");
+        header[8..16].copy_from_slice(b"WAVEfmt ");
+        header[16..20].copy_from_slice(&fmt_len.to_le_bytes());
+        header[20..22].copy_from_slice(&format_tag.to_le_bytes());
+        header[22..24].copy_from_slice(&channels.to_le_bytes());
+        header[24..28].copy_from_slice(&rate.to_le_bytes());
+        header[28..32].copy_from_slice(&(rate * u32::from(block_align)).to_le_bytes());
+        header[32..34].copy_from_slice(&block_align.to_le_bytes());
+        header[34..36].copy_from_slice(&bits.to_le_bytes());
+        if extensible {
+            header[36..38].copy_from_slice(&22_u16.to_le_bytes());
+            header[38..40].copy_from_slice(&bits.to_le_bytes());
+            header[40..44].copy_from_slice(&mask.to_le_bytes());
+            // KSDATAFORMAT_SUBTYPE_PCM (1) or IEEE_FLOAT (3).
+            let subtype = if bits == 32 { 3 } else { 1 };
+            header[44..60].copy_from_slice(&[
                 subtype, 0, 0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113,
-            ];
-            ensure!(
-                u16::from_le_bytes(format[..2].try_into()?) == 0xfffe
-                    && u16::from_le_bytes(format[2..4].try_into()?) == spec.channels
-                    && u32::from_le_bytes(format[4..8].try_into()?) == spec.sample_rate
-                    && u16::from_le_bytes(format[14..16].try_into()?) == spec.bits_per_sample
-                    && u16::from_le_bytes(format[16..18].try_into()?) >= 22
-                    && u16::from_le_bytes(format[18..20].try_into()?) == spec.bits_per_sample
-                    && format[24..] == guid,
-                "Export WAV has an unexpected extensible format"
-            );
-            file.seek(SeekFrom::Start(payload + MASK_OFFSET))?;
-            file.write_all(&mask.to_le_bytes())?;
-            return Ok(());
+            ]);
         }
-        position = payload + size + (size & 1);
+        header[data_header..data_header + 4].copy_from_slice(b"data");
+        file.seek(SeekFrom::Start(u64::from(header_len)))?;
+        Ok(Self {
+            output: BufWriter::new(file),
+            header,
+            header_len,
+            data_len: 0,
+            bits,
+            noise: audio::PcmDither::default(),
+        })
     }
-    bail!("Export WAV has no fmt chunk")
+
+    fn write(&mut self, samples: &[f32]) -> Result<()> {
+        let bytes = u32::from(self.bits / 8);
+        // Reserve RIFF overhead and the possible terminal data pad before writing.
+        let max_data = (u32::MAX - (self.header_len - 8)) & !1;
+        ensure!(
+            samples.len() <= ((max_data - self.data_len) / bytes) as usize,
+            "Export exceeds the RIFF/WAVE size limit"
+        );
+        if self.bits == 32 {
+            ensure!(
+                samples.iter().all(|sample| sample.is_finite()),
+                "Export contains a non-finite sample"
+            );
+            for &sample in samples {
+                self.output.write_all(&sample.to_le_bytes())?;
+            }
+        } else {
+            audio::validate_full_scale(samples)?;
+            for &sample in samples {
+                let sample = self.noise.quantize(sample, self.bits);
+                self.output
+                    .write_all(&sample.to_le_bytes()[..bytes as usize])?;
+            }
+        }
+        self.data_len += samples.len() as u32 * bytes;
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<()> {
+        let padding = self.data_len & 1;
+        if padding != 0 {
+            self.output.write_all(&[0])?;
+        }
+        self.output.flush()?;
+        let riff_len = self.header_len - 8 + self.data_len + padding;
+        let end = self.header_len as usize;
+        self.header[4..8].copy_from_slice(&riff_len.to_le_bytes());
+        self.header[end - 4..end].copy_from_slice(&self.data_len.to_le_bytes());
+        self.output.get_mut().write_all_at(&self.header[..end], 0)?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -422,6 +372,7 @@ pub(super) fn wav_request(path: &Path, pcm_bits: u16) -> AudioExportRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anyhow::bail;
     use std::sync::atomic::Ordering;
 
     #[test]
@@ -573,6 +524,45 @@ mod tests {
                 assert_eq!(samples.is_empty(), frames == 0);
                 assert!(samples.iter().all(|sample| (sample - 0.125).abs() < 1e-5));
                 assert!(!destination.exists());
+            }
+        }
+    }
+
+    #[test]
+    fn pcm24_wav_aligns_data_without_counting_padding_as_pcm() {
+        use audio::Channel::{FrontCenter, FrontLeft, FrontRight};
+
+        let directory = tempfile::tempdir().unwrap();
+        let destination = directory.path().join("pcm24.wav");
+        let cancel = AtomicBool::new(false);
+        for layout in [
+            &[FrontCenter][..],
+            &[FrontLeft, FrontRight],
+            &[FrontLeft, FrontRight, FrontCenter],
+        ] {
+            for frames in [0, 1, 2, 48_001] {
+                let samples = vec![0.0; frames * layout.len()];
+                let request = request(&destination, 24);
+                let (temporary, _) =
+                    prepare_streaming_encoded_export(48_000, layout, &request, &cancel, |writer| {
+                        writer.write_frames(&samples)
+                    })
+                    .unwrap();
+                let bytes = fs::read(temporary.path()).unwrap();
+                let size = |offset| {
+                    u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap()) as usize
+                };
+                assert_eq!(size(4) + 8, bytes.len());
+                let data = 20 + size(16);
+                assert_eq!(&bytes[data..data + 4], b"data");
+                let pcm_bytes = samples.len() * 3;
+                assert_eq!(size(data + 4), pcm_bytes);
+                assert_eq!(bytes.len(), data + 8 + pcm_bytes + (pcm_bytes & 1));
+                if pcm_bytes & 1 != 0 {
+                    assert_eq!(bytes.last(), Some(&0));
+                }
+                let reader = hound::WavReader::open(temporary.path()).unwrap();
+                assert_eq!(reader.duration(), frames as u32);
             }
         }
     }

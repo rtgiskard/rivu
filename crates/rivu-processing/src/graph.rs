@@ -109,21 +109,21 @@ pub(super) fn prepare(
             Err(_) => {}
         }
     }
-    for (index, &id) in order.iter().enumerate() {
+    // Skip Source as a cache boundary. The suffix must contain a processing
+    // node beyond the cut; Output alone is a pass-through.
+    let last_processing = order
+        .iter()
+        .rposition(|&id| {
+            graph
+                .node(id)
+                .is_ok_and(|n| !matches!(n.kind, GraphNodeKind::Source | GraphNodeKind::Output))
+        })
+        .unwrap_or(0);
+    for &id in &order[..last_processing] {
         check_cancel(cancel)?;
         let kind = &graph.node(id)?.kind;
-        if mode == GraphExecutionMode::Auto {
-            if matches!(kind, GraphNodeKind::Source) {
-                continue;
-            }
-            let useful_suffix = order[index + 1..].iter().any(|&id| {
-                graph
-                    .node(id)
-                    .is_ok_and(|n| !matches!(n.kind, GraphNodeKind::Source | GraphNodeKind::Output))
-            });
-            if !useful_suffix {
-                continue;
-            }
+        if matches!(kind, GraphNodeKind::Source) {
+            continue;
         }
         for port in 0..kind.outputs() {
             let boundary = GraphPort {

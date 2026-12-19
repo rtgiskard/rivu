@@ -2552,6 +2552,20 @@ fn graph_cached_fir_boundary_matches_uncut_causal_graph() {
 }
 
 #[test]
+fn explicit_hybrid_without_a_cut_fails_before_audition() {
+    let (_directory, mut core, _) = processing_fixture();
+    let id = core
+        .run_graph_output(1, GraphExecutionMode::Hybrid)
+        .unwrap();
+    complete(&mut core);
+    core.assert_processing_phase(id, ProcessingPhase::Failed);
+    let status = core.processing_status(id).unwrap();
+    assert_eq!(status.settings.graph_mode, None);
+    assert!(status.graph_outputs.is_empty());
+    assert!(core.processing.audition_projection().is_none());
+}
+
+#[test]
 fn hybrid_prefix_failure_preserves_prepared_suffix() {
     let (_directory, mut core, _) = processing_fixture();
     edit_preferences(&mut core, |config| {
@@ -2573,6 +2587,7 @@ fn hybrid_prefix_failure_preserves_prepared_suffix() {
             },
         });
         graph.edges = chain_edges(&[1, 3, 2]);
+        insert_half_gain(graph);
     });
     core.run_graph_output(1, GraphExecutionMode::Hybrid)
         .unwrap();
@@ -2589,6 +2604,7 @@ fn hybrid_prefix_failure_preserves_prepared_suffix() {
             .phase
     };
     assert_eq!(phase(3), ProcessingPhase::Failed);
+    assert_eq!(phase(4), ProcessingPhase::Complete);
     assert_eq!(phase(2), ProcessingPhase::Complete);
 }
 
@@ -3076,6 +3092,10 @@ fn auto_graph_prepares_off_thread_and_opens_stopped_source_paused() {
 #[test]
 fn graph_audition_failure_keeps_retained_output_and_failed_operation_receipt() {
     let (directory, mut core, _) = processing_fixture();
+    edit_preferences(&mut core, |config| {
+        insert_half_gain(&mut config.processing_graph);
+        insert_half_gain(&mut config.processing_graph);
+    });
     let (receiver, _idle_commands) = prefilled_audio(&mut core, 64, 0);
     core.run_graph_output(1, GraphExecutionMode::Hybrid)
         .unwrap();
@@ -4090,6 +4110,12 @@ fn playback_bypass_revokes_prepared_graph_selection_without_cancelling_job() {
         GraphExecutionMode::Offline,
     ] {
         let (_directory, mut core, expected) = processing_fixture();
+        if mode == GraphExecutionMode::Hybrid {
+            edit_preferences(&mut core, |config| {
+                insert_half_gain(&mut config.processing_graph);
+                insert_half_gain(&mut config.processing_graph);
+            });
+        }
         let _commands = recording_audio(&mut core);
         core.run_graph_output(1, mode).unwrap();
         let event = completion(&mut core);
