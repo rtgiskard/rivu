@@ -126,6 +126,30 @@ fn both_deletion_selections_report_only_real_history_membership() {
 }
 
 #[test]
+fn favorite_scope_overflow_still_updates_tracks_and_reports_queue_impact() {
+    let store = Store::open(Path::new(":memory:")).unwrap();
+    let count = rivu_protocol::model::MAX_METADATA_SCOPES as i64 + 1;
+    store
+        .conn
+        .execute(
+            "WITH RECURSIVE ids(id) AS (VALUES(1) UNION ALL SELECT id+1 FROM ids WHERE id<?1)
+         INSERT INTO tracks(id,path) SELECT id,CAST(id AS TEXT) FROM ids",
+            [count],
+        )
+        .unwrap();
+    store.enqueue_tracks(&[count]).unwrap();
+    let ids = (1..=count).collect::<Vec<_>>();
+    let impact = store.set_favorite(&ids, true).unwrap();
+    assert!(impact.changed && impact.queue && impact.tracks.is_none());
+    assert!(store.track(count).unwrap().unwrap().favorite);
+    let unchanged = store.set_favorite(&ids, true).unwrap();
+    assert!(!unchanged.changed && !unchanged.queue);
+    assert_eq!(unchanged.tracks, Some(Vec::new()));
+    assert_eq!(unchanged.playlists, Some(Vec::new()));
+    assert!(store.set_favorite(&[count, count + 1], true).is_err());
+}
+
+#[test]
 fn deletion_metadata_track_scopes_are_bounded_without_losing_deletions() {
     let bound = rivu_protocol::model::MAX_METADATA_SCOPES;
     for missing in [false, true] {

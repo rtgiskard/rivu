@@ -59,7 +59,6 @@ macro_rules! search_filter {
 pub(super) use search_filter;
 
 const TRACK_SEARCH_FILTER: &str = concat!(
-    "WHERE ",
     search_filter!("tracks", "?1", "tracks.path"),
     " AND (?2 IS NULL OR tracks.favorite=?2) AND (?3 IS NULL OR tracks.missing=?3)"
 );
@@ -143,7 +142,11 @@ fn unique_root_prefixes(roots: &[PathBuf]) -> Result<(Vec<String>, Vec<usize>)> 
 }
 
 pub(super) fn other_root_prefixes(roots: &[PathBuf]) -> Result<Vec<String>> {
-    crate::library::normalize_roots(roots)?
+    other_root_prefixes_normalized(&crate::library::normalize_roots(roots)?)
+}
+
+pub(super) fn other_root_prefixes_normalized(roots: &[PathBuf]) -> Result<Vec<String>> {
+    roots
         .iter()
         .map(|root| {
             let root = root.to_str().context("Library root path is not UTF-8")?;
@@ -202,7 +205,7 @@ impl FlatLibraryPage<'_> {
             "LIMIT ?4 OFFSET ?5"
         };
         let mut statement = conn.prepare_cached(&format!(
-            "SELECT {LIBRARY_ROW_COLUMNS} FROM tracks {TRACK_SEARCH_FILTER}{scope} ORDER BY {order} {bounds}"
+            "SELECT {LIBRARY_ROW_COLUMNS} FROM tracks WHERE {TRACK_SEARCH_FILTER}{scope} ORDER BY {order} {bounds}"
         ))?;
         let limit = self.limit.min(rivu_protocol::model::MAX_QUERY_ROWS) as i64;
         let offset = self.offset.min(i64::MAX as usize) as i64;
@@ -417,7 +420,7 @@ impl Store {
                 Ok(self
                     .conn
                     .prepare_cached(&format!(
-                        "SELECT COUNT(*) FROM tracks {TRACK_SEARCH_FILTER}{OTHER_SCOPE}"
+                        "SELECT COUNT(*) FROM tracks WHERE {TRACK_SEARCH_FILTER}{OTHER_SCOPE}"
                     ))?
                     .query_row(params![query, favorite, missing, roots], |row| {
                         row.get::<_, i64>(0)
@@ -437,34 +440,25 @@ impl Store {
     ) -> Result<rivu_protocol::model::LibraryLocateResult> {
         use rivu_protocol::model::{LibraryLocateResult, LibraryLocation};
         let roots = serde_json::to_string(&other_root_prefixes(roots)?)?;
-        let exists = self
-            .conn
-            .prepare_cached("SELECT EXISTS(SELECT 1 FROM tracks WHERE id=?1)")?
-            .query_row([track_id], |row| row.get::<_, bool>(0))?;
-        if !exists {
-            return Ok(LibraryLocateResult::Unavailable);
-        }
-        let in_scope = self
-            .conn
-            .prepare_cached(&format!(
-                "SELECT EXISTS(SELECT 1 FROM tracks WHERE id=?1{})",
-                OTHER_SCOPE.replace("?4", "?2")
-            ))?
-            .query_row(params![track_id, roots], |row| row.get::<_, bool>(0))?;
-        if !in_scope {
-            return Ok(LibraryLocateResult::OutsideRoot);
-        }
         let query = search_query(query);
-        let matches = self
+        // CASE skips text matching for tracks under a library root. A NULL
+        // result is distinct from an absent track and from a filter miss.
+        let status = self
             .conn
             .prepare_cached(&format!(
-                "SELECT EXISTS(SELECT 1 FROM tracks {TRACK_SEARCH_FILTER} AND id=?4)"
+                "SELECT CASE WHEN TRUE{OTHER_SCOPE}
+                    THEN CASE WHEN {TRACK_SEARCH_FILTER} THEN 1 ELSE 0 END
+                 END FROM tracks WHERE id=?5"
             ))?
-            .query_row(params![query, favorite, missing, track_id], |row| {
-                row.get::<_, bool>(0)
-            })?;
-        if !matches {
-            return Ok(LibraryLocateResult::Filtered);
+            .query_row(params![query, favorite, missing, roots, track_id], |row| {
+                row.get::<_, Option<bool>>(0)
+            })
+            .optional()?;
+        match status {
+            None => return Ok(LibraryLocateResult::Unavailable),
+            Some(None) => return Ok(LibraryLocateResult::OutsideRoot),
+            Some(Some(false)) => return Ok(LibraryLocateResult::Filtered),
+            Some(Some(true)) => {}
         }
         let (offset, total) = self.flat_library_rank(
             OTHER_SCOPE,
@@ -577,10 +571,14 @@ impl Store {
         let tx = self.conn.unchecked_transaction()?;
         let encoded_ids = self.validated_track_ids(ids)?;
         let mut impact = favorite_metadata(&tx, &encoded_ids, Some(favorite))?;
-        let updated = tx.execute(
-            "UPDATE tracks SET favorite=?1 WHERE favorite<>?1 AND id IN (SELECT value FROM json_each(?2))",
-            params![favorite, encoded_ids],
-        )?;
+        let updated = if impact.tracks.as_ref().is_some_and(Vec::is_empty) {
+            0
+        } else {
+            tx.execute(
+                "UPDATE tracks SET favorite=?1 WHERE favorite<>?1 AND id IN (SELECT value FROM json_each(?2))",
+                params![favorite, encoded_ids],
+            )?
+        };
         tx.commit()?;
         if updated != 0 {
             let mut cache = self.track_cache.borrow_mut();
@@ -713,7 +711,7 @@ impl Store {
         let matches = self
             .conn
             .prepare_cached(&format!(
-                "SELECT EXISTS(SELECT 1 FROM tracks {TRACK_SEARCH_FILTER} AND id=?4)"
+                "SELECT EXISTS(SELECT 1 FROM tracks WHERE {TRACK_SEARCH_FILTER} AND id=?4)"
             ))?
             .query_row(params![query, favorite, missing, track_id], |row| {
                 row.get::<_, bool>(0)
@@ -747,7 +745,7 @@ impl Store {
         });
         let hint = directory_sources_hint(query.as_deref(), favorite, missing);
         let sql = format!(
-            "WITH sources AS{hint} (SELECT id,path,substr(path,length(?4)+1) AS rest FROM tracks {TRACK_SEARCH_FILTER}{scope}),
+            "WITH sources AS{hint} (SELECT id,path,substr(path,length(?4)+1) AS rest FROM tracks WHERE {TRACK_SEARCH_FILTER}{scope}),
              children AS {DIRECTORY_CHILDREN},
              target AS (SELECT CASE WHEN ?5 IS NULL THEN 1 ELSE 0 END AS kind,
                                COALESCE(?5,(SELECT path FROM tracks WHERE id=?6)) AS child)
@@ -801,7 +799,7 @@ impl Store {
         };
         Ok(self.conn.prepare_cached(&format!(
             "WITH target AS MATERIALIZED (SELECT id,play_count,album,disc_number,track_number,title FROM tracks WHERE id=?5)
-             SELECT COUNT(*) FILTER (WHERE {precedes}),COUNT(*) FROM target AS t CROSS JOIN tracks {TRACK_SEARCH_FILTER}{scope}"
+             SELECT COUNT(*) FILTER (WHERE {precedes}),COUNT(*) FROM target AS t CROSS JOIN tracks WHERE {TRACK_SEARCH_FILTER}{scope}"
         ))?.query_row(bindings, |row| Ok((row.get::<_, i64>(0)? as usize, row.get::<_, i64>(1)? as usize)))?)
     }
 
@@ -990,9 +988,9 @@ impl Store {
                     self.conn.prepare_cached("SELECT COUNT(*) FROM tracks WHERE path>=?1 AND path<(rtrim(?1,'/')||'0')")?.query_row([prefix],
                     |row| row.get::<_, i64>(0),)?
                 }
-                Some(prefix) => self.conn.prepare_cached(&format!("SELECT COUNT(*) FROM tracks {TRACK_SEARCH_FILTER}{DIRECTORY_SCOPE}"))?.query_row(params![query, favorite, missing, prefix],
+                Some(prefix) => self.conn.prepare_cached(&format!("SELECT COUNT(*) FROM tracks WHERE {TRACK_SEARCH_FILTER}{DIRECTORY_SCOPE}"))?.query_row(params![query, favorite, missing, prefix],
                 |row| row.get::<_, i64>(0),)?,
-                None => self.conn.prepare_cached(&format!("SELECT COUNT(*) FROM tracks {TRACK_SEARCH_FILTER}"))?.query_row(params![query, favorite, missing],
+                None => self.conn.prepare_cached(&format!("SELECT COUNT(*) FROM tracks WHERE {TRACK_SEARCH_FILTER}"))?.query_row(params![query, favorite, missing],
                 |row| row.get::<_, i64>(0),)?,
             } as usize)
         })
@@ -1044,7 +1042,7 @@ impl Store {
         // joins track payloads. The exact scalar total survives page changes.
         let hint = directory_sources_hint(query.as_deref(), favorite, missing);
         let children = format!(
-            "WITH sources AS{hint} (SELECT id,path,substr(path,length(?4)+1) AS rest FROM tracks {TRACK_SEARCH_FILTER}{scope}), children AS {DIRECTORY_CHILDREN}"
+            "WITH sources AS{hint} (SELECT id,path,substr(path,length(?4)+1) AS rest FROM tracks WHERE {TRACK_SEARCH_FILTER}{scope}), children AS {DIRECTORY_CHILDREN}"
         );
         let total = self.cached_count(
             super::CountDomain::Directory,
@@ -1061,7 +1059,7 @@ impl Store {
                     .conn
                     .prepare_cached(&format!(
                         "WITH sources AS (
-                            SELECT substr(path,length(?4)+1) AS rest FROM tracks {TRACK_SEARCH_FILTER}{scope}
+                            SELECT substr(path,length(?4)+1) AS rest FROM tracks WHERE {TRACK_SEARCH_FILTER}{scope}
                          ), classified AS (
                             SELECT rest,instr(rest,'/') AS slash FROM sources
                          ) SELECT COUNT(*) FILTER (WHERE slash=0)
@@ -1179,11 +1177,11 @@ impl Store {
         let pattern = search_query(query);
         let mut stmt = if after.is_some() {
             self.conn.prepare_cached(&format!(
-                "SELECT {TRACK_COLUMNS} FROM tracks {TRACK_SEARCH_FILTER} AND tracks.id>?4 ORDER BY tracks.id LIMIT ?5"
+                "SELECT {TRACK_COLUMNS} FROM tracks WHERE {TRACK_SEARCH_FILTER} AND tracks.id>?4 ORDER BY tracks.id LIMIT ?5"
             ))?
         } else {
             self.conn.prepare_cached(&format!(
-                "SELECT {TRACK_COLUMNS} FROM tracks {TRACK_SEARCH_FILTER} ORDER BY tracks.id LIMIT ?4"
+                "SELECT {TRACK_COLUMNS} FROM tracks WHERE {TRACK_SEARCH_FILTER} ORDER BY tracks.id LIMIT ?4"
             ))?
         };
         let mut db_rows = if let Some(after) = after {
@@ -1699,8 +1697,14 @@ fn favorite_metadata(
         "SELECT id FROM tracks WHERE id IN (SELECT value FROM json_each(?1)) AND (?2 IS NULL OR favorite<>?2)",
         params![encoded_ids, favorite],
     )?;
+    if tracks.as_ref().is_some_and(Vec::is_empty) {
+        return Ok(FavoriteImpact {
+            tracks,
+            playlists: Some(Vec::new()),
+            ..Default::default()
+        });
+    }
     let playlists = match &tracks {
-        Some(ids) if ids.is_empty() => Some(Vec::new()),
         Some(_) => bounded_metadata_ids(
             conn,
             "SELECT DISTINCT p.playlist_id FROM tracks AS t JOIN playlist_entries AS p ON p.track_id=t.id WHERE p.playlist_id>0 AND t.id IN (SELECT value FROM json_each(?1)) AND (?2 IS NULL OR t.favorite<>?2)",

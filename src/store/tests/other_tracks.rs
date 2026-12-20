@@ -134,7 +134,7 @@ fn other_filters_sort_exact_pages_locations_and_source_paths_agree() {
     );
     assert_eq!(
         store
-            .other_tracks_location(&roots, 1, None, None, None, LibrarySort::Id)
+            .other_tracks_location(&roots, 1, Some("no match"), None, None, LibrarySort::Id)
             .unwrap(),
         LibraryLocateResult::OutsideRoot
     );
@@ -165,6 +165,37 @@ fn other_filters_sort_exact_pages_locations_and_source_paths_agree() {
             .total,
         7
     );
+}
+
+#[test]
+fn locating_without_search_skips_text_expansion() {
+    let store = fixture();
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let observed = calls.clone();
+    store
+        .conn
+        .create_scalar_function(
+            "lower",
+            1,
+            rusqlite::functions::FunctionFlags::SQLITE_UTF8,
+            move |ctx| {
+                observed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Ok(ctx.get::<String>(0)?.to_lowercase())
+            },
+        )
+        .unwrap();
+    let roots = [PathBuf::from("/music")];
+    let locate = |id, query| {
+        store
+            .other_tracks_location(&roots, id, query, Some(true), None, LibrarySort::Id)
+            .unwrap()
+    };
+    assert_eq!(locate(4, None), LibraryLocateResult::Filtered);
+    assert_eq!(locate(1, Some("needle")), LibraryLocateResult::OutsideRoot);
+    assert!(matches!(locate(3, None), LibraryLocateResult::Located(_)));
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0);
+    assert_eq!(locate(3, Some("absent")), LibraryLocateResult::Filtered);
+    assert!(calls.load(std::sync::atomic::Ordering::Relaxed) > 0);
 }
 
 #[test]

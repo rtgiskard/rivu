@@ -227,9 +227,11 @@ fn save_scan(
     let save_started = Instant::now();
     saved.commits.library = CatalogCommit::Pending;
     let applied = match other_roots {
-        Some(roots) => {
-            store.apply_other_tracks_check_observing(&mut result, &roots, saved.observed_track_id)
-        }
+        Some(roots) => store.apply_other_tracks_check_observing_normalized(
+            &mut result,
+            &roots,
+            saved.observed_track_id,
+        ),
         None if scan.mode.is_import() => {
             store.apply_playlist_import_scan_observing(&result, saved.observed_track_id)
         }

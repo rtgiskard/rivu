@@ -692,10 +692,11 @@ impl Store {
         result: &mut ScanResult,
         library_roots: &[PathBuf],
     ) -> Result<CatalogChanges> {
-        self.apply_other_tracks_check_observing(result, library_roots, None)
+        let roots = crate::library::normalize_roots(library_roots)?;
+        self.apply_other_tracks_check_observing_normalized(result, &roots, None)
     }
 
-    pub(crate) fn apply_other_tracks_check_observing(
+    pub(crate) fn apply_other_tracks_check_observing_normalized(
         &self,
         result: &mut ScanResult,
         library_roots: &[PathBuf],
@@ -717,7 +718,9 @@ impl Store {
         result.segments.clear();
         let mut ordinary = vec![false; records.len()];
         if let Some(encoded) = encoded {
-            let roots = serde_json::to_string(&super::tracks::other_root_prefixes(library_roots)?)?;
+            let roots = serde_json::to_string(&super::tracks::other_root_prefixes_normalized(
+                library_roots,
+            )?)?;
             let source_indices: HashMap<&Path, usize> = records
                 .iter()
                 .enumerate()
