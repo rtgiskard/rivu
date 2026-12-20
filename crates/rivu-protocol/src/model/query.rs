@@ -399,10 +399,7 @@ impl Query {
             | Self::QueueIdentityPage { query, .. }
             | Self::QueueIdentityBatch { query, .. }
             | Self::QueueEntryLocations { query, .. } => {
-                stamp.queue_structure = revisions.queue_structure;
-                if query.is_some() {
-                    stamp.queue_filter = revisions.queue_filter;
-                }
+                stamp = Self::queue_identity_stamp(query.is_some(), revisions).revisions;
                 if matches!(
                     self,
                     Self::QueuePage { limit: 1.., .. } | Self::QueueBatch { .. }
@@ -444,6 +441,24 @@ impl Query {
                 }
                 _ => QueryStampKind::Rows,
             },
+        }
+    }
+
+    /// Identity pages, batches and locations share the same queue coordinates.
+    pub fn queue_identity_stamp(
+        filtered: bool,
+        revisions: crate::response::QueryRevisions,
+    ) -> QueryStamp {
+        let mut stamp = crate::response::QueryRevisions {
+            queue_structure: revisions.queue_structure,
+            ..Default::default()
+        };
+        if filtered {
+            stamp.queue_filter = revisions.queue_filter;
+        }
+        QueryStamp {
+            revisions: stamp,
+            kind: QueryStampKind::Rows,
         }
     }
 

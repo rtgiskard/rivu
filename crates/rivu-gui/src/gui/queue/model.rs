@@ -2,7 +2,7 @@ use crate::gui::{coordination::manual_actions::ManualIntentId, occurrence_select
 pub(in crate::gui) use rivu_protocol::model::QueueIdentity;
 use rivu_protocol::query_tracking::{QuerySubmission, QueryTracker};
 use rivu_protocol::{
-    model::{Query, QueryStamp, QueueRow},
+    model::{Query, QueryIdentity, QueryStamp, QueueRow},
     response::{QueryError, QueryRevisions, ViewResponse},
 };
 use std::{collections::HashMap, ops::Range, time::Instant};
@@ -328,7 +328,7 @@ impl QueueBrowser {
         }
         self.manual = Some(intent);
         self.navigation = Some(row.offset);
-        let stamp = self.selection_query().stamp(revisions);
+        let stamp = Query::queue_identity_stamp(self.query.is_some(), revisions);
         let generation = self.projection.generation();
         if shift && self.anchor.is_some() {
             self.busy = true;
@@ -372,7 +372,7 @@ impl QueueBrowser {
         self.pending = Some(QueueJob {
             intent,
             generation: self.projection.generation(),
-            stamp: self.selection_query().stamp(revisions),
+            stamp: Query::queue_identity_stamp(self.query.is_some(), revisions),
             target: QueueTarget::Offset(offset),
             anchor: self.anchor,
             shift: false,
@@ -411,8 +411,11 @@ impl QueueBrowser {
         }
     }
     pub(super) fn current(&self, generation: u64, stamp: QueryStamp) -> bool {
-        self.projection
-            .accepts(&self.selection_query(), generation, stamp.revisions())
+        self.projection.accepts_stamp(
+            QueryIdentity::QueueIdentityPage(&self.query),
+            generation,
+            stamp,
+        )
     }
     pub(super) fn sync(&mut self, revisions: QueryRevisions, total: usize, now: Instant) -> bool {
         let query = self.query();
@@ -544,10 +547,11 @@ impl QueueBrowser {
         job: &QueueReconcileJob,
         revisions: QueryRevisions,
     ) -> bool {
-        let query = self.reconcile_query();
-        self.reconcile_projection
-            .accepts(&query, job.generation, revisions)
-            && query.stamp(revisions) == job.stamp
+        self.reconcile_projection.accepts_stamp(
+            QueryIdentity::QueueEntryLocations(&[], &self.query),
+            job.generation,
+            job.stamp,
+        ) && Query::queue_identity_stamp(self.query.is_some(), revisions) == job.stamp
     }
     pub(super) fn finish_reconcile(
         &mut self,

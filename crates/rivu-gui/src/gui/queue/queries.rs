@@ -291,7 +291,6 @@ impl Queue {
         let handle = self.context.handle().clone();
         let i18n = std::sync::Arc::clone(&self.context.i18n);
         let ticket = self.model.reconcile_projection.ticket();
-        let projection = self.model.reconcile_query();
         cx.spawn(async move |this, cx| {
             let result: Result<Option<Vec<QueueIdentity>>, String> = async {
                 let mut selected = Vec::with_capacity(job.ids.len());
@@ -349,13 +348,13 @@ impl Queue {
                     ) {
                         return Ok(None);
                     }
-                    if matches!(&response.result, Ok(ViewResponse::QueueEntryLocations(_)))
-                        && projection.stamp(response.revisions) != job.stamp
-                    {
-                        return Ok(None);
-                    }
                     match response.result {
                         Ok(ViewResponse::QueueEntryLocations(rows)) => {
+                            if Query::queue_identity_stamp(job.query.is_some(), response.revisions)
+                                != job.stamp
+                            {
+                                return Ok(None);
+                            }
                             selected.extend(rows);
                         }
                         Err(error) => return Err(error.to_string()),
@@ -486,11 +485,11 @@ impl Queue {
     }
 
     pub(in crate::gui) fn queue_commit_valid(&self, commit: &QueueCommit) -> bool {
-        self.model
-            .selection_query()
-            .stamp(self.state.query_revisions(None))
-            == commit.stamp
-            && self.model.current(commit.generation, commit.stamp)
+        self.model.current(commit.generation, commit.stamp)
+            && Query::queue_identity_stamp(
+                self.model.query.is_some(),
+                self.state.query_revisions(None),
+            ) == commit.stamp
     }
 
     pub(in crate::gui) fn commit_queue_selection(
@@ -575,7 +574,7 @@ impl Queue {
     ) {
         self.refresh(cx);
         if self.queue_job_current(job)
-            && self.model.selection_query().stamp(response.revisions) == job.stamp
+            && Query::queue_identity_stamp(job.query.is_some(), response.revisions) == job.stamp
             && let Err(error) = response.result
         {
             let error = error.to_string();
@@ -588,12 +587,9 @@ impl Queue {
 
     fn queue_job_current(&self, job: &QueueJob) -> bool {
         self.model.manual == Some(job.intent)
-            && self
-                .model
-                .selection_query()
-                .stamp(self.state.query_revisions(None))
-                == job.stamp
             && self.model.current(job.generation, job.stamp)
+            && Query::queue_identity_stamp(job.query.is_some(), self.state.query_revisions(None))
+                == job.stamp
     }
 
     pub(in crate::gui) fn dispatch_queue_selection(&mut self, cx: &mut Context<Self>) {
@@ -607,7 +603,6 @@ impl Queue {
         let handle = self.context.handle().clone();
         let i18n = std::sync::Arc::clone(&self.context.i18n);
         let ticket = self.model.projection.ticket();
-        let projection = self.model.selection_query();
         cx.spawn(async move |this, cx| {
             let result: Result<Option<QueueCommit>, String> = async {
                 if !this
@@ -654,16 +649,16 @@ impl Queue {
                         ) {
                             return Ok(None);
                         }
-                        if matches!(&response.result, Ok(ViewResponse::QueueIdentityPage(_)))
-                            && projection.stamp(response.revisions) != job.stamp
-                        {
-                            return Ok(None);
-                        }
                         let ViewResponse::QueueIdentityPage(page) =
                             response.result.map_err(|error| error.to_string())?
                         else {
                             return Err(i18n.text("gl-queue-selection-response").into());
                         };
+                        if Query::queue_identity_stamp(job.query.is_some(), response.revisions)
+                            != job.stamp
+                        {
+                            return Ok(None);
+                        }
                         let Some(row) = page.rows.first().filter(|row| row.offset == offset) else {
                             return Err(i18n.text("gl-queue-changed").into());
                         };
@@ -729,7 +724,8 @@ impl Queue {
                             return Ok(None);
                         }
                         if response.result.is_ok()
-                            && projection.stamp(response.revisions) != job.stamp
+                            && Query::queue_identity_stamp(job.query.is_some(), response.revisions)
+                                != job.stamp
                         {
                             return Ok(None);
                         }

@@ -170,6 +170,21 @@ impl QueryTracker {
                 .is_some_and(|query| self.stamp == Some(query.stamp(revisions)))
     }
 
+    /// Check a borrowed identity and its captured stamp without rebuilding a request.
+    pub fn accepts_stamp(
+        &self,
+        identity: crate::model::QueryIdentity<'_>,
+        generation: u64,
+        stamp: crate::model::QueryStamp,
+    ) -> bool {
+        generation == self.generation()
+            && self.stamp == Some(stamp)
+            && self
+                .identity
+                .as_ref()
+                .is_some_and(|query| query.identity() == identity)
+    }
+
     pub fn generation(&self) -> u64 {
         self.generation.generation()
     }
@@ -199,9 +214,7 @@ impl QueryTracker {
         generation: u64,
         revisions: crate::response::QueryRevisions,
     ) -> bool {
-        self.generation.generation() == generation
-            && self.matches_identity(query)
-            && self.stamp == Some(query.stamp(revisions))
+        self.accepts_stamp(query.identity(), generation, query.stamp(revisions))
     }
 }
 
@@ -412,6 +425,55 @@ mod tests {
         assert!(!tracker.accepts_submission(unchanged, relevant_change));
         assert!(!tracker.accepts_submission(refreshed, revisions));
         assert!(tracker.accepts_submission(refreshed, relevant_change));
+    }
+
+    #[test]
+    fn queue_selection_rejects_foreign_filters_stale_generations_and_changed_ranks() {
+        use crate::{
+            model::{Query, QueryIdentity},
+            response::QueryRevisions,
+        };
+        let mut tracker = QueryTracker::default();
+        let filter = Some("song".to_owned());
+        let query = Query::QueueIdentityPage {
+            query: filter.clone(),
+            offset: 0,
+            limit: 1,
+        };
+        let revisions = QueryRevisions {
+            queue_structure: 3,
+            queue_filter: 5,
+            ..Default::default()
+        };
+        tracker.sync(&query, revisions);
+        let generation = tracker.generation();
+        let stamp = query.stamp(revisions);
+        let identity = QueryIdentity::QueueIdentityPage(&filter);
+        assert!(tracker.accepts_stamp(identity, generation, stamp));
+        assert!(!tracker.accepts_stamp(
+            QueryIdentity::QueueEntryLocations(&[], &filter),
+            generation,
+            stamp
+        ));
+        assert!(!tracker.accepts_stamp(
+            QueryIdentity::QueueIdentityPage(&Some("live".into())),
+            generation,
+            stamp
+        ));
+        for changed in [
+            QueryRevisions {
+                queue_filter: 6,
+                ..revisions
+            },
+            QueryRevisions {
+                queue_structure: 4,
+                ..revisions
+            },
+        ] {
+            assert!(!tracker.accepts_stamp(identity, generation, query.stamp(changed)));
+        }
+        tracker.cancel();
+        assert!(!tracker.accepts_stamp(identity, generation, stamp));
     }
 
     #[test]
