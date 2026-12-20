@@ -26,6 +26,7 @@ use std::{
 
 const GROUP_PAGE: usize = 12;
 const MEMBER_PAGE: usize = 8;
+const DUPLICATE_DEBOUNCE: Duration = Duration::from_millis(80);
 
 #[derive(PartialEq)]
 struct Member {
@@ -973,9 +974,7 @@ impl Duplicates {
         };
         let handle = self.context.handle().clone();
         cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(80))
-                .await;
+            cx.background_executor().timer(DUPLICATE_DEBOUNCE).await;
             if !this
                 .update(cx, |this, cx| {
                     let current = this.duplicate_review.accepts_groups(
@@ -1073,9 +1072,7 @@ impl Duplicates {
         };
         let handle = self.context.handle().clone();
         cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(80))
-                .await;
+            cx.background_executor().timer(DUPLICATE_DEBOUNCE).await;
             if !this
                 .update(cx, |this, cx| {
                     let current = this.duplicate_review.accepts_members(

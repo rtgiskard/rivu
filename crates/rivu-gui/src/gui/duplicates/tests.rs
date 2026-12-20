@@ -349,6 +349,47 @@ fn timeout_response() -> QueryResponse {
     }
 }
 
+#[gpui::test]
+fn superseded_review_reads_handoff_during_debounce_but_stop_on_dismiss(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui::AppContext as _;
+
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = crate::test_support::CoreRuntime::start_quiet(directory.path());
+    let context = super::FeatureContext::for_test(runtime.handle.clone());
+    let owner = cx.new(|cx| super::Duplicates::new(context, cx));
+    owner.update(cx, |this, cx| {
+        this.open(cx);
+        this.request_duplicate_members("first".into(), 0, cx);
+    });
+    cx.run_until_parked();
+    owner.update(cx, |this, cx| {
+        this.request_duplicate_groups(12, cx);
+        this.request_duplicate_members("next".into(), 0, cx);
+        let review = &this.duplicate_review;
+        assert!(review.groups_dirty && review.members_dirty);
+    });
+    cx.executor().advance_clock(super::DUPLICATE_DEBOUNCE);
+    cx.run_until_parked();
+    owner.update(cx, |this, cx| {
+        let review = &this.duplicate_review;
+        assert_eq!(review.groups_offset, 12);
+        assert_eq!(review.fingerprint.as_deref(), Some("next"));
+        assert!(review.groups_loading && !review.groups_dirty);
+        assert!(review.members_loading && !review.members_dirty);
+        this.dismiss(cx);
+    });
+    cx.executor().advance_clock(super::DUPLICATE_DEBOUNCE);
+    cx.run_until_parked();
+    owner.update(cx, |this, _| {
+        let review = &this.duplicate_review;
+        assert!(!review.groups_pending && !review.members_pending);
+        assert!(!review.groups_loading && !review.members_loading);
+        assert!(review.visible_feedback().is_none());
+    });
+}
+
 #[test]
 fn duplicate_timeout_stops_loading_without_releasing_either_read_gate() {
     let revisions = QueryRevisions {
