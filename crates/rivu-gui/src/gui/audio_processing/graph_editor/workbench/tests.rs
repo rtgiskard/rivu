@@ -336,7 +336,7 @@ impl Render for WorkspaceWindow {
 }
 
 #[gpui::test]
-fn double_click_shows_node_settings_in_both_workbench_layouts(cx: &mut TestAppContext) {
+fn double_click_opens_node_settings_and_narrow_layout_can_return(cx: &mut TestAppContext) {
     let (_directory, _runtime, owner, _, _, _) = fixture(cx, false);
     let handle = cx
         .open_window(size(px(900.), px(1200.)), |_, _| {
@@ -356,6 +356,7 @@ fn double_click_shows_node_settings_in_both_workbench_layouts(cx: &mut TestAppCo
         let bounds = |cx: &mut TestAppContext, selector| {
             VisualTestContext::from_window(handle, cx).debug_bounds(selector)
         };
+        assert_eq!(bounds(cx, "workbench-back-7").is_some(), !wide);
         let port = bounds(cx, "graph-port-7-4-false-0").unwrap();
         let position = point(port.center().x, port.origin.y - px(2.));
         let port = point(port.center().x, port.origin.y + px(2.));
@@ -410,6 +411,14 @@ fn double_click_shows_node_settings_in_both_workbench_layouts(cx: &mut TestAppCo
             assert_eq!(bounds(cx, "graph-delete-7").is_some(), opens);
         }
         assert_eq!(bounds(cx, "graph-card-7-4").is_some(), wide);
+        if !wide {
+            let back = bounds(cx, "workbench-back-7").unwrap().center();
+            cx.update_window(handle, |_, window, cx| click(window, cx, back))
+                .unwrap();
+            draw(cx, handle);
+            assert!(bounds(cx, "graph-card-7-4").is_some());
+            assert!(bounds(cx, "graph-delete-7").is_none());
+        }
     }
 }
 

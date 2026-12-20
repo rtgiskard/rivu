@@ -295,6 +295,7 @@ impl AudioProcessing {
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = rivu_ui::theme::palette(cx);
+        let surface = crate::gui::appearance::material::surface(cx);
         let busy = self.graph_busy();
         let drafts = self.graph_dirty_count(cx) > 0;
         let target = self.workbench_input(panel);
@@ -329,7 +330,7 @@ impl AudioProcessing {
                     glyph,
                     self.tr(label),
                 )
-                .surface(crate::gui::appearance::material::surface(cx))
+                .surface(surface)
                 .enabled(!busy && !empty && !drafts)
                 .build(
                     IconButtonStyle::Quiet,
@@ -355,7 +356,7 @@ impl AudioProcessing {
                     "󰘖",
                     self.tr("processing-workspace-fit"),
                 )
-                .surface(crate::gui::appearance::material::surface(cx))
+                .surface(surface)
                 .build(IconButtonStyle::Quiet, IconButtonDensity::Compact, cx, {
                     let target = target.clone();
                     move |this, _, cx| {
@@ -371,7 +372,7 @@ impl AudioProcessing {
                     "",
                     self.tr("processing-workspace-locate"),
                 )
-                .surface(crate::gui::appearance::material::surface(cx))
+                .surface(surface)
                 .enabled(selected)
                 .build(IconButtonStyle::Quiet, IconButtonDensity::Compact, cx, {
                     let target = target.clone();
@@ -390,7 +391,7 @@ impl AudioProcessing {
                     "󰑐",
                     self.tr("processing-graph-reset-view"),
                 )
-                .surface(crate::gui::appearance::material::surface(cx))
+                .surface(surface)
                 .build(IconButtonStyle::Quiet, IconButtonDensity::Compact, cx, {
                     let target = target.clone();
                     move |this, _, cx| {
@@ -402,15 +403,6 @@ impl AudioProcessing {
                         cx.notify();
                     }
                 }),
-            )
-            .child(
-                rivu_ui::icon("", cx)
-                    .id(("graph-workspace-help", panel))
-                    .opacity(0.6)
-                    .hover(|style| style.opacity(1.))
-                    .tooltip(rivu_ui::text_tooltip(
-                        self.tr("processing-graph-editor-help"),
-                    )),
             );
         let mut inspection = row()
             .flex_shrink_0()
@@ -423,7 +415,7 @@ impl AudioProcessing {
                     "󰌷",
                     self.tr("processing-graph-connections"),
                 )
-                .surface(crate::gui::appearance::material::surface(cx))
+                .surface(surface)
                 .toggled(self.graph_editor.workbench.connections)
                 .build(IconButtonStyle::Quiet, IconButtonDensity::Compact, cx, {
                     let target = target.clone();
@@ -449,7 +441,7 @@ impl AudioProcessing {
                         "processing-workspace-show-inspector"
                     }),
                 )
-                .surface(crate::gui::appearance::material::surface(cx))
+                .surface(surface)
                 .enabled(selected)
                 .toggled(parameters_visible)
                 .build(IconButtonStyle::Quiet, IconButtonDensity::Compact, cx, {
@@ -470,11 +462,18 @@ impl AudioProcessing {
                     }
                 }),
             );
-        if !self.graph_editor.workbench.wide && parameters_visible {
+        if !self.graph_editor.workbench.wide {
             inspection = inspection.child(
-                crate::gui::appearance::material::button(
+                IconButton::new(
                     ("workbench-back", panel),
+                    "",
                     self.tr("processing-workspace-back-graph"),
+                )
+                .surface(surface)
+                .enabled(parameters_visible)
+                .build(
+                    IconButtonStyle::Quiet,
+                    IconButtonDensity::Compact,
                     cx,
                     move |this, _, cx| {
                         if !target.current(this) {
@@ -487,8 +486,7 @@ impl AudioProcessing {
                         cx.notify();
                     },
                 )
-                .flex_shrink_0()
-                .whitespace_nowrap(),
+                .debug_selector(move || format!("workbench-back-{panel}")),
             );
         }
         row()
@@ -502,6 +500,15 @@ impl AudioProcessing {
                     .border_color(rgb(theme.border)),
             )
             .child(inspection)
+            .child(
+                rivu_ui::icon("", cx)
+                    .id(("graph-workspace-help", panel))
+                    .opacity(0.6)
+                    .hover(|style| style.opacity(1.))
+                    .tooltip(rivu_ui::text_tooltip(
+                        self.tr("processing-graph-editor-help"),
+                    )),
+            )
     }
 
     fn graph_canvas_workspace(
