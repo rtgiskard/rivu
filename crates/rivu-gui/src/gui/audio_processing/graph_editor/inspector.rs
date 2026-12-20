@@ -903,7 +903,34 @@ impl AudioProcessing {
         );
         let expanded = self.graph_editor.expanded_backends.contains(&id);
         if neural {
-            content = content.child(caption(theme, self.tr("processing-fields-active")));
+            let (config, speech) = match &node.kind {
+                GraphNodeKind::Speech { config } => (config, true),
+                GraphNodeKind::Separate { config } => (config, false),
+                _ => unreachable!(),
+            };
+            content = content
+                .child(caption(theme, self.tr("processing-fields-active")))
+                .child(
+                    row()
+                        .gap_1()
+                        .items_center()
+                        .child(caption(theme, self.tr("processing-model-bundle")))
+                        .child(self.model_selector(
+                            ModelMenuTarget::Graph {
+                                panel,
+                                node: id,
+                                speech,
+                                revision: target.revision,
+                            },
+                            if speech {
+                                config.speech_manifest.as_ref()
+                            } else {
+                                config.separation_manifest.as_ref()
+                            },
+                            window,
+                            cx,
+                        )),
+                );
         }
         for group in 0..3 {
             if group == 1 && neural {

@@ -565,11 +565,17 @@ rivu processing setup df3 --download
 ----
 
 Python preparation emits absolute `worker`, `interpreter` and `model_manifest`
-paths; configure all three unless using `--activate`. The application ships
+paths. The GUI scans prepared bundles directly below `DATA_DIR/neural` and
+lists candidates by operation in the Speech or Separation model selector. The
+list does not check whether the inference backend is available. Choosing
+a candidate applies its manifest and bound runtime together; users do not need
+to edit those paths. The Advanced runtime section retains the raw fields for
+custom deployments and existing configurations. `--activate` still selects the
+prepared bundle for standalone processing through Core. The application ships
 preparation/runtime sources, not environments, ONNX Runtime or models. Clearing
-the manifest field in the GUI, or sending JSON `null`, clears selection without
-deleting files. Interpreter/worker values remain retained, nonempty settings;
-native speech does not execute them.
+the manifest field in the Advanced section, or sending JSON `null`, clears
+selection without deleting files. Interpreter/worker values remain retained,
+nonempty settings; native speech does not execute them.
 
 Python bundles bind the worker and interpreter to absolute paths. Reprovision
 after moving a bundle. Offline reprovisioning uses the original interpreter by default.

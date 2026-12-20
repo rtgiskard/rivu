@@ -159,7 +159,7 @@ pub(super) struct GraphPointer {
 }
 
 pub(super) struct GraphEditorState {
-    selected: Option<u64>,
+    pub(super) selected: Option<u64>,
     connecting: Option<GraphPort>,
     highlight_connection: Option<GraphPort>,
     target_port: u16,
@@ -272,10 +272,12 @@ impl AudioProcessing {
     pub(super) fn reconcile_graph(&mut self, cx: &mut Context<Self>) {
         let mut equalizer_completed = None;
         let mut pending_completed = false;
-        let graph = &self.state.system.config.processing_graph;
-        let revision = graph.revision;
+        let revision = self.state.system.config.processing_graph.revision;
         let revision_changed = self.graph_editor.revision != Some(revision);
         if revision_changed {
+            if matches!(self.model_panel, Some(super::ModelMenuTarget::Graph { .. })) {
+                self.close_model_menu(cx);
+            }
             self.graph_editor.pointer = None;
             if self.graph_editor.pending.is_none() && self.graph_editor.revision.is_some() {
                 self.graph_editor.undo.clear();
@@ -283,6 +285,7 @@ impl AudioProcessing {
             }
             self.graph_editor.revision = Some(revision);
         }
+        let graph = &self.state.system.config.processing_graph;
         // An unavailable ACK read cannot attribute a later revision to this edit.
         // Retire on the next publication, but preserve drafts and discard history
         // rather than inventing an undo entry or replaying the mutation.
@@ -571,6 +574,9 @@ impl AudioProcessing {
 
     fn graph_select(&mut self, id: u64, cx: &mut Context<Self>) {
         if self.graph_editor.selected != Some(id) {
+            if matches!(self.model_panel, Some(super::ModelMenuTarget::Graph { .. })) {
+                self.close_model_menu(cx);
+            }
             for (key, field) in &mut self.fields {
                 if key.graph_node().is_some_and(|node| node != id) {
                     field.retire(cx);

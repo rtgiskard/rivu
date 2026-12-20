@@ -305,6 +305,57 @@ fn unobserved_graph_ack_settles_on_later_snapshot_without_replaying_or_claiming_
 }
 
 #[gpui::test]
+async fn model_choice_does_not_overwrite_a_replaced_graph_node(cx: &mut TestAppContext) {
+    let (directory, runtime, processing, handle) = fixture(cx);
+    let bundle = directory.path().join("neural/kim");
+    std::fs::create_dir_all(&bundle).unwrap();
+    std::fs::write(
+        bundle.join("manifest.json"),
+        br#"{"operation":"separate","id":"kim","runtime":{"worker":"/worker.py","interpreter":"/python"}}"#,
+    )
+    .unwrap();
+    processing.update(cx, |this, cx| {
+        this.bind_panel(PANEL, cx);
+        this.page = Page::Graph;
+        this.graph_select(3, cx);
+        this.model_scan = None;
+        this.model_candidates = std::sync::Arc::new(super::super::models::scan(directory.path()));
+        let target = super::super::ModelMenuTarget::Graph {
+            panel: PANEL,
+            node: 3,
+            speech: false,
+            revision: this.state.system.config.processing_graph.revision,
+        };
+        assert!(this.model_target_enabled(target, cx));
+        this.model_panel = Some(target);
+        this.model_choices
+            .open([rivu_ui::ChoiceItem::new(0, "kim")], 0);
+    });
+    replace_backend_node(
+        &runtime,
+        GraphNodeKind::Separate {
+            config: rivu_format::config::NeuralConfig {
+                separation_manifest: Some("/replacement/manifest.json".into()),
+                ..Default::default()
+            },
+        },
+    );
+    cx.update_window(handle, |_, window, cx| {
+        processing.update(cx, |this, cx| this.choose_model(0, window, cx));
+    })
+    .unwrap();
+    wait_for_commands(cx, &processing, handle).await;
+    let graph = &runtime.handle.config_snapshot().processing_graph;
+    let GraphNodeKind::Separate { config } = &graph.node(3).unwrap().kind else {
+        panic!("expected separation node");
+    };
+    assert_eq!(
+        config.separation_manifest.as_deref(),
+        Some(std::path::Path::new("/replacement/manifest.json"))
+    );
+}
+
+#[gpui::test]
 async fn current_profile_action_adds_default_selection_without_changing_denoise_config(
     cx: &mut TestAppContext,
 ) {

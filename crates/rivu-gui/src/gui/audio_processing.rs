@@ -6,8 +6,8 @@ use gpui::{prelude::*, *};
 use rivu_dsp::denoise::{DenoiseConfig, DenoiseMode};
 use rivu_format::config::{NeuralConfig, NeuralDevice};
 use rivu_protocol::model::{
-    AuditionMode, Command, DenoisePatch, EqualizerEdit, NeuralPatch, NoiseSelection,
-    ProcessingOperation, ProcessingPhase, ProcessingToggle, Track,
+    AuditionMode, Command, DenoisePatch, EqualizerEdit, NeuralActivation, NeuralPatch,
+    NoiseSelection, ProcessingOperation, ProcessingPhase, ProcessingToggle, Track,
 };
 use rivu_ui::{
     IconButton, IconButtonDensity, IconButtonStyle, Popover, activate_control, caption, checkbox,
@@ -25,6 +25,8 @@ use std::{
 
 mod graph_editor;
 use graph_editor::GraphEditorState;
+mod models;
+use models::ModelCandidate;
 mod equalizer_editor;
 use equalizer_editor::EqualizerEditors;
 mod results;
@@ -805,6 +807,38 @@ impl PresetConfirmation {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ModelMenuTarget {
+    Standalone {
+        panel: u64,
+        speech: bool,
+    },
+    Graph {
+        panel: u64,
+        node: u64,
+        speech: bool,
+        revision: u64,
+    },
+}
+
+impl ModelMenuTarget {
+    fn panel(self) -> u64 {
+        match self {
+            Self::Standalone { panel, .. } | Self::Graph { panel, .. } => panel,
+        }
+    }
+
+    fn operation(self) -> ProcessingOperation {
+        match self {
+            Self::Standalone { speech: true, .. } | Self::Graph { speech: true, .. } => {
+                ProcessingOperation::Speech
+            }
+            Self::Graph { speech: false, .. } => ProcessingOperation::Separate,
+            Self::Standalone { speech: false, .. } => ProcessingOperation::Separate,
+        }
+    }
+}
+
 type MeasuredGraph = Rc<Cell<Option<(Bounds<Pixels>, WindowGeometry)>>>;
 
 // A transient belongs to exactly one visible Monitor panel. Restoration is
@@ -842,6 +876,11 @@ pub(super) struct AudioProcessing {
     preset_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     results: ResultsState,
     export: ExportState,
+    model_candidates: Arc<Vec<ModelCandidate>>,
+    model_scan: Option<Task<()>>,
+    model_choices: rivu_ui::ChoiceState<usize>,
+    model_panel: Option<ModelMenuTarget>,
+    model_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
 fn processing_input_help(label: &str) -> Option<&'static str> {
@@ -910,9 +949,34 @@ impl AudioProcessing {
             preset_bounds: Rc::new(Cell::new(None)),
             results: ResultsState::default(),
             export: ExportState::default(),
+            model_candidates: Arc::new(Vec::new()),
+            model_scan: None,
+            model_choices: rivu_ui::ChoiceState::default(),
+            model_panel: None,
+            model_bounds: Rc::new(Cell::new(None)),
         };
         this.sync_fields(cx);
+        this.refresh_model_candidates(cx);
         this
+    }
+
+    fn refresh_model_candidates(&mut self, cx: &mut Context<Self>) {
+        if self.model_scan.is_some() {
+            return;
+        }
+        self.close_model_menu(cx);
+        let data_dir = self.context.handle().data_dir().to_owned();
+        let scan = cx
+            .background_executor()
+            .spawn(async move { models::scan(&data_dir) });
+        self.model_scan = Some(cx.spawn(async move |this, cx| {
+            let candidates = scan.await;
+            let _ = this.update(cx, |this, cx| {
+                this.model_candidates = Arc::new(candidates);
+                this.model_scan = None;
+                cx.notify();
+            });
+        }));
     }
 
     fn tr(&self, id: &str) -> SharedString {
@@ -1061,6 +1125,7 @@ impl AudioProcessing {
         self.graph_editor.bounds.set(None);
         self.preset_bounds.set(None);
         let _ = self.set_preset_popup(None, cx);
+        self.close_model_menu(cx);
         self.cancel_pointer(cx);
     }
 
@@ -2499,6 +2564,253 @@ impl AudioProcessing {
         )
     }
 
+    fn close_model_menu(&mut self, cx: &mut Context<Self>) {
+        self.model_choices.close();
+        self.model_panel = None;
+        self.model_bounds.set(None);
+        cx.notify();
+    }
+
+    fn model_target_enabled(&self, target: ModelMenuTarget, cx: &App) -> bool {
+        if self.panel != Some(target.panel()) || self.pending > 0 || self.model_scan.is_some() {
+            return false;
+        }
+        match target {
+            ModelMenuTarget::Standalone { speech, .. } => {
+                self.page
+                    == if speech {
+                        Page::Speech
+                    } else {
+                        Page::Separation
+                    }
+            }
+            ModelMenuTarget::Graph { node, revision, .. } => {
+                self.page == Page::Graph
+                    && self.graph_editor.selected == Some(node)
+                    && self.state.system.config.processing_graph.revision == revision
+                    && !self.graph_busy()
+                    && self.graph_node_dirty_count(node, cx) == 0
+            }
+        }
+    }
+
+    fn choose_model(&mut self, index: usize, _: &mut Window, cx: &mut Context<Self>) {
+        let target = self.model_panel;
+        let candidate = self
+            .model_choices
+            .item(index)
+            .and_then(|item| self.model_candidates.get(item.value))
+            .cloned();
+        self.close_model_menu(cx);
+        let (Some(target), Some(candidate)) = (target, candidate) else {
+            return;
+        };
+        self.reconcile(self.context.snapshot(), cx);
+        if !self.model_target_enabled(target, cx) || candidate.operation != target.operation() {
+            return;
+        }
+        match target {
+            ModelMenuTarget::Standalone { .. } => {
+                let activation = match (candidate.operation, candidate.runtime) {
+                    (ProcessingOperation::Speech, runtime) => NeuralActivation::Speech {
+                        manifest: candidate.manifest,
+                        runtime,
+                    },
+                    (ProcessingOperation::Separate, Some(runtime)) => {
+                        NeuralActivation::Separation {
+                            manifest: candidate.manifest,
+                            runtime,
+                        }
+                    }
+                    _ => {
+                        self.error = Some(self.tr("processing-model-invalid").to_string());
+                        cx.notify();
+                        return;
+                    }
+                };
+                self.send(
+                    Command::NeuralActivate {
+                        activation: Box::new(activation),
+                    },
+                    cx,
+                );
+            }
+            ModelMenuTarget::Graph { node, speech, .. } => {
+                let Some(graph_node) = self
+                    .state
+                    .system
+                    .config
+                    .processing_graph
+                    .nodes
+                    .iter()
+                    .find(|graph_node| graph_node.id == node)
+                else {
+                    return;
+                };
+                let mut kind = graph_node.kind.clone();
+                use rivu_format::config::processing_graph::GraphNodeKind;
+                let config = match (&mut kind, speech) {
+                    (GraphNodeKind::Speech { config }, true)
+                    | (GraphNodeKind::Separate { config }, false) => config,
+                    _ => return,
+                };
+                if !candidate.apply_to(config) {
+                    self.error = Some(self.tr("processing-model-invalid").to_string());
+                    cx.notify();
+                    return;
+                }
+                self.graph_edit(
+                    rivu_format::config::processing_graph::GraphEdit::Replace { id: node, kind },
+                    cx,
+                );
+            }
+        }
+    }
+
+    fn neural_model_selector(
+        &mut self,
+        panel: u64,
+        speech: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let config = self.state.system.config.neural.clone();
+        let target = ModelMenuTarget::Standalone { panel, speech };
+        let manifest = if speech {
+            config.speech_manifest.as_ref()
+        } else {
+            config.separation_manifest.as_ref()
+        };
+        self.model_selector(target, manifest, window, cx)
+    }
+
+    fn model_selector(
+        &mut self,
+        target: ModelMenuTarget,
+        manifest: Option<&PathBuf>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let operation = target.operation();
+        let selected = manifest.and_then(|manifest| {
+            self.model_candidates.iter().position(|candidate| {
+                candidate.operation == operation && candidate.manifest == *manifest
+            })
+        });
+        let has_candidates = self
+            .model_candidates
+            .iter()
+            .any(|candidate| candidate.operation == operation);
+        let label = selected
+            .and_then(|index| self.model_candidates.get(index))
+            .map(|candidate| candidate.label().into())
+            .unwrap_or_else(|| {
+                if manifest.is_some() {
+                    self.tr("processing-model-configured")
+                } else if has_candidates || self.model_scan.is_some() {
+                    self.tr("processing-model-unselected")
+                } else {
+                    self.tr("processing-model-none")
+                }
+            });
+        let bounds = Rc::clone(&self.model_bounds);
+        let enabled = has_candidates && self.model_target_enabled(target, cx);
+        let panel = target.panel();
+        let trigger = rivu_ui::ChoiceSelect::new(
+            SharedString::from(format!("neural-model-{panel}-{operation:?}")),
+            label,
+        )
+        .surface(crate::gui::appearance::material::surface(cx))
+        .build(
+            self,
+            move |this| (this.model_panel == Some(target)).then_some(&mut this.model_choices),
+            cx,
+            move |this, _, cx| {
+                if this.model_panel == Some(target) {
+                    this.close_model_menu(cx);
+                    return;
+                }
+                this.reconcile(this.context.snapshot(), cx);
+                if !enabled || !this.model_target_enabled(target, cx) {
+                    return;
+                }
+                let items = this
+                    .model_candidates
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, candidate)| candidate.operation == operation)
+                    .map(|(index, candidate)| rivu_ui::ChoiceItem::new(index, candidate.label()))
+                    .collect::<Vec<_>>();
+                let selected = selected
+                    .and_then(|selected| items.iter().position(|item| item.value == selected))
+                    .unwrap_or(0);
+                this.model_panel = Some(target);
+                this.model_choices.open(items, selected);
+                cx.notify();
+            },
+            Self::choose_model,
+            |this, _, cx| this.close_model_menu(cx),
+        )
+        .w_auto()
+        .flex_shrink_0();
+        let measure = canvas(
+            move |measured, _, _| bounds.set(Some(measured)),
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
+        let mut content =
+            row()
+                .gap_1()
+                .items_center()
+                .child(div().relative().child(measure).child(disabled_control(
+                    rivu_ui::theme::palette(cx),
+                    trigger,
+                    !enabled,
+                )));
+        content = content.child(
+            IconButton::new(
+                SharedString::from(format!("neural-model-refresh-{panel}-{operation:?}")),
+                "",
+                self.tr("processing-model-refresh"),
+            )
+            .surface(crate::gui::appearance::material::surface(cx))
+            .enabled(self.model_scan.is_none())
+            .build(
+                IconButtonStyle::Quiet,
+                IconButtonDensity::Compact,
+                cx,
+                |this, _, cx| this.refresh_model_candidates(cx),
+            ),
+        );
+        if enabled
+            && self.model_panel == Some(target)
+            && self.model_choices.is_open()
+            && let Some(mut bounds) = self.model_bounds.get()
+        {
+            bounds.size.width = bounds.size.width.max(window.rem_size() * 18.);
+            content = content.child(
+                rivu_ui::ChoicePopup::new(
+                    SharedString::from(format!("neural-model-options-{panel}-{operation:?}")),
+                    SharedString::from(format!("neural-model-scroll-{panel}-{operation:?}")),
+                    bounds,
+                )
+                .render(
+                    self,
+                    |this| &this.model_choices,
+                    Self::choose_model,
+                    |this, _, _, cx| {
+                        this.close_model_menu(cx);
+                        true
+                    },
+                    window,
+                    cx,
+                ),
+            );
+        }
+        content
+    }
+
     fn neural_fields(&mut self, panel: u64, fields: &[NeuralField], cx: &mut Context<Self>) -> Div {
         let mut content = column().min_w_0().gap_1();
         for &field in fields {
@@ -2512,7 +2824,13 @@ impl AudioProcessing {
         content
     }
 
-    fn neural_view(&mut self, panel: u64, speech: bool, cx: &mut Context<Self>) -> Div {
+    fn neural_view(
+        &mut self,
+        panel: u64,
+        speech: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let theme = rivu_ui::theme::palette(cx);
         let state = Rc::clone(&self.state);
         let neural = &state.system.config.neural;
@@ -2563,47 +2881,56 @@ impl AudioProcessing {
                 ),
             );
         }
-        let model = self.neural_fields(
-            panel,
-            if speech {
-                &[NeuralField::SpeechManifest, NeuralField::SpeechInterpreter][..]
-            } else {
-                &[
-                    NeuralField::SeparationManifest,
-                    NeuralField::SeparationInterpreter,
-                ][..]
-            },
-            cx,
-        );
-        let mut model = column().min_w_0().gap_2().child(model).child(
-            div()
-                .mt_2()
-                .pt_2()
-                .border_t_1()
-                .border_color(rgb(theme.border))
-                .child(activate_control(
-                    dropdown_trigger(
-                        theme,
-                        ("neural-advanced", panel),
-                        self.tr("processing-runtime-options"),
-                        open,
-                        crate::gui::appearance::material::surface(cx),
+        let mut model = column()
+            .min_w_0()
+            .gap_2()
+            .child(self.neural_model_selector(panel, speech, window, cx))
+            .child(
+                div()
+                    .mt_2()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(rgb(theme.border))
+                    .child(activate_control(
+                        dropdown_trigger(
+                            theme,
+                            ("neural-advanced", panel),
+                            self.tr("processing-runtime-options"),
+                            open,
+                            crate::gui::appearance::material::surface(cx),
+                            cx,
+                        ),
                         cx,
-                    ),
-                    cx,
-                    move |this, _, cx| {
-                        if speech {
-                            this.speech_advanced = !this.speech_advanced;
-                        } else {
-                            this.separation_advanced = !this.separation_advanced;
-                        }
-                        cx.notify();
-                    },
-                )),
-        );
+                        move |this, _, cx| {
+                            if speech {
+                                this.speech_advanced = !this.speech_advanced;
+                            } else {
+                                this.separation_advanced = !this.separation_advanced;
+                            }
+                            cx.notify();
+                        },
+                    )),
+            );
         if open {
-            let mut runtime =
-                self.neural_fields(panel, &[NeuralField::Worker, NeuralField::Threads], cx);
+            let mut runtime = self.neural_fields(
+                panel,
+                if speech {
+                    &[
+                        NeuralField::SpeechManifest,
+                        NeuralField::SpeechInterpreter,
+                        NeuralField::Worker,
+                        NeuralField::Threads,
+                    ][..]
+                } else {
+                    &[
+                        NeuralField::SeparationManifest,
+                        NeuralField::SeparationInterpreter,
+                        NeuralField::Worker,
+                        NeuralField::Threads,
+                    ][..]
+                },
+                cx,
+            );
             let mut devices = row().gap_1().flex_wrap();
             let selected_device = NeuralField::Device.text(neural);
             for &(value, label) in NeuralField::Device.choices() {
@@ -2965,6 +3292,7 @@ impl AudioProcessing {
                     move |this, _, cx| {
                         this.cancel_pointer(cx);
                         this.close_workbench_controls();
+                        this.close_model_menu(cx);
                         let _ = this.set_preset_popup(None, cx);
                         if this.page == Page::Export
                             && page != Page::Export
@@ -3170,8 +3498,8 @@ impl AudioProcessing {
                 let body = match page {
                     Page::Equalizer => self.equalizer_view(panel, window, cx),
                     Page::Restoration => self.restoration_view(panel, cx),
-                    Page::Speech => self.neural_view(panel, true, cx),
-                    Page::Separation => self.neural_view(panel, false, cx),
+                    Page::Speech => self.neural_view(panel, true, window, cx),
+                    Page::Separation => self.neural_view(panel, false, window, cx),
                     Page::Export => self.export_view(panel, cx),
                     Page::Graph | Page::Results => unreachable!(),
                 };
