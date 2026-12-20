@@ -22,7 +22,7 @@ pub(in crate::gui) mod cover_cache;
 mod decode;
 
 #[cfg(test)]
-pub(super) use decode::tests::gif_with_corrupt_second_frame;
+pub(super) mod test_support;
 
 impl gpui::Global for decode::DecodeWorkspace {}
 

@@ -112,7 +112,7 @@ fn panel_composes_a_default_cover_after_terminal_decode_failure(cx: &mut gpui::T
     crate::gui::init_panel_appearance(cx);
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("broken-animation.wav");
-    let bytes = crate::gui::artwork::gif_with_corrupt_second_frame();
+    let bytes = crate::gui::artwork::test_support::gif_with_corrupt_second_frame();
     rivu_metadata::artwork::test_support::pictures_wav(&path, 3, &[(&bytes, bytes.len(), 3)]);
     let track = rivu_protocol::test_support::artwork_track(path);
     let manager = Arc::new(ArtworkManager::new(directory.path()));

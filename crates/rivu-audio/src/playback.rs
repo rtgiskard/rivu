@@ -1077,4 +1077,6 @@ impl Playback {
 }
 
 #[cfg(test)]
-pub(super) mod tests;
+pub(super) mod test_support;
+#[cfg(test)]
+mod tests;

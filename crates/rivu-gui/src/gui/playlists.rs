@@ -682,3 +682,5 @@ mod playlist_drag_tests {
 
 #[cfg(test)]
 mod content_menu_keyboard_tests;
+#[cfg(test)]
+mod test_support;

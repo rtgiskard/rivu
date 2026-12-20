@@ -79,7 +79,7 @@ fn same_image_swap_keeps_decode_and_measured_consumer(cx: &mut gpui::TestAppCont
 
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("cover.wav");
-    cover_wave(&path, &decode::tests::gif());
+    cover_wave(&path, &test_support::gif());
     let manager = rivu_metadata::artwork::ArtworkManager::new(directory.path());
     let mut track = rivu_protocol::test_support::artwork_track(path);
     track.id = 1;
@@ -1216,7 +1216,7 @@ fn artwork_native_static_and_single_frame_animation_ignore_larger_tiers(
     for (bytes, animated) in [
         (static_cover(64, 74), false),
         (gif, true),
-        (decode::tests::gif(), true),
+        (test_support::gif(), true),
     ] {
         let (_directory, loaded) = loaded_cover(&bytes);
         let images = ArtworkImageRegistry::default();
@@ -1256,7 +1256,7 @@ fn artwork_actual_loader_uses_published_session_encoded_limit(cx: &mut gpui::Tes
     std::fs::create_dir_all(".cache").unwrap();
     let directory = tempfile::tempdir_in(".cache").unwrap();
     let path = directory.path().join("large-encoded.wav");
-    cover_wave(&path, &decode::tests::large_encoded_bmp());
+    cover_wave(&path, &test_support::large_encoded_bmp());
     let track = rivu_protocol::test_support::artwork_track(path);
     let manager = rivu_metadata::artwork::ArtworkManager::new(directory.path());
     let loaded = manager.load(crate::artwork_source(&track)).unwrap();
@@ -1336,9 +1336,9 @@ fn artwork_cover_actual_loader_shares_animation_and_retires_failed_and_live_scen
         // The rejected cover is admitted by metadata (manager.load below
         // succeeds) and fails only in GUI decode.
         let gif = if reject {
-            decode::tests::gif_with_corrupt_second_frame()
+            test_support::gif_with_corrupt_second_frame()
         } else {
-            decode::tests::gif()
+            test_support::gif()
         };
         cover_wave(&path, &gif);
         let manager = rivu_metadata::artwork::ArtworkManager::new(directory.path());
@@ -1431,13 +1431,13 @@ fn artwork_cover_actual_loader_shares_animation_and_retires_failed_and_live_scen
 fn artwork_budget_changes_retry_shared_covers_and_retire_previous_pixels(
     cx: &mut gpui::TestAppContext,
 ) {
-    let (_directory, loaded) = loaded_cover(&decode::tests::gif());
+    let (_directory, loaded) = loaded_cover(&test_support::gif());
     let images = ArtworkImageRegistry::default();
     let first = ArtworkView::new(images.clone());
     let second = ArtworkView::new(images.clone());
     let window = cx.add_empty_window();
     let cache = window.update(|_, cx| {
-        assert!(images.set_decode_budget(decode::tests::budget(1), cx));
+        assert!(images.set_decode_budget(decode::test_budget(1), cx));
         first.replace(Some(loaded.clone()), cx);
         second.replace(Some(loaded), cx);
         let first = first.state.borrow();
@@ -1451,10 +1451,10 @@ fn artwork_budget_changes_retry_shared_covers_and_retire_previous_pixels(
     draw_cover(window, &first);
     window.run_until_parked();
     window.update(|_, cx| {
-        assert!(!images.set_decode_budget(decode::tests::budget(1), cx));
+        assert!(!images.set_decode_budget(decode::test_budget(1), cx));
         assert!(cached_decode(&cache, cx).is_err());
 
-        assert!(images.set_decode_budget(decode::tests::budget(2), cx));
+        assert!(images.set_decode_budget(decode::test_budget(2), cx));
         assert!(cache.read(cx).item.is_none());
     });
     draw_cover(window, &first);
@@ -1462,7 +1462,7 @@ fn artwork_budget_changes_retry_shared_covers_and_retire_previous_pixels(
     let pixels = window.update(|_, cx| {
         let decoded = cached_decode(&cache, cx).unwrap();
         assert_eq!(decoded.frame_count(), 2);
-        assert!(!images.set_decode_budget(decode::tests::budget(2), cx));
+        assert!(!images.set_decode_budget(decode::test_budget(2), cx));
         let unchanged = cached_decode(&cache, cx).unwrap();
         assert!(Arc::ptr_eq(&decoded, &unchanged));
 
@@ -1470,7 +1470,7 @@ fn artwork_budget_changes_retry_shared_covers_and_retire_previous_pixels(
     });
 
     window.update(|_, cx| {
-        assert!(images.set_decode_budget(decode::tests::budget(1), cx));
+        assert!(images.set_decode_budget(decode::test_budget(1), cx));
         assert!(cache.read(cx).item.is_none());
         assert!(
             pixels.upgrade().is_some(),
@@ -1556,13 +1556,13 @@ impl ControlledDecode {
 fn artwork_budget_change_cancels_pending_completion_before_it_can_publish(
     cx: &mut gpui::TestAppContext,
 ) {
-    let (_directory, loaded) = loaded_cover(&decode::tests::gif());
+    let (_directory, loaded) = loaded_cover(&test_support::gif());
     for worker_finished in [false, true] {
         let images = ArtworkImageRegistry::default();
         let view = ArtworkView::new(images.clone());
         let window = cx.add_empty_window();
         let cache = window.update(|_, cx| {
-            assert!(images.set_decode_budget(decode::tests::budget(2), cx));
+            assert!(images.set_decode_budget(decode::test_budget(2), cx));
             install_cover(&view, loaded.clone(), cx)
         });
         let old_scene = view.sizing(1).unwrap();
@@ -1571,7 +1571,7 @@ fn artwork_budget_change_cancels_pending_completion_before_it_can_publish(
             cache.update(cx, |image, cx| {
                 image.item = Some(ImageCacheItem::from_future(decode, cx));
             });
-            assert!(!images.set_decode_budget(decode::tests::budget(2), cx));
+            assert!(!images.set_decode_budget(decode::test_budget(2), cx));
         });
         window.run_until_parked();
         assert!(
@@ -1581,7 +1581,7 @@ fn artwork_budget_change_cancels_pending_completion_before_it_can_publish(
 
         let stale_pixels = worker.before_retirement(worker_finished, window);
         window.update(|_, cx| {
-            assert!(images.set_decode_budget(decode::tests::budget(1), cx));
+            assert!(images.set_decode_budget(decode::test_budget(1), cx));
             assert!(cache.read(cx).item.is_none());
         });
         window.run_until_parked();
@@ -1602,7 +1602,7 @@ fn artwork_budget_change_cancels_pending_completion_before_it_can_publish(
 fn unrequested_artwork_scenes_cannot_load_after_their_lease_is_retired(
     cx: &mut gpui::TestAppContext,
 ) {
-    let (_directory, loaded) = loaded_cover(&decode::tests::gif());
+    let (_directory, loaded) = loaded_cover(&test_support::gif());
     let images = ArtworkImageRegistry::default();
     let view = ArtworkView::new(images.clone());
     let window = cx.add_empty_window();
@@ -1635,7 +1635,7 @@ fn unrequested_artwork_scenes_cannot_load_after_their_lease_is_retired(
 fn artwork_flush_cancels_source_and_ambient_before_or_after_worker_completion(
     cx: &mut gpui::TestAppContext,
 ) {
-    let (_directory, loaded) = loaded_cover(&decode::tests::gif());
+    let (_directory, loaded) = loaded_cover(&test_support::gif());
     for ambient in [false, true] {
         for worker_finished in [false, true] {
             let images = ArtworkImageRegistry::default();
@@ -1944,7 +1944,7 @@ fn native_animation_redraws_cached_consumers_without_invalidating_static_sibling
     ));
     let tracks: Vec<_> = [
         ("still.wav", static_cover(128, 79)),
-        ("animated.wav", decode::tests::gif()),
+        ("animated.wav", test_support::gif()),
     ]
     .into_iter()
     .map(|(name, bytes)| {
@@ -2145,7 +2145,7 @@ fn artwork_source_animation_uses_one_owner_gate_across_panels_and_suspension(
     std::fs::create_dir_all(".cache").unwrap();
     let directory = tempfile::tempdir_in(".cache").unwrap();
     let path = directory.path().join("paced.wav");
-    cover_wave(&path, &decode::tests::gif());
+    cover_wave(&path, &test_support::gif());
     let track = rivu_protocol::test_support::artwork_track(path);
     let manager = Arc::new(rivu_metadata::artwork::ArtworkManager::new(
         directory.path(),
@@ -2529,7 +2529,7 @@ fn material_backgrounds_reuse_default_cache_only_for_missing_or_failed_covers(
     for ambient in [false, true] {
         for cover in ["missing", "real", "corrupt"] {
             let bytes = if cover == "corrupt" {
-                gif_with_corrupt_second_frame()
+                test_support::gif_with_corrupt_second_frame()
             } else {
                 static_cover(64, 200)
             };

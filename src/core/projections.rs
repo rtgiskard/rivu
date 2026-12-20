@@ -209,7 +209,7 @@ mod tests {
 
     #[test]
     fn older_completion_cannot_replace_newer_catalog_projections_or_clear_their_dirtiness() {
-        let (_directory, mut core) = super::super::tests::fixture_with_database(Some(10.0));
+        let (_directory, mut core) = super::super::test_support::fixture_with_database(Some(10.0));
         core.projections.track_total = true;
         core.projections.playlist_total = true;
         core.transport.history_pending = true;
@@ -248,7 +248,7 @@ mod tests {
 
     #[test]
     fn late_completion_keeps_synchronously_satisfied_domains_at_the_same_revision() {
-        let (_directory, mut core) = super::super::tests::fixture_with_database(Some(10.0));
+        let (_directory, mut core) = super::super::test_support::fixture_with_database(Some(10.0));
         core.store.mark_played(1, 42).unwrap();
         core.projections.track_total = true;
         core.projections.playlist_total = true;

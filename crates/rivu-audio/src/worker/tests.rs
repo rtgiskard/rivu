@@ -1,5 +1,10 @@
 use super::*;
-use crate::{AudioShutdown, AudioStop, shutdown_channel};
+use crate::{
+    AudioShutdown, AudioStop,
+    playback::test_support::{pcm, test_playback_selected},
+    shutdown_channel,
+    source::test_support::{constant_flac_file, tagged_flac_file},
+};
 use crossbeam_channel::bounded;
 use futures::channel::oneshot;
 
@@ -20,9 +25,9 @@ fn poll_after_file_intake(worker: &mut Worker) {
 
 #[test]
 fn replaygain_live_updates_preserve_master_volume_and_clear_missing_values() {
-    let file = crate::playback::tests::pcm();
+    let file = pcm();
     let (mut worker, _commands, events, _shutdown) = opening_worker();
-    let (playback, mut render) = crate::playback::tests::test_playback_selected(file.path(), None);
+    let (playback, mut render) = test_playback_selected(file.path(), None);
     worker.playback = Some(playback);
     worker.command(AudioCommand::Volume(0.5));
     worker.command(AudioCommand::Metadata {
@@ -105,9 +110,9 @@ fn replaygain_live_updates_preserve_master_volume_and_clear_missing_values() {
 #[test]
 fn peak_policy_live_updates_render_gain_without_changing_master() {
     use rivu_format::config::ReplayGainPeakPolicy::{Off, PreventClipping};
-    let file = crate::source::tests::tagged_flac_file("Runtime peak");
+    let file = tagged_flac_file("Runtime peak");
     let (mut worker, _commands, _events, _shutdown) = opening_worker();
-    let (playback, mut render) = crate::playback::tests::test_playback_selected(file.path(), None);
+    let (playback, mut render) = test_playback_selected(file.path(), None);
     worker.playback = Some(playback);
     worker.command(AudioCommand::Volume(0.5));
     worker.command(AudioCommand::Metadata {
@@ -706,8 +711,8 @@ fn unchanged_engine_settings_preserve_pcm_identity_and_partial_analysis() {
         AnalysisEngine, AnalysisFrame, AnalysisSettings, DisplayDemand, VisualizerDemand,
     };
     let (mut worker, engine) = admitted_worker();
-    let file = crate::playback::tests::pcm();
-    let (playback, _render) = crate::playback::tests::test_playback_selected(file.path(), None);
+    let file = pcm();
+    let (playback, _render) = test_playback_selected(file.path(), None);
     worker.playback = Some(playback);
     let pcm = Arc::clone(&engine.pcm);
     pcm.reset(
@@ -964,7 +969,7 @@ fn rejected_queue_admission_does_not_remember_settings_or_reserve_fences() {
 #[test]
 fn coalesced_seeks_settle_every_admitted_pcm_intent() {
     let (mut worker, engine) = admitted_worker();
-    let file = crate::playback::tests::pcm();
+    let file = pcm();
     worker.command(AudioCommand::Load {
         path: file.path().to_owned(),
         range: None,
@@ -1358,7 +1363,7 @@ fn backend_seek_rejection_during_opening_reports_original_snapshot() {
 #[test]
 fn seek_without_playback_reports_terminal_failure_from_last_source() {
     let (mut worker, _commands, events, _shutdown) = opening_worker();
-    let file = crate::playback::tests::pcm();
+    let file = pcm();
     load_prefix(&mut worker, file.path(), DecoderHint::Native, 41);
     worker.command(AudioCommand::Stop);
     worker.command(AudioCommand::Seek {
@@ -1389,7 +1394,7 @@ fn drained_worker(path: &std::path::Path) -> (Worker, crate::AudioEngine) {
     engine.send(file_load(path, 1)).unwrap();
     assert!(worker.control_round());
     // Use the deterministic device clock rather than a physical output.
-    let (mut playback, mut render) = crate::playback::tests::test_playback_selected(path, None);
+    let (mut playback, mut render) = test_playback_selected(path, None);
     for block in 0..102 {
         playback.fill().unwrap();
         render(&mut [0.0; 160], block * 20);
@@ -1402,7 +1407,7 @@ fn drained_worker(path: &std::path::Path) -> (Worker, crate::AudioEngine) {
 
 #[test]
 fn queued_replacement_preserves_preceding_seek_on_drained_source() {
-    let file = crate::playback::tests::pcm();
+    let file = pcm();
     let (mut worker, engine) = drained_worker(file.path());
     engine
         .send(AudioCommand::Seek {
@@ -1429,7 +1434,7 @@ fn queued_replacement_preserves_preceding_seek_on_drained_source() {
 
 #[test]
 fn seek_and_drained_eof_share_admission_before_terminal_delivery() {
-    let file = crate::playback::tests::pcm();
+    let file = pcm();
     let (mut worker, engine) = drained_worker(file.path());
     let events = engine.events.as_ref().unwrap();
 
@@ -1496,9 +1501,8 @@ fn seek_and_drained_eof_share_admission_before_terminal_delivery() {
 
 #[test]
 fn rejected_seeks_preserve_paused_playback_and_queued_pcm() {
-    let file = crate::playback::tests::pcm();
-    let (mut playback, mut render) =
-        crate::playback::tests::test_playback_selected(file.path(), None);
+    let file = pcm();
+    let (mut playback, mut render) = test_playback_selected(file.path(), None);
     playback.fill().unwrap();
     playback.pause(true);
     let (mut worker, _commands, events, _shutdown) = opening_worker();
@@ -1537,9 +1541,8 @@ fn rejected_seeks_preserve_paused_playback_and_queued_pcm() {
 #[test]
 fn paused_progress_reports_new_seek_identity_even_when_rejection_keeps_counters() {
     for rejected in [false, true] {
-        let file = crate::playback::tests::pcm();
-        let (mut playback, _render) =
-            crate::playback::tests::test_playback_selected(file.path(), None);
+        let file = pcm();
+        let (mut playback, _render) = test_playback_selected(file.path(), None);
         playback.pause(true);
         let (mut worker, _commands, events, _shutdown) = opening_worker();
         worker.playback = Some(playback);
@@ -1585,15 +1588,14 @@ fn decoder_seek_execution_failure_stops_opening_and_playback() {
     for during_opening in [true, false] {
         // The advertised final sample is absent: this target is representable,
         // but the real native FLAC demuxer cannot execute the seek.
-        let file = crate::source::tests::constant_flac_file(96_000, 11);
+        let file = constant_flac_file(96_000, 11);
         let (mut worker, _commands, events, _shutdown) = opening_worker();
         if during_opening {
             load_prefix(&mut worker, file.path(), DecoderHint::Native, 41);
             worker.opening.as_mut().unwrap().source =
                 Some(Source::open(file.path(), 65_536, DecoderHint::Native, false).unwrap());
         } else {
-            let (playback, _render) =
-                crate::playback::tests::test_playback_selected(file.path(), None);
+            let (playback, _render) = test_playback_selected(file.path(), None);
             worker.playback = Some(playback);
         }
         worker.command(AudioCommand::Seek {

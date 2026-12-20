@@ -67,7 +67,7 @@ mod tests {
 
     #[test]
     fn discovery_completion_publishes_system_state_without_playback_changes() {
-        let (_directory, mut core) = super::super::tests::fixture_with_database(Some(1.0));
+        let (_directory, mut core) = super::super::test_support::fixture_with_database(Some(1.0));
         core.publish();
         let before = core.shared.read().clone();
         let (_sender, finished) = oneshot::channel();

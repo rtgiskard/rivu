@@ -192,8 +192,9 @@ mod tests {
 
     #[test]
     fn invalid_pcm_disables_measurement_not_playback_and_seek_recovers() {
-        let file = crate::playback::tests::pcm();
-        let (mut playback, _) = crate::playback::tests::test_playback_selected(file.path(), None);
+        let file = crate::playback::test_support::pcm();
+        let (mut playback, _) =
+            crate::playback::test_support::test_playback_selected(file.path(), None);
         let samples = [0.1, -0.1].repeat(4_000);
         playback.source_loudness.push(&samples);
         let measured = playback.source_loudness.integrated_lufs();
@@ -219,8 +220,9 @@ mod tests {
 
     #[test]
     fn processed_audition_does_not_claim_original_source_loudness() {
-        let file = crate::playback::tests::pcm();
-        let (playback, _) = crate::playback::tests::test_playback_selected(file.path(), None);
+        let file = crate::playback::test_support::pcm();
+        let (playback, _) =
+            crate::playback::test_support::test_playback_selected(file.path(), None);
         let mut unavailable = SourceLoudness::new(&playback.source, false);
         unavailable.push(&[0.1; 4_000]);
         assert!(unavailable.analyzer.is_none());

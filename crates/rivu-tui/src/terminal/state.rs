@@ -321,4 +321,4 @@ impl Default for UiState {
 mod search_tests;
 
 #[cfg(test)]
-pub(super) mod tests;
+mod tests;

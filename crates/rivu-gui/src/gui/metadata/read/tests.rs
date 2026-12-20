@@ -457,7 +457,7 @@ fn unexpected_payload_fails_even_with_unusable_stamp_without_automatic_retry() {
 }
 #[test]
 fn refreshing_details_expire_while_the_original_reader_keeps_its_slot() {
-    use super::super::tests::track;
+    use super::super::test_support::track;
 
     let start = Instant::now();
     let mut owner = MetadataReadCoordinator::default();

@@ -2,6 +2,7 @@
 //! admission rejection separately from outcomes that require a running worker.
 use super::*;
 use crate::Event;
+use crate::test_support::real_dry_speech_bundle;
 use rivu_format::config::NeuralConfig;
 use std::path::{Path, PathBuf};
 
@@ -39,7 +40,7 @@ impl Worker {
                 scripted("retained-success", serde_json::json!({"id": model_id}))
             }
             Self::NativeManifest => scripted("native", serde_json::json!({"backend": "onnx"})),
-            Self::RealDry => return crate::tests::real_dry_speech_bundle(directory),
+            Self::RealDry => return real_dry_speech_bundle(directory),
         };
         let config = NeuralConfig {
             speech_interpreter: interpreter.clone(),

@@ -1049,7 +1049,7 @@ mod tests {
 
     #[test]
     fn selection_commit_survives_a_later_library_rollback() {
-        let (directory, core) = super::super::tests::fixture_with_database(Some(10.0));
+        let (directory, core) = super::super::test_support::fixture_with_database(Some(10.0));
         let database = directory.path().join("library.db");
         let path = core.track(1).unwrap().path;
         let current = core.store.queue_id_at(1).unwrap().unwrap();
@@ -1149,7 +1149,8 @@ mod tests {
     #[test]
     fn uncertain_scan_completion_publishes_known_commits_without_refreshing_views() {
         for supervisor_panicked in [false, true] {
-            let (_directory, mut core) = super::super::tests::fixture_with_database(Some(10.0));
+            let (_directory, mut core) =
+                super::super::test_support::fixture_with_database(Some(10.0));
             let before = core.state.query_revisions();
             let total = core.state.library.track_total;
             let playlist_total = core.state.library.playlist_total;
@@ -1293,7 +1294,8 @@ mod tests {
     #[test]
     fn completed_scan_without_display_impacts_keeps_core_track_cache_and_revisions() {
         for hidden_raw_write in [false, true] {
-            let (directory, mut core) = super::super::tests::fixture_with_database(Some(10.0));
+            let (directory, mut core) =
+                super::super::test_support::fixture_with_database(Some(10.0));
             let cached = core.track(1).unwrap();
             let before = core.state.query_revisions();
             let history = Arc::clone(&core.state.library.history);

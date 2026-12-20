@@ -9,10 +9,6 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-// Installed only in the isolated disconnect-test process.
-pub(super) static ARTWORK_POLLED: std::sync::OnceLock<crossbeam_channel::Sender<()>> =
-    std::sync::OnceLock::new();
-
 fn runtime_fixture() -> (tempfile::TempDir, crate::core::CoreRuntime) {
     let directory = tempfile::tempdir().unwrap();
     let config = directory.path().join("config.toml");

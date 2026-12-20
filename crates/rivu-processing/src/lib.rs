@@ -25,6 +25,8 @@ mod neural;
 mod reclaim;
 mod render;
 #[cfg(test)]
+mod test_support;
+#[cfg(test)]
 mod tests;
 
 pub use export::export_destination;

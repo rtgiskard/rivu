@@ -5,7 +5,7 @@ use super::*;
 #[test]
 fn encoded_session_limit_admits_large_small_canvas_before_thumbnail_reuse() {
     let directory = tempfile::tempdir().unwrap();
-    let bytes = super::super::tests::large_encoded_bmp();
+    let bytes = crate::gui::artwork::test_support::large_encoded_bmp();
     let (path, hash) = write_original(directory.path(), "bmp", bytes);
     let admitted = rivu_metadata::artwork::DEFAULT_MAX_IMAGE_BYTES;
     let lower = 8 * 1024 * 1024;
@@ -265,7 +265,7 @@ fn each_source_has_only_useful_discrete_files_and_content_changes_get_new_keys()
 fn animations_keep_frames_delays_and_never_create_thumbnail_files() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("source.gif");
-    fs::write(&path, super::super::tests::gif()).unwrap();
+    fs::write(&path, crate::gui::artwork::test_support::gif()).unwrap();
     let loaded = load_tier(&path, 256);
     assert!(loaded.animated);
     let image = loaded.image;
@@ -286,7 +286,7 @@ fn one_frame_animation_formats_report_original_policy_without_frame_count_infere
             image::Rgba([240, 10, 20, 255]),
         )))
         .unwrap();
-    let mut webp = super::super::tests::webp();
+    let mut webp = crate::gui::artwork::test_support::webp();
     let second_frame = webp
         .windows(4)
         .enumerate()

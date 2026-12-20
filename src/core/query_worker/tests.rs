@@ -1,4 +1,4 @@
-use super::super::tests::{catalog_database, edit_title, fixture, record_for_known_file};
+use super::super::test_support::{catalog_database, edit_title, fixture, record_for_known_file};
 use super::*;
 use rivu_protocol::query_tracking::QueryEpoch;
 

@@ -961,6 +961,11 @@ enum PublisherEvent {
     Artwork(zbus::Result<(ArtworkIdentity, Option<Artwork>)>),
 }
 
+// Installed only in the isolated disconnect-test process.
+#[cfg(test)]
+static ARTWORK_POLLED: std::sync::OnceLock<crossbeam_channel::Sender<()>> =
+    std::sync::OnceLock::new();
+
 /// Cold probes use the application's bounded blocking executor, never its reactor.
 /// publisher retains this future until physical completion, including shutdown.
 fn load_artwork(
@@ -986,7 +991,7 @@ fn load_artwork(
     let cancellation = Arc::clone(&cancelled);
     let completion = async move {
         #[cfg(test)]
-        if let Some(polled) = tests::ARTWORK_POLLED.get() {
+        if let Some(polled) = ARTWORK_POLLED.get() {
             let _ = polled.try_send(());
         }
         let result = workers

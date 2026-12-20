@@ -1650,7 +1650,7 @@ mod tests {
 
     #[gpui::test]
     fn retained_root_buttons_remove_only_their_original_paths(cx: &mut TestAppContext) {
-        let (directory, _runtime, settings) = super::super::tests::fixture(cx);
+        let (directory, _runtime, settings) = super::super::test_support::fixture(cx);
         let roots = ["a", "b", "c"].map(|name| directory.path().join(name));
         let window = cx.add_window({
             let settings = settings.clone();
@@ -1695,7 +1695,7 @@ mod tests {
 
     #[gpui::test]
     fn retained_root_button_cannot_edit_hidden_or_reopened_settings(cx: &mut TestAppContext) {
-        let (directory, runtime, settings) = super::super::tests::fixture(cx);
+        let (directory, runtime, settings) = super::super::test_support::fixture(cx);
         let roots = vec![directory.path().join("music")];
         let window = cx.add_window({
             let settings = settings.clone();

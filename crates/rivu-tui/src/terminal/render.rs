@@ -2066,4 +2066,34 @@ fn draw_tree(
 }
 
 #[cfg(test)]
-pub(super) mod tests;
+pub(super) fn render_view(ui: &mut UiState) -> String {
+    use ratatui::{Terminal, backend::TestBackend};
+    let mut terminal = Terminal::new(TestBackend::new(60, 5)).unwrap();
+    terminal
+        .draw(|frame| {
+            let rows = frame
+                .area()
+                .height
+                .saturating_sub(page_heading_rows(&ui.view))
+                .max(1);
+            commit_page_viewport(ui, rows as usize);
+            draw_current_page(
+                frame,
+                frame.area(),
+                &TuiSnapshot::default(),
+                ui,
+                TerminalColors::new(rivu_presentation::theme::Theme::default()),
+            );
+        })
+        .unwrap();
+    terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests;

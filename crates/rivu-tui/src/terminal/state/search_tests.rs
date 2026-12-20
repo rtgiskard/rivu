@@ -1,7 +1,7 @@
-use super::tests::{
+use super::*;
+use crate::terminal::test_support::{
     playlist_view, query_snapshot, queue_row, recent_tracks, response, result, track, tui_state,
 };
-use super::*;
 use rivu_protocol::model::{
     LibraryLocateResult, LibraryLocation, LibrarySort, Page, PlaylistEntryLocationBatch,
     PlaylistEntryLocationRow,
@@ -1667,7 +1667,7 @@ fn container_scan_restores_scroll_and_discards_nonvisible_scan_batches() {
 
 #[test]
 fn entry_navigation_and_search_do_not_reopen_failed_title_demand() {
-    let (mut tui, state, title) = super::tests::playlist_title_request();
+    let (mut tui, state, title) = crate::terminal::test_support::playlist_title_request();
     assert!(tui.ui.apply_query(
         &state,
         &title,

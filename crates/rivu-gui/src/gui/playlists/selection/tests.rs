@@ -37,7 +37,7 @@ use rivu_protocol::{
 
 #[gpui::test]
 fn location_refresh_reports_foreign_chunk_and_preserves_selection(cx: &mut gpui::TestAppContext) {
-    use super::super::content_menu_keyboard_tests::{fixture, select_source_entry};
+    use super::super::test_support::{fixture, select_source_entry};
     use rivu_protocol::model::PlaylistEntryLocationBatch;
 
     let (_dir, runtime, _save, app, _window) = fixture(cx);

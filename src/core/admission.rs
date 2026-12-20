@@ -740,7 +740,8 @@ mod tests {
             // Not attempted, confirmed rollback, and executing without a result
             // must survive both blocking and supervisor panic identically.
             for stage in 0..3 {
-                let (_directory, mut core) = super::super::tests::fixture_with_database(None);
+                let (_directory, mut core) =
+                    super::super::test_support::fixture_with_database(None);
                 let before = core.state.query_revisions();
                 let queue = core.store.queue_ids().unwrap();
                 install_panicking_saving(&mut core, move |saved| {
@@ -784,7 +785,7 @@ mod tests {
     #[test]
     fn projection_panic_after_commit_publishes_facts_and_recovers_without_replaying() {
         for shutdown in [false, true] {
-            let (directory, mut core) = super::super::tests::fixture_with_database(None);
+            let (directory, mut core) = super::super::test_support::fixture_with_database(None);
             let before = core.state.query_revisions();
             let before_queue = core.store.queue_ids().unwrap();
             let before_total = core.state.library.track_total;
@@ -917,7 +918,7 @@ mod tests {
 
     #[test]
     fn shutdown_preserves_saving_supervisor_failure_after_completion() {
-        let (directory, mut core) = super::super::tests::fixture_with_database(None);
+        let (directory, mut core) = super::super::test_support::fixture_with_database(None);
         let (_, events) = async_channel::bounded(3);
         let (finished_tx, finished) = oneshot::channel();
         let (facts_tx, saving_facts) = oneshot::channel();
@@ -949,7 +950,7 @@ mod tests {
 
     #[test]
     fn lost_commit_facts_block_database_operations_without_replaying_the_save() {
-        let (directory, mut core) = super::super::tests::fixture_with_database(None);
+        let (directory, mut core) = super::super::test_support::fixture_with_database(None);
         let path = directory.path().join("uncertain.wav");
         rivu_audio::test_support::write_i16_wav(&path, 1, 8_000, std::iter::repeat_n(0, 40_000))
             .unwrap();

@@ -371,7 +371,7 @@ mod tests {
         );
         assert_eq!(budget.used_bytes(), 0);
 
-        let longer = crate::source::tests::constant_flac_file(0, 12);
+        let longer = crate::source::test_support::constant_flac_file(0, 12);
         let renderer = SourceRenderer::open(
             longer.path(),
             None,

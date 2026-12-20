@@ -2,6 +2,8 @@ mod audition;
 mod paged;
 mod render;
 mod state;
+#[cfg(test)]
+mod test_support;
 mod worker;
 
 pub use audition::run_audition;

@@ -4,6 +4,8 @@ use rivu_metadata::artwork::{ArtworkCacheReport, ArtworkManager};
 mod library_stats;
 mod model;
 mod pages;
+#[cfg(test)]
+mod test_support;
 
 use model::{Completion, PanelApply, SettingsModel, Submission, Target};
 

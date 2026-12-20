@@ -335,7 +335,7 @@ mod tests {
 
     #[gpui::test]
     fn artwork_sessions_do_not_start_or_revive_root_statistics(cx: &mut gpui::TestAppContext) {
-        use super::super::tests::{fixture, open_window};
+        use super::super::test_support::{fixture, open_window};
         use super::super::{ArtworkOptions, Config, ConfigPatch};
 
         let (directory, runtime, settings) = fixture(cx);
@@ -628,7 +628,7 @@ mod tests {
 
     #[gpui::test]
     fn statistics_retention_wake_expires_without_reader_completion(cx: &mut gpui::TestAppContext) {
-        let (_directory, _runtime, settings) = super::super::tests::fixture(cx);
+        let (_directory, _runtime, settings) = super::super::test_support::fixture(cx);
         settings.update(cx, |this, cx| {
             let roots = vec![PathBuf::from("/music")];
             let now = cx.background_executor().now();

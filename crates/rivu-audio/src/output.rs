@@ -2367,7 +2367,7 @@ pub(super) fn test_backend_with_capacity(
     capacity: usize,
 ) -> (Output, impl FnMut(&mut [f32], u64) + use<>) {
     let (output, mut callback, analyzer) =
-        pcm_tests::test_output_layout(rate, paused, layout, layout, capacity);
+        test_output_layout(rate, paused, layout, layout, capacity);
     (output, move |data, millis| {
         let _keep_analyzer_alive = &analyzer;
         callback.render(
@@ -2379,6 +2379,68 @@ pub(super) fn test_backend_with_capacity(
         );
         callback.shared.forward_notifications();
     })
+}
+
+#[cfg(test)]
+fn test_output_layout(
+    rate: u32,
+    paused: bool,
+    source: &[Channel],
+    device: &[Channel],
+    capacity: usize,
+) -> (Output, OutputCallback, Arc<PcmControl>) {
+    let analyzer = Arc::new(PcmControl::new().unwrap());
+    analyzer
+        .window()
+        .retain_output(capacity / source.len(), rate, source.len())
+        .unwrap();
+    let (producer, consumer) = HeapRb::new(capacity).split();
+    analyzer.reset(rate, source);
+    let shared = Arc::new(OutputShared::new(1.0, paused, &analyzer));
+    let (_, errors) = bounded(4);
+    let output = Output {
+        stream: None,
+        producer,
+        shared: shared.clone(),
+        rate,
+        source_channels: source.len(),
+        errors,
+        submitted: 0,
+        final_heard_frames: None,
+        segment_id: NEXT_OUTPUT_SEGMENT.fetch_add(1, Ordering::Relaxed),
+        format: StreamFormat {
+            rate,
+            channels: device.len(),
+            layout: Arc::from(
+                device
+                    .iter()
+                    .map(|channel| channel.short_name())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            ),
+            sink_name: None,
+            remix_allowed: false,
+            resample_quality: None,
+        },
+        final_diagnostics: None,
+        on_close: None,
+    };
+    let callback = OutputCallback {
+        consumer,
+        shared,
+        channels: device.len(),
+        scratch: vec![0.0; source.len() * OutputCallback::BLOCK_FRAMES],
+        mapping: identity_or_mapping(
+            source.len(),
+            crate::channels::mapping(source, device).unwrap(),
+        ),
+        source_channels: source.len(),
+        rate,
+        clock: PlaybackClock::new(),
+        diagnostics: CallbackDiagnostics::default(),
+        graph_position: None,
+    };
+    (output, callback, analyzer)
 }
 
 #[cfg(test)]
@@ -2937,67 +2999,6 @@ mod pcm_tests {
     fn test_output(rate: u32, paused: bool) -> (Output, OutputCallback, Arc<PcmControl>) {
         let stereo = [Channel::FrontLeft, Channel::FrontRight];
         test_output_layout(rate, paused, &stereo, &stereo, 128)
-    }
-
-    pub(super) fn test_output_layout(
-        rate: u32,
-        paused: bool,
-        source: &[Channel],
-        device: &[Channel],
-        capacity: usize,
-    ) -> (Output, OutputCallback, Arc<PcmControl>) {
-        let analyzer = Arc::new(PcmControl::new().unwrap());
-        analyzer
-            .window()
-            .retain_output(capacity / source.len(), rate, source.len())
-            .unwrap();
-        let (producer, consumer) = HeapRb::new(capacity).split();
-        analyzer.reset(rate, source);
-        let shared = Arc::new(OutputShared::new(1.0, paused, &analyzer));
-        let (_, errors) = bounded(4);
-        let output = Output {
-            stream: None,
-            producer,
-            shared: shared.clone(),
-            rate,
-            source_channels: source.len(),
-            errors,
-            submitted: 0,
-            final_heard_frames: None,
-            segment_id: NEXT_OUTPUT_SEGMENT.fetch_add(1, Ordering::Relaxed),
-            format: StreamFormat {
-                rate,
-                channels: device.len(),
-                layout: Arc::from(
-                    device
-                        .iter()
-                        .map(|channel| channel.short_name())
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                ),
-                sink_name: None,
-                remix_allowed: false,
-                resample_quality: None,
-            },
-            final_diagnostics: None,
-            on_close: None,
-        };
-        let callback = OutputCallback {
-            consumer,
-            shared,
-            channels: device.len(),
-            scratch: vec![0.0; source.len() * OutputCallback::BLOCK_FRAMES],
-            mapping: identity_or_mapping(
-                source.len(),
-                crate::channels::mapping(source, device).unwrap(),
-            ),
-            source_channels: source.len(),
-            rate,
-            clock: PlaybackClock::new(),
-            diagnostics: CallbackDiagnostics::default(),
-            graph_position: None,
-        };
-        (output, callback, analyzer)
     }
 
     fn timestamp(callback_ms: u64, playback_ms: u64) -> OutputTimestamp {

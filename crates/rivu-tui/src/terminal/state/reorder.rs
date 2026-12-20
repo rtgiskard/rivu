@@ -339,9 +339,10 @@ impl UiState {
 
 #[cfg(test)]
 mod tests {
-    use super::{super::tests::queue_row, *};
+    use super::*;
     use crate::terminal::state::TuiState;
-    use crate::terminal::{state::tests::response, worker::QueryResult};
+    use crate::terminal::test_support::queue_row;
+    use crate::terminal::{test_support::response, worker::QueryResult};
     use crossterm::event::KeyModifiers;
     use rivu_presentation::i18n::Localizer;
     use rivu_protocol::{

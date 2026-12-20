@@ -8,6 +8,8 @@ pub(in crate::gui) mod session;
 mod source;
 
 #[cfg(test)]
+mod test_support;
+#[cfg(test)]
 mod tests;
 
 use super::{

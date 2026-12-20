@@ -222,7 +222,7 @@ fn metadata_pause_and_drop_share_one_coalesced_owner_wake() {
     let (wake, receiver) = pw::channel::channel();
     let layout = [FrontLeft, FrontRight];
     let (mut output, _callback, _analyzer) =
-        super::pcm_tests::test_output_layout(1000, false, &layout, &layout, 128);
+        super::test_output_layout(1000, false, &layout, &layout, 128);
     output.stream = Some(NativeStream {
         control: control.clone(),
         wake,

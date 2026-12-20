@@ -717,8 +717,12 @@ pub(crate) fn waveform_source(track: Option<&Track>) -> Option<(&Path, Option<Pl
 }
 
 #[cfg(test)]
+#[path = "visual_test_support.rs"]
+pub(crate) mod test_support;
+
+#[cfg(test)]
 #[path = "visual_tests.rs"]
-pub(crate) mod tests;
+mod tests;
 
 #[cfg(test)]
 mod worker_panic_tests {
@@ -864,7 +868,7 @@ mod worker_panic_tests {
                     ..VisualizerDemand::default()
                 },
             });
-            assert!(tests::next_subscription(&mut f.server).await.0);
+            assert!(test_support::next_subscription(&mut f.server).await.0);
             write_status(
                 &mut f.server,
                 PcmState {

@@ -123,7 +123,7 @@ pub struct ClientSession {
     expected_instance: Option<u32>,
     next_query_id: u64,
     #[cfg(test)]
-    response_clock: Option<Arc<tests::ResponseClock>>,
+    response_clock: Option<Arc<test_support::ResponseClock>>,
 }
 
 /// Create a session for a data directory; connect and handshake on its first request.
@@ -568,5 +568,7 @@ pub fn request_command(data_dir: &Path, command: impl Into<AppCommand>) -> Resul
     client_session(data_dir).request_command(command)
 }
 
+#[cfg(test)]
+mod test_support;
 #[cfg(test)]
 mod tests;

@@ -54,21 +54,23 @@ fn new_owner(runtime: &CoreRuntime, cx: &mut gpui::App) -> Entity<VisualizerRunt
 
 #[test]
 fn transport_gap_invalidation_restages_and_stops_the_display_clock() {
-    crate::transport::visual::tests::with_gap_invalidation(|client, previous, invalidation| {
-        let mut staging = previous.clone();
-        let mut sequence = previous.sequence;
-        let mut clock = AnimationClock::default();
-        clock.accept(previous, Instant::now());
-        assert!(client.consume_current_analysis(|frame| {
-            assert_eq!(frame.sequence, invalidation.sequence);
-            stage_analysis_frame(&mut staging, &mut sequence, false, frame)
-        }));
-        assert!(staging.settings.is_none());
-        assert!(staging.generation > previous.generation);
-        clock.accept(&staging, Instant::now());
-        assert!(clock.source.is_none());
-        assert_eq!(clock.advance(Instant::now()), Duration::ZERO);
-    });
+    crate::transport::visual::test_support::with_gap_invalidation(
+        |client, previous, invalidation| {
+            let mut staging = previous.clone();
+            let mut sequence = previous.sequence;
+            let mut clock = AnimationClock::default();
+            clock.accept(previous, Instant::now());
+            assert!(client.consume_current_analysis(|frame| {
+                assert_eq!(frame.sequence, invalidation.sequence);
+                stage_analysis_frame(&mut staging, &mut sequence, false, frame)
+            }));
+            assert!(staging.settings.is_none());
+            assert!(staging.generation > previous.generation);
+            clock.accept(&staging, Instant::now());
+            assert!(clock.source.is_none());
+            assert_eq!(clock.advance(Instant::now()), Duration::ZERO);
+        },
+    );
 }
 
 fn demand(layout: &layout::Layout) -> crate::gui::workspace::WorkspacePanels {

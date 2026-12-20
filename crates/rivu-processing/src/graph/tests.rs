@@ -1,6 +1,7 @@
 use super::*;
-use crate::tests::{
-    CHAIN_OUTPUT, bypassed_iir, chain, graph_request, samples, unity_fir, unity_mix,
+use crate::test_support::{
+    CHAIN_OUTPUT, bypassed_iir, chain, graph_request, real_dry_speech_bundle, samples, unity_fir,
+    unity_mix,
 };
 
 fn speech() -> GraphNodeKind {
@@ -186,7 +187,7 @@ fn first_model_streams_causal_prefix_with_only_one_pcm_budget() {
         .collect();
     audio::test_support::write_float_wav(&path, 2, 48_000, data.iter().copied()).unwrap();
     let track = rivu_protocol::test_support::artwork_track(path);
-    let (model, _) = crate::tests::real_dry_speech_bundle(directory.path());
+    let (model, _) = real_dry_speech_bundle(directory.path());
     let fir = GraphNodeKind::Equalizer {
         config: EqualizerConfig {
             enabled: true,

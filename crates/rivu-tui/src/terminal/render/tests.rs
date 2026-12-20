@@ -1,5 +1,5 @@
 use super::*;
-use crate::terminal::state::{TuiState, tests::*};
+use crate::terminal::{state::TuiState, test_support::*};
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{Terminal, backend::TestBackend};
 use rivu_protocol::{model::Query, response::ViewResponse};
@@ -797,34 +797,6 @@ fn playback_markers_follow_occurrence_and_status_not_selection() {
         assert_eq!(selected_row[marker_x].symbol(), " ");
         assert_eq!(page.selected().unwrap().id, 18);
     }
-}
-
-pub(in crate::terminal) fn render_view(ui: &mut UiState) -> String {
-    let mut terminal = test_terminal(60, 5);
-    terminal
-        .draw(|frame| {
-            let rows = frame
-                .area()
-                .height
-                .saturating_sub(page_heading_rows(&ui.view))
-                .max(1);
-            commit_page_viewport(ui, rows as usize);
-            draw_current_page(
-                frame,
-                frame.area(),
-                &TuiSnapshot::default(),
-                ui,
-                TerminalColors::new(rivu_presentation::theme::Theme::default()),
-            );
-        })
-        .unwrap();
-    terminal
-        .backend()
-        .buffer()
-        .content
-        .iter()
-        .map(|cell| cell.symbol())
-        .collect()
 }
 
 #[test]

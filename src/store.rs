@@ -312,4 +312,6 @@ fn changed(n: usize, k: &str, id: i64) -> Result<()> {
 }
 
 #[cfg(test)]
+mod test_support;
+#[cfg(test)]
 mod tests;

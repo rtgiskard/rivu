@@ -1,3 +1,4 @@
+use super::test_support::track;
 use super::*;
 use crate::test_support::CoreRuntime;
 use gpui::{EntityInputHandler, TestAppContext};
@@ -6,34 +7,6 @@ use rivu_protocol::response::QueryError;
 use rivu_protocol::wire::{
     CommandOutcome, CommandOutput, CommandReceipt, CommandReply, SourceTagOutput,
 };
-
-pub(super) fn track(id: i64, title: &str) -> Track {
-    Track {
-        id,
-        title: title.into(),
-        path: Default::default(),
-        fingerprint: None,
-        cue: None,
-        artist: "artist".into(),
-        album: "album".into(),
-        duration: None,
-        codec: String::new(),
-        channels: 0,
-        sample_rate: 0,
-        bitrate_bps: None,
-        bitrate_exact: false,
-        track_number: None,
-        disc_number: None,
-        bits_per_sample: None,
-        release_date: None,
-        replaygain_track_gain: None,
-        favorite: false,
-        decoder_hint: DecoderHint::Auto,
-        missing: false,
-        play_count: 0,
-        last_played: None,
-    }
-}
 
 #[gpui::test]
 fn source_peak_rejects_changed_selection_file_and_explicit_reload(cx: &mut TestAppContext) {

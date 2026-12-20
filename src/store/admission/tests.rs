@@ -195,7 +195,7 @@ fn source_refresh_reports_only_effective_history_changes_for_played_members() {
         assert!(!apply(source.clone()).history);
         assert!(store.history(10).unwrap().is_empty());
         store.mark_played(id, 42).unwrap();
-        let history = crate::store::tests::history_values(&store);
+        let history = crate::store::test_support::history_values(&store);
         source.size += 1;
         source.modified_ns += 1;
         source.media.codec = "flac".into();
@@ -203,17 +203,20 @@ fn source_refresh_reports_only_effective_history_changes_for_played_members() {
         let technical = apply(source.clone());
         assert!(technical.library);
         assert!(!technical.history);
-        assert_eq!(crate::store::tests::history_values(&store), history);
+        assert_eq!(crate::store::test_support::history_values(&store), history);
         source.media.title = "Played title".into();
         assert!(apply(source.clone()).history);
         assert_eq!(store.history(10).unwrap()[0].title, "Played title");
         store
             .edit_track(id, Some("Personal title"), None, None, None, None)
             .unwrap();
-        let overridden = crate::store::tests::history_values(&store);
+        let overridden = crate::store::test_support::history_values(&store);
         source.media.title = "Refreshed title".into();
         assert!(apply(source).history);
-        assert_ne!(crate::store::tests::history_values(&store), overridden);
+        assert_ne!(
+            crate::store::test_support::history_values(&store),
+            overridden
+        );
         assert_eq!(store.history(10).unwrap()[0].title, "Refreshed title");
     }
 }

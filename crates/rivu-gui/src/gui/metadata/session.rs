@@ -513,7 +513,7 @@ impl MetadataSession {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gui::metadata::tests::track;
+    use crate::gui::metadata::test_support::track;
 
     fn loaded() -> MetadataSession {
         let mut session = MetadataSession::default();

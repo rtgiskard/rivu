@@ -2519,4 +2519,6 @@ pub(super) fn opening_prefix_file(
 }
 
 #[cfg(test)]
-pub(super) mod tests;
+pub(super) mod test_support;
+#[cfg(test)]
+mod tests;

@@ -530,7 +530,7 @@ fn sampled_frames_preserve_real_transitions_and_default_unusable_covers(
     let mut corrupt =
         rivu_protocol::test_support::artwork_track(directory.path().join("corrupt.wav"));
     corrupt.id = 5;
-    let bytes = crate::gui::artwork::gif_with_corrupt_second_frame();
+    let bytes = crate::gui::artwork::test_support::gif_with_corrupt_second_frame();
     rivu_metadata::artwork::test_support::pictures_wav(
         &corrupt.path,
         3,

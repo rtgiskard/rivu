@@ -1,5 +1,6 @@
 use crate::library::{CueRecord, ProbeProvenance, RegisteredCueMetadata, ScanRecord, ScanResult};
 use crate::store::scan::{PROBE_VERSION, encode_probe_version};
+use crate::store::test_support::history_values;
 use crate::store::{CatalogChanges, Store};
 use rivu_audio::MediaInfo;
 use rivu_protocol::model::CueSegment;
@@ -383,14 +384,14 @@ fn cue_refresh_reports_played_title_changes_without_technical_history_churn() {
         ..Default::default()
     });
     store.mark_played(id, 42).unwrap();
-    let history = super::history_values(&store);
+    let history = history_values(&store);
     std::sync::Arc::make_mut(&mut scan.segments[0].source)
         .media
         .codec = "flac".into();
     let technical = store.apply_scan(&scan).unwrap();
     assert!(technical.library);
     assert!(!technical.history);
-    assert_eq!(super::history_values(&store), history);
+    assert_eq!(history_values(&store), history);
     let mut metadata = cue_metadata();
     metadata.title = "New segment title".into();
     scan.segments[0] =
@@ -400,11 +401,11 @@ fn cue_refresh_reports_played_title_changes_without_technical_history_churn() {
     store
         .edit_track(id, Some("Personal segment"), None, None, None, None)
         .unwrap();
-    let overridden = super::history_values(&store);
+    let overridden = history_values(&store);
     metadata.title = "Refreshed segment title".into();
     scan.segments[0] = CueRecord::registered(source, cue, metadata, Some(60.0));
     assert!(store.apply_scan(&scan).unwrap().history);
-    assert_ne!(super::history_values(&store), overridden);
+    assert_ne!(history_values(&store), overridden);
     assert_eq!(
         store.history(10).unwrap()[0].title,
         "Refreshed segment title"
