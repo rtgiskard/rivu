@@ -11,30 +11,15 @@ pub(in crate::core) enum Event {
     SavingRetired(Result<()>),
 }
 
-/// Evidence for the single admission transaction, independent of view reads.
-#[derive(Debug, Default)]
-enum AdmissionCommit {
-    #[default]
-    NotAttempted,
-    Pending,
-    NotCommitted,
-    Confirmed {
-        inserted: usize,
-        impacts: crate::store::CatalogChanges,
-    },
-    Unknown,
-}
-
-impl AdmissionCommit {
-    fn retire(&mut self) {
-        if matches!(self, Self::Pending) {
-            *self = Self::Unknown;
-        }
-    }
+/// Payload retained for the admission transaction after its commit state is known.
+#[derive(Debug)]
+struct AdmissionCommitFacts {
+    inserted: usize,
+    impacts: crate::store::CatalogChanges,
 }
 
 pub(in crate::core) struct Saved {
-    commit: AdmissionCommit,
+    commit: CatalogCommit<AdmissionCommitFacts>,
     queue: Option<Result<QueueState>>,
     track_total: Option<Result<usize>>,
     history: Option<Result<Vec<HistoryEntry>>>,
@@ -47,7 +32,7 @@ pub(in crate::core) struct Saved {
 impl Saved {
     fn new(rejected: usize, errors: Vec<String>) -> Self {
         Self {
-            commit: AdmissionCommit::NotAttempted,
+            commit: CatalogCommit::NotAttempted,
             queue: None,
             track_total: None,
             history: None,
@@ -60,7 +45,7 @@ impl Saved {
 
     fn unknown(error: impl Into<anyhow::Error>) -> Self {
         let mut saved = Self::new(0, Vec::new());
-        saved.commit = AdmissionCommit::Unknown;
+        saved.commit = CatalogCommit::Unknown;
         saved.error = Some(error.into());
         saved
     }
@@ -77,14 +62,14 @@ impl Saved {
         &mut self,
         transaction: impl FnOnce() -> Result<(usize, crate::store::CatalogChanges, usize)>,
     ) -> Option<crate::store::CatalogChanges> {
-        self.commit = AdmissionCommit::Pending;
+        self.commit = CatalogCommit::Pending;
         match transaction() {
             Ok((inserted, impacts, _)) => {
-                self.commit = AdmissionCommit::Confirmed { inserted, impacts };
+                self.commit = CatalogCommit::Confirmed(AdmissionCommitFacts { inserted, impacts });
                 Some(impacts)
             }
             Err(error) => {
-                self.commit = AdmissionCommit::NotCommitted;
+                self.commit = CatalogCommit::NotCommitted;
                 self.error = Some(error.context("External audio admission was not committed"));
                 None
             }
@@ -323,8 +308,7 @@ impl Core {
         let worker = self.executor.spawn(async move {
             let lookup_cancellation = worker_cancellation.clone();
             let lookup_sender = sender.clone();
-            let mut last_phase = None;
-            let mut last_emit = Instant::now() - Duration::from_millis(100);
+            let mut throttle = ScanProgressThrottle::default();
             let preparation = library::prepare_external_admission(
                 &workers,
                 paths,
@@ -334,14 +318,8 @@ impl Core {
                 ffmpeg_enabled,
                 &worker_cancellation,
                 move |progress| {
-                    if last_phase != Some(progress.phase)
-                        || last_emit.elapsed() >= Duration::from_millis(100)
-                    {
-                        last_phase = Some(progress.phase);
-                        last_emit = Instant::now();
-                        if sender.is_empty() {
-                            let _ = sender.try_send(Event::Progress(progress));
-                        }
+                    if throttle.should_emit(progress.phase) && sender.is_empty() {
+                        let _ = sender.try_send(Event::Progress(progress));
                     }
                 },
             );
@@ -356,20 +334,7 @@ impl Core {
             let _ = finished_tx.send(Event::Prepared(result));
         });
         self.active_external_admission = Some(ExternalAdmissionTask {
-            status: ScanTaskStatus {
-                id,
-                progress: ScanProgress {
-                    phase: ScanPhase::Discovering,
-                    processed: 0,
-                    total: None,
-                    errors: 0,
-                    path: None,
-                },
-                message: "Preparing external audio files…".into(),
-                library_committed: false,
-                playlist_id: None,
-                error: None,
-            },
+            status: new_scan_task_status(id, "Preparing external audio files…"),
             events,
             finished,
             saving_facts: None,
@@ -498,20 +463,20 @@ impl Core {
             saved.failed(error);
         }
         saved.commit.retire();
-        let (committed, queued) = match saved.commit {
-            AdmissionCommit::Confirmed { inserted, impacts } => {
-                self.announce_catalog_changes(impacts);
+        let (committed, queued) = match &saved.commit {
+            CatalogCommit::Confirmed(AdmissionCommitFacts { inserted, impacts }) => {
+                self.announce_catalog_changes(*impacts);
                 // Tokens and missing views are independent. None is not a
                 // successful empty projection and must remain recoverable.
                 self.transport.projection_stale |= saved.queue.is_none();
                 self.projections.current_track |= impacts.current_track.unwrap_or(impacts.library)
                     && saved.current_track.is_none();
-                (true, inserted)
+                (true, *inserted)
             }
             _ => (false, 0),
         };
         task.status.library_committed = committed;
-        if matches!(saved.commit, AdmissionCommit::Unknown) {
+        if matches!(saved.commit, CatalogCommit::Unknown) {
             self.database_outcome_uncertain();
             task.status.progress.phase = ScanPhase::Failed;
             task.status.message = "Database outcome is uncertain; restart Rivu".into();
@@ -730,7 +695,7 @@ mod tests {
         };
         drop(job);
         let saved = facts.try_recv().unwrap().unwrap();
-        assert!(matches!(saved.commit, AdmissionCommit::NotAttempted));
+        assert!(matches!(saved.commit, CatalogCommit::NotAttempted));
         assert!(saved.error.is_none());
     }
 
@@ -749,7 +714,7 @@ mod tests {
                         0 => {}
                         1 => {
                             saved.admit(|| bail!("injected ordinary admission error"));
-                            assert!(matches!(saved.commit, AdmissionCommit::NotCommitted));
+                            assert!(matches!(saved.commit, CatalogCommit::NotCommitted));
                         }
                         2 => {
                             saved.admit(|| panic!("injected transaction panic"));
@@ -979,7 +944,7 @@ mod tests {
                     .take()
                     .unwrap();
                 let saved = facts.try_recv().unwrap().unwrap();
-                assert!(matches!(saved.commit, AdmissionCommit::Confirmed { .. }));
+                assert!(matches!(saved.commit, CatalogCommit::Confirmed(_)));
                 drop(saved);
                 core.external_admission_event(event);
                 break;

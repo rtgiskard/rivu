@@ -396,31 +396,7 @@ impl Core {
 
     /// No conflicting catalog operation may publish stale facts across an accepted write.
     pub(in crate::core) fn source_tag_control(&self, command: &Command) -> Result<()> {
-        if let Some(pending) = &self.pending_written_source {
-            let conflicting = match command {
-                Command::QueueExternalPaths { .. }
-                | Command::RelocateTrack { .. }
-                | Command::OptimizeDatabase
-                | Command::RemoveMissingTracks => true,
-                Command::EditTrack { track_id, .. }
-                | Command::SetReplayGain { track_id, .. }
-                | Command::SyncTrackTags { track_id, .. }
-                | Command::KeepTrackIndependent { track_id } => *track_id == pending.track_id,
-                Command::RemoveTracks { track_ids } => track_ids.contains(&pending.track_id),
-                _ => false,
-            };
-            ensure!(
-                !conflicting,
-                "A saved file is awaiting database synchronization; synchronize it first"
-            );
-        }
-        let Some(task) = &self.active_source_tags else {
-            return Ok(());
-        };
-        if task.expected.is_none() {
-            return Ok(());
-        }
-        let conflicting = match command {
+        let conflicts = |id: i64| match command {
             Command::QueueExternalPaths { .. }
             | Command::RelocateTrack { .. }
             | Command::OptimizeDatabase
@@ -428,15 +404,27 @@ impl Core {
             Command::EditTrack { track_id, .. }
             | Command::SetReplayGain { track_id, .. }
             | Command::SyncTrackTags { track_id, .. }
-            | Command::RetrySourceTagSync { track_id, .. }
-            | Command::KeepTrackIndependent { track_id } => *track_id == task.track.id,
-            Command::RemoveTracks { track_ids } => track_ids.contains(&task.track.id),
+            | Command::KeepTrackIndependent { track_id } => *track_id == id,
+            Command::RemoveTracks { track_ids } => track_ids.contains(&id),
             _ => false,
         };
-        ensure!(
-            !conflicting,
-            "Source tags are being saved; this library operation was not executed"
-        );
+        if let Some(pending) = &self.pending_written_source {
+            ensure!(
+                !conflicts(pending.track_id),
+                "A saved file is awaiting database synchronization; synchronize it first"
+            );
+        }
+        if let Some(task) = &self.active_source_tags
+            && task.expected.is_some()
+        {
+            let id = task.track.id;
+            let retry =
+                matches!(command, Command::RetrySourceTagSync { track_id, .. } if *track_id == id);
+            ensure!(
+                !conflicts(id) && !retry,
+                "Source tags are being saved; this library operation was not executed"
+            );
+        }
         Ok(())
     }
 }

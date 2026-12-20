@@ -79,6 +79,74 @@ pub(super) fn retire_optional_worker(
         .take()
         .map_or(Ok(()), |worker| retire_worker(worker, panic_message))
 }
+
+/// Evidence for one database transaction, independent of cached projections.
+#[derive(Debug, Default)]
+enum CatalogCommit<T> {
+    #[default]
+    NotAttempted,
+    Pending,
+    NotCommitted,
+    Confirmed(T),
+    Unknown,
+}
+
+impl<T> CatalogCommit<T> {
+    fn confirmed(&self) -> Option<&T> {
+        match self {
+            Self::Confirmed(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    fn retire(&mut self) {
+        if matches!(self, Self::Pending) {
+            *self = Self::Unknown;
+        }
+    }
+
+    fn is_unknown(&self) -> bool {
+        matches!(self, Self::Unknown)
+    }
+}
+
+/// Shared non-blocking progress policy for media scans.
+#[derive(Default)]
+struct ScanProgressThrottle {
+    last: Option<(ScanPhase, Instant)>,
+}
+
+impl ScanProgressThrottle {
+    fn should_emit(&mut self, phase: ScanPhase) -> bool {
+        let now = Instant::now();
+        if let Some((previous, time)) = self.last
+            && phase == previous
+            && now.duration_since(time) < Duration::from_millis(100)
+        {
+            return false;
+        }
+        self.last = Some((phase, now));
+        true
+    }
+}
+
+fn new_scan_task_status(id: u64, message: &'static str) -> ScanTaskStatus {
+    ScanTaskStatus {
+        id,
+        progress: ScanProgress {
+            phase: ScanPhase::Discovering,
+            processed: 0,
+            total: None,
+            errors: 0,
+            path: None,
+        },
+        message: message.into(),
+        library_committed: false,
+        playlist_id: None,
+        error: None,
+    }
+}
+
 #[expect(
     clippy::large_enum_variant,
     reason = "Keep one-shot query replies inline instead of allocating a response box"

@@ -116,36 +116,6 @@ enum ScanInput {
     Import { path: PathBuf, name: String },
 }
 
-/// Evidence belongs to a single transaction, never to the whole scan pipeline.
-#[derive(Debug, Default)]
-enum CatalogCommit<T> {
-    #[default]
-    NotAttempted,
-    Pending,
-    NotCommitted,
-    Confirmed(T),
-    Unknown,
-}
-
-impl<T> CatalogCommit<T> {
-    fn confirmed(&self) -> Option<&T> {
-        match self {
-            Self::Confirmed(value) => Some(value),
-            _ => None,
-        }
-    }
-
-    fn retire(&mut self) {
-        if matches!(self, Self::Pending) {
-            *self = Self::Unknown;
-        }
-    }
-
-    fn is_unknown(&self) -> bool {
-        matches!(self, Self::Unknown)
-    }
-}
-
 #[derive(Debug, Default)]
 struct ScanCommits {
     selection: CatalogCommit<Option<u64>>,
@@ -492,31 +462,25 @@ impl Core {
                 errors: 0,
                 path: None,
             };
-            let mut last_phase = None;
-            let mut last_emit = Instant::now() - Duration::from_millis(100);
+            let mut throttle = ScanProgressThrottle::default();
             let progress_sender = sender.clone();
             let mut progress = |phase, processed, total, errors, path: Option<&Path>| {
                 latest.phase = phase;
                 latest.processed = processed;
                 latest.total = total;
                 latest.errors = errors;
-                let transition = last_phase != Some(phase);
-                if transition || last_emit.elapsed() >= Duration::from_millis(100) {
-                    last_phase = Some(phase);
-                    last_emit = Instant::now();
-                    if progress_sender.is_empty() {
-                        let event = ScanProgress {
-                            phase,
-                            processed,
-                            total,
-                            errors,
-                            path: path.map(Path::to_path_buf),
-                        };
-                        let _ = progress_sender.try_send(ScanEvent::Progress {
-                            id,
-                            progress: event,
-                        });
-                    }
+                if throttle.should_emit(phase) && progress_sender.is_empty() {
+                    let event = ScanProgress {
+                        phase,
+                        processed,
+                        total,
+                        errors,
+                        path: path.map(Path::to_path_buf),
+                    };
+                    let _ = progress_sender.try_send(ScanEvent::Progress {
+                        id,
+                        progress: event,
+                    });
                 }
             };
             let preparation_started = Instant::now();
@@ -627,20 +591,7 @@ impl Core {
         });
         self.next_scan_id = next_id;
         self.active_scan = Some(ScanTask {
-            status: ScanTaskStatus {
-                id,
-                progress: ScanProgress {
-                    phase: ScanPhase::Discovering,
-                    processed: 0,
-                    total: None,
-                    errors: 0,
-                    path: None,
-                },
-                message: "Discovering audio files…".into(),
-                library_committed: false,
-                playlist_id: None,
-                error: None,
-            },
+            status: new_scan_task_status(id, "Discovering audio files…"),
             owner,
             cancellation,
             worker,
