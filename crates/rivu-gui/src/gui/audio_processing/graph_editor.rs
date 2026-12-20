@@ -18,6 +18,8 @@ const NODE_WIDTH: f32 = 220.;
 const HEADER: f32 = 36.;
 const PORT_ROW: f32 = 28.;
 const HISTORY_LIMIT: usize = 64;
+// Match GPUI's drag slop in screen pixels, independent of graph zoom.
+const NODE_DRAG_THRESHOLD_PX: f64 = 2.;
 // The smallest nonzero scale that can reach GPUI's f32 pixel boundary.
 const MIN_GRAPH_ZOOM: f64 = f32::from_bits(1) as f64;
 
@@ -147,6 +149,8 @@ fn clipped_graph_curve(
 pub(super) struct GraphPointer {
     pub(super) panel: u64,
     start: Point<Pixels>,
+    click_count: usize,
+    dragged: bool,
     origin: [f64; 2],
     node: Option<u64>,
     preview: [f64; 2],
@@ -171,6 +175,7 @@ pub(super) struct GraphEditorState {
     redo: VecDeque<ProcessingGraph>,
     pending: Option<PendingEdit>,
     pub(super) pointer: Option<GraphPointer>,
+    pub(super) first_click_target: Option<(u64, u64)>,
     pub(super) bounds: MeasuredGraph,
     draft_stamps: HashMap<FieldKey, DraftStamp>,
     draft_generation: u64,
@@ -197,6 +202,7 @@ impl Default for GraphEditorState {
             redo: VecDeque::new(),
             pending: None,
             pointer: None,
+            first_click_target: None,
             bounds: Rc::new(Cell::new(None)),
             draft_stamps: HashMap::new(),
             draft_generation: 0,
@@ -279,6 +285,7 @@ impl AudioProcessing {
                 self.close_model_menu(cx);
             }
             self.graph_editor.pointer = None;
+            self.graph_editor.first_click_target = None;
             if self.graph_editor.pending.is_none() && self.graph_editor.revision.is_some() {
                 self.graph_editor.undo.clear();
                 self.graph_editor.redo.clear();
@@ -804,6 +811,8 @@ impl AudioProcessing {
             panel,
             node,
             start: event.position,
+            click_count: event.click_count,
+            dragged: false,
             origin,
             preview: origin,
             bounds,
@@ -838,10 +847,70 @@ impl AudioProcessing {
             f64::from(f32::from(position.y)) - f64::from(f32::from(pointer.start.y)),
         ];
         pointer.preview = if pointer.node.is_some() {
+            if !pointer.dragged {
+                if delta[0] * delta[0] + delta[1] * delta[1] <= NODE_DRAG_THRESHOLD_PX.powi(2) {
+                    return;
+                }
+                pointer.dragged = true;
+            }
             self.graph_editor.view.dragged(pointer.origin, delta)
         } else {
             std::array::from_fn(|axis| pointer.origin[axis] + delta[axis])
         };
+        cx.notify();
+    }
+
+    fn graph_finish_pointer(
+        &mut self,
+        panel: u64,
+        event: &MouseUpEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Consume the previous click even when a port or background owns this release.
+        let previous = if event.button == MouseButton::Left
+            && self.graph_editor.workbench.panel == Some(panel)
+        {
+            self.graph_editor.first_click_target.take()
+        } else {
+            None
+        };
+        if !self
+            .graph_editor
+            .pointer
+            .as_ref()
+            .is_some_and(|p| p.panel == panel && p.button == event.button)
+        {
+            return;
+        }
+        self.graph_move_pointer(event.position, window, cx);
+        let Some(pointer) = self.graph_editor.pointer.take() else {
+            return;
+        };
+        match pointer.node {
+            None => self.graph_editor.view.pan = pointer.preview,
+            Some(id) if pointer.preview != pointer.origin => self.graph_edit(
+                GraphEdit::Move {
+                    id,
+                    position: graph_stored_position(pointer.preview),
+                },
+                cx,
+            ),
+            Some(id) if !pointer.dragged => {
+                let target = (panel, id);
+                match pointer.click_count {
+                    1 => self.graph_editor.first_click_target = Some(target),
+                    2 if previous == Some(target) => {
+                        if self.graph_editor.selected != Some(id) {
+                            self.graph_select(id, cx);
+                        }
+                        self.show_graph_node_settings();
+                    }
+                    _ => {}
+                }
+            }
+            Some(_) => {}
+        }
         cx.notify();
     }
 
@@ -875,30 +944,7 @@ impl AudioProcessing {
         window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
             if phase == DispatchPhase::Capture {
                 let _ = entity.update(cx, |this, cx| {
-                    if this
-                        .graph_editor
-                        .pointer
-                        .as_ref()
-                        .is_some_and(|p| p.panel == panel && p.button == event.button)
-                    {
-                        this.graph_move_pointer(event.position, window, cx);
-                        if let Some(pointer) = this.graph_editor.pointer.take() {
-                            if let Some(id) = pointer.node {
-                                if pointer.preview != pointer.origin {
-                                    this.graph_edit(
-                                        GraphEdit::Move {
-                                            id,
-                                            position: graph_stored_position(pointer.preview),
-                                        },
-                                        cx,
-                                    );
-                                }
-                            } else {
-                                this.graph_editor.view.pan = pointer.preview;
-                            }
-                        }
-                        cx.notify();
-                    }
+                    this.graph_finish_pointer(panel, event, window, cx);
                 });
             }
         });

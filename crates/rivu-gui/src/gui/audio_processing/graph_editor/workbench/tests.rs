@@ -326,6 +326,93 @@ fn click(window: &mut Window, cx: &mut App, position: Point<Pixels>) {
     test_support::release_left(window, cx, position);
 }
 
+struct WorkspaceWindow(Entity<AudioProcessing>);
+
+impl Render for WorkspaceWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.0
+            .update(cx, |this, cx| this.graph_workspace(PANEL, window, cx))
+    }
+}
+
+#[gpui::test]
+fn double_click_shows_node_settings_in_both_workbench_layouts(cx: &mut TestAppContext) {
+    let (_directory, _runtime, owner, _, _, _) = fixture(cx, false);
+    let handle = cx
+        .open_window(size(px(900.), px(1200.)), |_, _| {
+            WorkspaceWindow(owner.clone())
+        })
+        .into();
+    for wide in [false, true] {
+        owner.update(cx, |this, cx| {
+            this.command_active = false;
+            this.graph_select(3, cx);
+            let state = &mut this.graph_editor.workbench;
+            state.wide = wide;
+            state.inspector_open = false;
+            state.parameters = false;
+        });
+        draw(cx, handle);
+        let bounds = |cx: &mut TestAppContext, selector| {
+            VisualTestContext::from_window(handle, cx).debug_bounds(selector)
+        };
+        let port = bounds(cx, "graph-port-7-4-false-0").unwrap();
+        let position = point(port.center().x, port.origin.y - px(2.));
+        let port = point(port.center().x, port.origin.y + px(2.));
+        let source = bounds(cx, "graph-card-7-1").unwrap().origin + point(px(16.), px(16.));
+        for (start, count, drag, selected, opens) in [
+            (source, 1, false, 1, false),
+            (position, 2, false, 4, false),
+            (port, 1, false, 4, false),
+            (position, 2, false, 4, false),
+            (position, 1, true, 4, false),
+            (position, 2, false, 4, false),
+            (position, 1, false, 4, false),
+            (position, 2, false, 4, true),
+        ] {
+            cx.update_window(handle, |_, window, cx| {
+                window.dispatch_event(
+                    MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: start,
+                        click_count: count,
+                        ..Default::default()
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                if drag {
+                    window.dispatch_event(
+                        MouseMoveEvent {
+                            position: start + point(px(16.), px(0.)),
+                            pressed_button: Some(MouseButton::Left),
+                            ..Default::default()
+                        }
+                        .to_platform_input(),
+                        cx,
+                    );
+                }
+                window.dispatch_event(
+                    MouseUpEvent {
+                        button: MouseButton::Left,
+                        position: start + point(px(if drag { 0. } else { 1. }), px(0.)),
+                        click_count: count,
+                        ..Default::default()
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                assert_eq!(owner.read(cx).graph_editor.selected, Some(selected));
+                assert!(!owner.read(cx).graph_busy());
+            })
+            .unwrap();
+            draw(cx, handle);
+            assert_eq!(bounds(cx, "graph-delete-7").is_some(), opens);
+        }
+        assert_eq!(bounds(cx, "graph-card-7-4").is_some(), wide);
+    }
+}
+
 #[gpui::test]
 fn zoom_and_inspector_keys_preserve_ranges_without_a_source_format(cx: &mut TestAppContext) {
     let (_directory, _runtime, owner, handle, zoom_focus, resize_focus) = fixture(cx, false);

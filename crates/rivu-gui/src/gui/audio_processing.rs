@@ -1090,6 +1090,7 @@ impl AudioProcessing {
     }
 
     pub(super) fn cancel_pointer(&mut self, cx: &mut Context<Self>) {
+        self.graph_editor.first_click_target = None;
         let graph_pointer = self.graph_editor.pointer.take().is_some();
         let eq_pointer = self.cancel_equalizer_pointer(cx);
         let workbench_pointer = self.workbench_pointer_active();

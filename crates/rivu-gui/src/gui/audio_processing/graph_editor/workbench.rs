@@ -74,6 +74,19 @@ impl Default for WorkbenchPanel {
 }
 
 impl AudioProcessing {
+    pub(super) fn show_graph_node_settings(&mut self) {
+        let state = &mut self.graph_editor.workbench;
+        let visible = if state.wide {
+            &mut state.inspector_open
+        } else {
+            &mut state.parameters
+        };
+        if !*visible {
+            *visible = true;
+            state.input_epoch = state.input_epoch.wrapping_add(1);
+        }
+    }
+
     pub(in crate::gui) fn deactivate_graph_inputs(
         &mut self,
         window: &mut Window,
