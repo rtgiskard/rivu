@@ -1,5 +1,6 @@
 use super::*;
 use crate::test_support::ConfigFixture;
+use rivu_protocol::model::ClientSnapshot;
 use rivu_protocol::wire::{CommandOutcome, CommandOutput, CommandReceipt, SourceTagOutput};
 use std::time::Duration;
 
@@ -19,6 +20,20 @@ fn fixture() -> (tempfile::TempDir, crate::test_support::CoreRuntime) {
     (directory, runtime)
 }
 
+// These edits are local to an idle fixture. Resetting an applied token would
+// let the live watcher fetch the unchanged Core section and undo the edit.
+fn publish_fixture_state(shared: &Shared, edit: impl FnOnce(&ClientSnapshot) -> StateResponse) {
+    let _owner = shared.refresh.lock();
+    let delta = {
+        let published = shared.published.read();
+        StateResponse {
+            revisions: published.observed.applied(),
+            ..edit(published.observed.snapshot())
+        }
+    };
+    assert!(shared.merge(delta));
+}
+
 #[test]
 fn editable_config_uses_latest_live_controls_without_replacing_cold_settings() {
     use rivu_protocol::{
@@ -29,7 +44,7 @@ fn editable_config_uses_latest_live_controls_without_replacing_cold_settings() {
     let (_directory, runtime) = fixture();
     let handle = &runtime.handle;
     let cold = handle.config_snapshot();
-    assert!(handle.shared.merge(StateResponse {
+    publish_fixture_state(&handle.shared, |_| StateResponse {
         playback: Some(PlaybackSnapshot {
             playback: PlaybackState {
                 volume: 0.25,
@@ -45,7 +60,7 @@ fn editable_config_uses_latest_live_controls_without_replacing_cold_settings() {
             ..Default::default()
         }),
         ..Default::default()
-    }));
+    });
     assert!(Arc::ptr_eq(&handle.config_snapshot(), &cold));
     let editable = handle.editable_config_snapshot();
     assert!(cold.matches_config(&editable));
@@ -67,7 +82,7 @@ fn playback_merge_preserves_waveform_until_cue_range_changes() {
         end_frame: Some(75),
     });
     let merge = |track: Option<rivu_protocol::model::Track>, position: Option<f64>| {
-        assert!(handle.shared.merge(StateResponse {
+        publish_fixture_state(&handle.shared, |_| StateResponse {
             playback: position.map(|position| rivu_protocol::response::PlaybackSnapshot {
                 playback: rivu_protocol::model::PlaybackState {
                     position,
@@ -81,7 +96,7 @@ fn playback_merge_preserves_waveform_until_cue_range_changes() {
                 source_generation: 0,
             }),
             ..Default::default()
-        }));
+        });
     };
     merge(Some(track.clone()), Some(0.0));
     let initial_epoch = handle.waveform.read().request_epoch;
@@ -296,13 +311,21 @@ fn unavailable_shutdown_worker_publishes_visible_failure() {
     assert!(!*handle.shared.shutdown_admitted.lock());
 }
 
+fn edit_library(shared: &Shared, edit: impl FnOnce(&mut rivu_protocol::model::LibrarySnapshot)) {
+    publish_fixture_state(shared, |state| {
+        let mut library = state.library.clone();
+        edit(&mut library);
+        StateResponse {
+            library: Some(library),
+            ..Default::default()
+        }
+    });
+}
+
 fn publish_track_metadata(shared: &Shared, track_id: i64) {
-    let mut library = shared.published.read().observed.snapshot().library.clone();
-    library.change_metadata(Some(&[track_id]), Some(&[]));
-    assert!(shared.merge(StateResponse {
-        library: Some(library),
-        ..Default::default()
-    }));
+    edit_library(shared, |library| {
+        library.change_metadata(Some(&[track_id]), Some(&[]));
+    });
 }
 
 #[test]
@@ -330,20 +353,13 @@ fn local_and_core_shutdown_do_not_promote_notifications_to_exit_errors() {
             .shared
             .error("command rejected".into(), false);
         if core_shutdown {
-            let mut system = frontend
-                .handle
-                .shared
-                .published
-                .read()
-                .observed
-                .snapshot()
-                .system
-                .clone();
-            system.shutting_down = true;
-            assert!(frontend.handle.shared.merge(StateResponse {
-                system: Some(system),
+            publish_fixture_state(&frontend.handle.shared, |state| StateResponse {
+                system: Some(rivu_protocol::model::SystemState {
+                    shutting_down: true,
+                    ..state.system.clone()
+                }),
                 ..Default::default()
-            }));
+            });
             frontend.handle.shared.error("late disconnect".into(), true);
         }
         frontend.shutdown().unwrap();
@@ -354,13 +370,10 @@ fn local_and_core_shutdown_do_not_promote_notifications_to_exit_errors() {
 fn disconnected_query_observes_playlist_deletion_after_submission() {
     let (_directory, runtime) = fixture();
     let shared = &runtime.handle.shared;
-    let mut library = shared.published.read().observed.snapshot().library.clone();
-    Arc::make_mut(&mut library.playlist_entry_revisions).insert(7, 12);
-    library.change_metadata(Some(&[]), Some(&[7]));
-    assert!(shared.merge(StateResponse {
-        library: Some(library),
-        ..Default::default()
-    }));
+    edit_library(shared, |library| {
+        Arc::make_mut(&mut library.playlist_entry_revisions).insert(7, 12);
+        library.change_metadata(Some(&[]), Some(&[7]));
+    });
     let (sender, requests) = async_channel::bounded(1);
     let mut handle = runtime.handle.clone();
     handle.queries = sender;
@@ -373,12 +386,10 @@ fn disconnected_query_observes_playlist_deletion_after_submission() {
     let response = futures::executor::block_on(async {
         let (response, ()) = futures::join!(handle.query_for_gui(query()), async {
             let request = requests.recv().await.unwrap();
-            let mut library = shared.published.read().observed.snapshot().library.clone();
-            Arc::make_mut(&mut library.playlist_entry_revisions).remove(&7);
-            assert!(shared.merge(StateResponse {
-                library: Some(library),
-                ..Default::default()
-            }));
+            edit_library(shared, |library| {
+                let entries = Arc::make_mut(&mut library.playlist_entry_revisions);
+                assert_eq!(entries.remove(&7), Some(12));
+            });
             drop(request);
         });
         response
@@ -866,6 +877,13 @@ fn logical_timeout_retires_only_the_request_owner_and_keeps_its_reply_receiver()
                 !request.reply.is_canceled(),
                 "timeout must retain physical completion"
             );
+            // Force a conditional refresh during the retained wait, independent
+            // of watcher scheduling. Playback must not replace track metadata.
+            handle
+                .request_command(Command::Volume { value: 0.31 })
+                .await
+                .observed_result()
+                .unwrap();
             request
                 .reply
                 .send(QueryResponse {
