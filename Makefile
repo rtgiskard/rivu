@@ -94,5 +94,4 @@ package:
 			ldd "$$stage/$(PACKAGE_NAME)/bin/$$binary"; \
 		done; \
 	} > "$$stage/$(PACKAGE_NAME)/build-info.txt"; \
-	tar -C "$$stage" --zstd -cf "$(DIST_DIR)/$(PACKAGE_NAME).tar.zst" "$(PACKAGE_NAME)"; \
-	cd "$(DIST_DIR)" && sha256sum "$(PACKAGE_NAME).tar.zst" > "$(PACKAGE_NAME).tar.zst.sha256"
+	tar -C "$$stage" --zstd -cf "$(DIST_DIR)/$(PACKAGE_NAME).tar.zst" "$(PACKAGE_NAME)"

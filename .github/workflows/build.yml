@@ -48,26 +48,15 @@ jobs:
           make lint
 
       - name: Test workspace features, standalone crates, and Python workers
-        run: |
-          if [[ $GITHUB_REF_TYPE == tag ]]; then
-            export RIVU_TEST_REQUIRE_FFMPEG_EXPORT=1
-          fi
-          make test
-
-      - name: Build release binaries
-        if: github.ref_type != 'tag'
-        run: |
-          make build
+        env:
+          RIVU_TEST_REQUIRE_FFMPEG_EXPORT: '1'
+        run: make test
 
       - name: Build and package release binaries
-        if: github.event_name == 'push' && github.ref_type == 'tag'
-        run: |
-          make package
+        run: make package
 
       - name: Smoke test the archive
-        if: github.event_name == 'push' && github.ref_type == 'tag'
         run: |
-          (cd .cache/dist && sha256sum --check rivu-linux-x86_64.tar.zst.sha256)
           mkdir -p .cache/smoke
           tar -C .cache/smoke --zstd -xf .cache/dist/rivu-linux-x86_64.tar.zst
           for binary in rivu rivu-migrate; do
@@ -76,18 +65,15 @@ jobs:
             "$executable" --help
           done
 
-      - name: Upload x86_64 release files
-        if: github.event_name == 'push' && github.ref_type == 'tag'
+      - name: Upload x86_64 CI artifact
         uses: actions/upload-artifact@v7
         with:
           name: rivu-linux-x86_64-release
-          path: |
-            .cache/dist/rivu-linux-x86_64.tar.zst
-            .cache/dist/rivu-linux-x86_64.tar.zst.sha256
+          path: .cache/dist/rivu-linux-x86_64.tar.zst
           if-no-files-found: error
 
   build-aarch64:
-    name: Build aarch64 (Fedora 45)
+    name: Build aarch64 (fedora)
     runs-on: ubuntu-24.04-arm
     container: fedora:45
     timeout-minutes: 60
@@ -130,7 +116,6 @@ jobs:
 
       - name: Smoke test the archive
         run: |
-          (cd .cache/dist && sha256sum --check rivu-linux-aarch64.tar.zst.sha256)
           mkdir -p .cache/smoke
           tar -C .cache/smoke --zstd -xf .cache/dist/rivu-linux-aarch64.tar.zst
           for binary in rivu rivu-migrate; do
@@ -143,9 +128,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: rivu-linux-aarch64-fedora-45
-          path: |
-            .cache/dist/rivu-linux-aarch64.tar.zst
-            .cache/dist/rivu-linux-aarch64.tar.zst.sha256
+          path: .cache/dist/rivu-linux-aarch64.tar.zst
           if-no-files-found: error
 
   release:
@@ -167,10 +150,10 @@ jobs:
           name: rivu-linux-aarch64-fedora-45
           path: .cache/dist
 
-      - name: Verify release checksums
+      - name: Generate BLAKE2SUMS
         working-directory: .cache/dist
         run: |
-          sha256sum --check rivu-linux-x86_64.tar.zst.sha256 rivu-linux-aarch64.tar.zst.sha256
+          b2sum rivu-linux-x86_64.tar.zst rivu-linux-aarch64.tar.zst > BLAKE2SUMS
 
       - name: Publish GitHub Release
         env:
@@ -178,7 +161,6 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" \
             .cache/dist/rivu-linux-x86_64.tar.zst \
-            .cache/dist/rivu-linux-x86_64.tar.zst.sha256 \
             .cache/dist/rivu-linux-aarch64.tar.zst \
-            .cache/dist/rivu-linux-aarch64.tar.zst.sha256 \
+            .cache/dist/BLAKE2SUMS \
             --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes

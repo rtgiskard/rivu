@@ -83,7 +83,7 @@ Unsupported formats or migration failure stop startup without resetting data.
 
 === Prebuilt Linux binaries
 
-Download the archive for your architecture and its `.sha256` file from
+Download the archive for your architecture and `BLAKE2SUMS` from
 https://github.com/rtgiskard/rivu/releases[GitHub Releases]:
 
 * `rivu-linux-x86_64.tar.zst`: built on Arch Linux; requires an *x86-64-v3-capable CPU*.
@@ -91,11 +91,12 @@ https://github.com/rtgiskard/rivu/releases[GitHub Releases]:
 
 Both builds require compatible shared libraries. Check `build-info.txt` in the archive.
 
-Verify and extract with GNU tar and zstd:
+Verify with GNU `b2sum`, then extract with GNU tar and zstd. `BLAKE2SUMS` lists
+both archives; use `--ignore-missing` when you downloaded only one:
 
 [source,sh]
 ----
-sha256sum --check rivu-linux-x86_64.tar.zst.sha256
+b2sum --check --ignore-missing BLAKE2SUMS
 tar --zstd -xf rivu-linux-x86_64.tar.zst
 ----
 
@@ -141,7 +142,7 @@ Ensure `~/.local/bin` is on `PATH`.
 |`make install-only PREFIX=/usr DESTDIR="$pkgdir"`
 |Install existing release artifacts without rebuilding; suitable for packaging and custom features
 |`make package`
-|Create `.cache/dist/rivu-linux-<host-architecture>.tar.zst` and its SHA-256 checksum; requires GNU tar and zstd
+|Create `.cache/dist/rivu-linux-<host-architecture>.tar.zst`; requires GNU tar and zstd
 |===
 
 Artifacts use `.cache/target/`; override with `CARGO_TARGET_DIR`.
