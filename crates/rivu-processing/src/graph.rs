@@ -286,18 +286,13 @@ impl Engine {
             processor = None;
         } else {
             for (input_port, gain) in kind.input_gains().enumerate() {
-                let edge = graph
-                    .edges
-                    .iter()
-                    .find(|edge| {
-                        edge.to
-                            == GraphPort {
-                                node: port.node,
-                                port: input_port as u16,
-                            }
+                let from = graph
+                    .upstream(GraphPort {
+                        node: port.node,
+                        port: input_port as u16,
                     })
                     .context("Disconnected graph input")?;
-                let node = self.compile(graph, edge.from, boundaries, profiles, cancel)?;
+                let node = self.compile(graph, from, boundaries, profiles, cancel)?;
                 latency = latency.max(self.nodes[node].latency);
                 inputs.push(MixInput {
                     node,
@@ -621,10 +616,7 @@ impl Engine {
 
 fn input_port(graph: &ProcessingGraph, node: u64) -> Result<GraphPort> {
     graph
-        .edges
-        .iter()
-        .find(|edge| edge.to == GraphPort { node, port: 0 })
-        .map(|edge| edge.from)
+        .upstream(GraphPort { node, port: 0 })
         .context("Disconnected graph input")
 }
 
@@ -643,17 +635,11 @@ fn visit_pcm_ports(
     let mut source_reachable = matches!(node.kind, GraphNodeKind::Source);
     for input in 0..node.kind.inputs() {
         let from = graph
-            .edges
-            .iter()
-            .find(|edge| {
-                edge.to
-                    == GraphPort {
-                        node: port.node,
-                        port: input as u16,
-                    }
+            .upstream(GraphPort {
+                node: port.node,
+                port: input as u16,
             })
-            .context("Disconnected graph input")?
-            .from;
+            .context("Disconnected graph input")?;
         source_reachable |= visit_pcm_ports(graph, from, boundaries, visited, stop_at)?;
     }
     Ok(source_reachable)

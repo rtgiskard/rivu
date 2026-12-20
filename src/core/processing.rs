@@ -69,9 +69,7 @@ impl Core {
             AudioExportSource::Frozen { id, target } => {
                 let result = self
                     .processing
-                    .results()
-                    .iter()
-                    .find(|r| r.id == id)
+                    .retained_result(id)
                     .context("Graph run is no longer retained")?;
                 config.processing_graph = self
                     .processing
@@ -94,9 +92,7 @@ impl Core {
                 use rivu_protocol::model::ProcessingExportOutput;
                 let result = self
                     .processing
-                    .results()
-                    .iter()
-                    .find(|r| r.id == id)
+                    .retained_result(id)
                     .context("Processing result is no longer retained; run processing again")?;
                 let pcm = match output {
                     ProcessingExportOutput::Processed => &result.outputs.denoised,
@@ -343,9 +339,7 @@ impl Core {
                         let outcome = (|| -> Result<()> {
                             let source = self
                                 .processing
-                                .results()
-                                .iter()
-                                .find(|r| r.id == id)
+                                .retained_result(id)
                                 .context("Processing result is no longer retained")?;
                             let track = self.processing_source(&source.track, source.stamp)?;
                             if requested {

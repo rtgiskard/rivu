@@ -47,11 +47,7 @@ impl Core {
     ) -> Result<()> {
         if self.preferences.settings().processing_bypassed
             && let Some(id) = self.processing.audition_id()
-            && let Some(result) = self
-                .processing
-                .results()
-                .iter()
-                .find(|result| result.id == id)
+            && let Some(result) = self.processing.retained_result(id)
             && track.as_ref().is_none_or(|track| {
                 track.id != result.track.id
                     || track.path != result.track.path

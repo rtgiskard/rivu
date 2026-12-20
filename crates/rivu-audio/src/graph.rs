@@ -294,20 +294,13 @@ impl GraphRunner {
             let mut upstream_tail = 0;
             if !is_source {
                 for input_port in 0..graph_node.kind.inputs() {
-                    let edge = graph
-                        .edges
-                        .iter()
-                        .find(|edge| {
-                            edge.to
-                                == GraphPort {
-                                    node: port.node,
-                                    port: input_port as u16,
-                                }
+                    let from = graph
+                        .upstream(GraphPort {
+                            node: port.node,
+                            port: input_port as u16,
                         })
                         .context("realtime graph has a disconnected input")?;
-                    let index = *indices
-                        .get(&edge.from)
-                        .context("graph input was not compiled")?;
+                    let index = *indices.get(&from).context("graph input was not compiled")?;
                     upstream_latency = upstream_latency.max(nodes[index].latency);
                     inputs.push(MixInput {
                         node: index,
@@ -659,18 +652,13 @@ fn visit(
             "cached prefix does not dominate target; another live source path remains"
         );
         for input in 0..node.kind.inputs() {
-            let edge = graph
-                .edges
-                .iter()
-                .find(|edge| {
-                    edge.to
-                        == GraphPort {
-                            node: port.node,
-                            port: input as u16,
-                        }
+            let from = graph
+                .upstream(GraphPort {
+                    node: port.node,
+                    port: input as u16,
                 })
                 .context("realtime graph has a disconnected input")?;
-            visit(graph, edge.from, boundary, seen, ordered)?;
+            visit(graph, from, boundary, seen, ordered)?;
         }
     }
     ordered.push(port);

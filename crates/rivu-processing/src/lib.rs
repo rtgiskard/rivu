@@ -385,18 +385,11 @@ impl Service {
         self.active.as_ref().map(|task| task.id)
     }
 
-    /// Source admitted by a retained result or by the still-active run.
-    pub fn source_stamp(&self, id: u64) -> Option<SourceStamp> {
-        self.results
-            .iter()
-            .find(|result| result.id == id)
-            .map(|result| result.stamp)
-            .or_else(|| {
-                self.active
-                    .as_ref()
-                    .filter(|task| task.id == id)
-                    .map(|task| task.stamp)
-            })
+    pub fn active_source_stamp(&self, id: u64) -> Option<SourceStamp> {
+        self.active
+            .as_ref()
+            .filter(|task| task.id == id)
+            .map(|task| task.stamp)
     }
 
     pub fn cancellation_requested(&self, id: u64) -> Option<bool> {
@@ -417,6 +410,11 @@ impl Service {
         Some(cancelled)
     }
 
+    pub fn retained_result(&self, id: u64) -> Option<&RetainedResult> {
+        self.results.iter().find(|result| result.id == id)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub fn results(&self) -> &VecDeque<RetainedResult> {
         &self.results
     }
@@ -1283,9 +1281,7 @@ impl Service {
             "Stem gains must be finite and within -96..24 dB"
         );
         let result = self
-            .results
-            .iter()
-            .find(|result| result.id == id)
+            .retained_result(id)
             .context("Processing result is no longer retained")?;
         let stamp = result.stamp;
         let vocals = result.outputs.vocals.clone().context("No vocal stem")?;

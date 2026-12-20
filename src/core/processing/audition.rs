@@ -12,9 +12,7 @@ impl Core {
         );
         let result = self
             .processing
-            .results()
-            .iter()
-            .find(|r| r.id == id)
+            .retained_result(id)
             .context("Graph run is no longer retained")?;
         let graph = self
             .processing
@@ -22,7 +20,7 @@ impl Core {
             .context("Graph run status is no longer retained")?
             .settings
             .graph
-            .clone()
+            .as_ref()
             .context("Not a graph run")?;
         let track = self.processing_source(&result.track, result.stamp)?;
         if let Some(output) = result.graph_outputs.get(&node) {
@@ -34,7 +32,7 @@ impl Core {
             return Ok(None);
         }
         let mut config = self.preferences.checkpoint();
-        config.processing_graph = graph;
+        config.processing_graph.clone_from(graph);
         let request = rivu_processing::GraphRequest {
             target: Some(node),
             mode: GraphExecutionMode::Auto,
@@ -54,32 +52,26 @@ impl Core {
         id: u64,
         mut runner: audio::GraphRunner,
     ) -> Result<()> {
-        let status = self.processing_status(id).context("Unknown graph run")?;
+        let status = self.processing.status(id).context("Unknown graph run")?;
+        let boundary = status.settings.graph_boundary;
+        let frames = status.frames;
         let result = self
             .processing
-            .results()
-            .iter()
-            .find(|result| result.id == id)
+            .retained_result(id)
             .context("Graph run is no longer retained")?;
         let track = self.processing_source(&result.track, result.stamp)?;
         self.establish_processing_source_context(&track)?;
-        let pcm = status
-            .settings
-            .graph_boundary
+        let pcm = boundary
             .map(|boundary| {
                 let output = self
                     .processing
-                    .results()
-                    .iter()
-                    .find(|result| result.id == id)
+                    .retained_result(id)
                     .and_then(|result| result.graph_outputs.get(&boundary))
                     .context("Hybrid prefix is not ready")?;
                 if let Some(context) = &output.context {
                     runner.set_source_context(
                         context.start_frame,
-                        status
-                            .frames
-                            .context("Missing original graph source frame count")?,
+                        frames.context("Missing original graph source frame count")?,
                     )?;
                     Ok(context.pcm.clone())
                 } else {
@@ -147,38 +139,15 @@ impl Core {
         );
         let result = self
             .processing
-            .results()
-            .iter()
-            .find(|r| r.id == id)
+            .retained_result(id)
             .context("Processing result is no longer retained")?;
         let track = self.processing_source(&result.track, result.stamp)?;
         let outputs = &result.outputs;
-        match mode {
-            AuditionMode::Denoised => ensure!(outputs.denoised.is_some(), "No denoised output"),
-            AuditionMode::Vocals => ensure!(outputs.vocals.is_some(), "No vocal stem"),
-            AuditionMode::Accompaniment => {
-                ensure!(outputs.accompaniment.is_some(), "No accompaniment stem")
-            }
-            AuditionMode::Mix => {
-                ensure!(
-                    outputs.vocals.is_some() && outputs.accompaniment.is_some(),
-                    "No separated stems"
-                );
-                ensure!(
-                    self.processing.active_id().is_none(),
-                    "An audio processing task is already active"
-                );
-                ensure!(
-                    vocal_gain_db.is_finite()
-                        && accompaniment_gain_db.is_finite()
-                        && (-96.0..=24.0).contains(&vocal_gain_db)
-                        && (-96.0..=24.0).contains(&accompaniment_gain_db),
-                    "Stem gains must be finite and within -96..24 dB"
-                );
-            }
-            AuditionMode::Original => {}
-        }
         if mode == AuditionMode::Mix {
+            ensure!(
+                outputs.vocals.is_some() && outputs.accompaniment.is_some(),
+                "No separated stems"
+            );
             self.processing.start_mix(
                 id,
                 self.transport.generation,
@@ -188,14 +157,6 @@ impl Core {
             self.pending_processing_audition = Some((id, self.transport.generation));
             return Ok(Some(id));
         }
-        self.establish_processing_source_context(&track)?;
-        let result = self
-            .processing
-            .results()
-            .iter()
-            .find(|r| r.id == id)
-            .context("Processing result is no longer retained")?;
-        let outputs = &result.outputs;
         let pcm = match mode {
             AuditionMode::Original => None,
             AuditionMode::Denoised => Some(outputs.denoised.clone().context("No denoised output")?),
@@ -208,6 +169,7 @@ impl Core {
             ),
             AuditionMode::Mix => unreachable!(),
         };
+        self.establish_processing_source_context(&track)?;
         if let Some(pcm) = pcm {
             self.select_cached_processing_audition(id, pcm, None)
                 .map_err(|(_, error)| error)?;
@@ -290,47 +252,41 @@ impl Core {
         );
         self.ensure_queue_control_ready()?;
         let status = self
-            .processing_status(id)
+            .processing
+            .status(id)
             .context("Processing run is no longer retained")?;
         let track = self
             .state
             .current_track
             .as_ref()
             .filter(|t| t.id == status.track_id)
-            .context("Audition requires the processing source to be the current queue track")?
-            .as_ref()
-            .clone();
+            .context("Audition requires the processing source to be the current queue track")?;
+        let result = self.processing.retained_result(id);
         let admitted_source = if bypassing {
             rivu_processing::SourceStamp::read(&track.path)?
+        } else if let Some(result) = result {
+            self.processing_source(&result.track, result.stamp)?;
+            result.stamp
         } else {
             let stamp = self
                 .processing
-                .source_stamp(id)
+                .active_source_stamp(id)
                 .context("Processing result is no longer retained")?;
-            if let Some(result) = self.processing.results().iter().find(|r| r.id == id) {
-                self.processing_source(&result.track, stamp)?;
-            } else {
-                ensure!(
-                    rivu_processing::SourceStamp::read(&track.path)? == stamp,
-                    "Processing result is stale"
-                );
-            }
+            ensure!(
+                rivu_processing::SourceStamp::read(&track.path)? == stamp,
+                "Processing result is stale"
+            );
             stamp
         };
         ensure!(
             bypassing
                 || (track.path == status.source_path
                     && track.cue == status.source_cue
-                    && self
-                        .processing
-                        .results()
-                        .iter()
-                        .find(|result| result.id == id)
-                        .is_none_or(|result| track.decoder_hint == result.track.decoder_hint)),
+                    && result.is_none_or(|result| track.decoder_hint == result.track.decoder_hint)),
             "Processing result is stale"
         );
         ensure!(
-            self.processing.results().iter().any(|r| r.id == id)
+            result.is_some()
                 || ((graph.is_some() || self.processing.audition_id() == Some(id))
                     && self.processing.active_id() == Some(id)),
             "Processing result is no longer retained"
@@ -339,6 +295,9 @@ impl Core {
             self.state.playback.status != PlaybackStatus::Stopped,
             "Start the source track before auditioning"
         );
+        let track = Arc::clone(track);
+        let channels = status.channels.unwrap_or(track.channels);
+        let sample_rate = status.sample_rate.unwrap_or(track.sample_rate);
         // PCM is immutable; graph admission still validates the original source.
         let expected_identity = graph.as_ref().map(|_| admitted_source.identity());
         self.engine.ensure_command_capacity(
@@ -396,8 +355,8 @@ impl Core {
                 release_date: track.release_date.clone(),
                 replaygain_track_gain: track.replaygain_track_gain,
                 codec: track.codec.clone(),
-                channels: status.channels.unwrap_or(track.channels),
-                sample_rate: status.sample_rate.unwrap_or(track.sample_rate),
+                channels,
+                sample_rate,
             })
         };
         let path = track.path.clone();

@@ -108,9 +108,7 @@ impl Core {
     fn validate_resume_target(&mut self, id: u64) -> Result<()> {
         let valid = self
             .processing
-            .results()
-            .iter()
-            .find(|result| result.id == id)
+            .retained_result(id)
             .context("Resume target is no longer retained")
             .and_then(|result| {
                 let track = self.processing_source(&result.track, result.stamp)?;

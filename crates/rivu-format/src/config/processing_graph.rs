@@ -233,17 +233,13 @@ impl<'a> ValidatedGraph<'a> {
             if needed.contains(&id) {
                 let node = graph.node(id)?;
                 for port in 0..node.kind.inputs() {
-                    let edge = graph
-                        .edges
-                        .iter()
-                        .find(|e| {
-                            e.to == GraphPort {
-                                node: id,
-                                port: port as u16,
-                            }
+                    let from = graph
+                        .upstream(GraphPort {
+                            node: id,
+                            port: port as u16,
                         })
                         .context("Required graph input is disconnected")?;
-                    needed.insert(edge.from.node);
+                    needed.insert(from.node);
                 }
             }
         }
@@ -257,6 +253,14 @@ impl<'a> ValidatedGraph<'a> {
 }
 
 impl ProcessingGraph {
+    /// Return the port feeding an input, if that input is connected.
+    pub fn upstream(&self, input: GraphPort) -> Option<GraphPort> {
+        self.edges
+            .iter()
+            .find(|edge| edge.to == input)
+            .map(|edge| edge.from)
+    }
+
     /// Audio identity ignores layout, optimistic edit revision and allocation history.
     pub fn audio_eq(&self, other: &Self) -> bool {
         self.nodes.len() == other.nodes.len()
