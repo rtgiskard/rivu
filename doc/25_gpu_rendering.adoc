@@ -35,18 +35,16 @@ not invalid memory access, stale source identity, unbounded retention or audio s
 == Pinned renderer maintenance
 
 Rivu's link:../Cargo.toml[`Cargo.toml`] pins `gpui`, `gpui_wgpu`, `gpui_linux` and
-`gpui_platform` to one revision of https://github.com/rtgiskard/gpui-wgpu[`gpui-wgpu`].
+`gpui_platform` to renderer revision
+https://github.com/rtgiskard/gpui-wgpu/commit/e42c0490014bf2fb73f875cfef9d38290218c290[`e42c0490`]
+of https://github.com/rtgiskard/gpui-wgpu[`gpui-wgpu`].
 These crates are maintained together under the upstream Apache-2.0 license. Their baseline is
 https://github.com/zed-industries/zed/tree/df48a139ce9c292738b523252c12f044697e673f[Zed revision df48a139ce9c292738b523252c12f044697e673f];
 the remaining GPUI support and non-Linux platform crates retain that pinned baseline.
 This is a maintained capability patch, not a framework replacement or upgrade.
-The layout engine follows the Taffy 0.15 update in
-https://github.com/zed-industries/zed/commit/b488c4e81451f2042d5f47d93f6158732ac28212[Zed revision b488c4e81451f2042d5f47d93f6158732ac28212],
-without upgrading the remaining platform crates.
 
-Rivu also repeats the fork's root `async-task` patch at
-`41fd3359c75e221bd8b187a8ee361aa309c1714c` to preserve task-waker identity across
-clones and polls; dependency workspace patches do not propagate to consumers.
+The updated renderer revision carries its `async-task` dependency directly;
+Rivu no longer needs a separate root patch for task-waker identity.
 
 Shared images retain their normal image and atlas lifetimes.
 

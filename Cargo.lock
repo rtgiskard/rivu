@@ -429,8 +429,9 @@ dependencies = [
 
 [[package]]
 name = "async-task"
-version = "4.7.1"
-source = "git+https://github.com/smol-rs/async-task?rev=41fd3359c75e221bd8b187a8ee361aa309c1714c#41fd3359c75e221bd8b187a8ee361aa309c1714c"
+version = "4.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ba73fde82d895a41b0f864a3657264424d9804474e343edc5ca2a4a804218736"
 
 [[package]]
 name = "async-trait"
@@ -2312,7 +2313,7 @@ dependencies = [
 [[package]]
 name = "gpui"
 version = "0.2.2"
-source = "git+https://github.com/rtgiskard/gpui-wgpu?rev=20d403dc7c55dc452c53d786fdbf0c2f772f389f#20d403dc7c55dc452c53d786fdbf0c2f772f389f"
+source = "git+https://github.com/rtgiskard/gpui-wgpu?rev=e42c0490014bf2fb73f875cfef9d38290218c290#e42c0490014bf2fb73f875cfef9d38290218c290"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -2417,7 +2418,7 @@ dependencies = [
 [[package]]
 name = "gpui_linux"
 version = "0.1.0"
-source = "git+https://github.com/rtgiskard/gpui-wgpu?rev=20d403dc7c55dc452c53d786fdbf0c2f772f389f#20d403dc7c55dc452c53d786fdbf0c2f772f389f"
+source = "git+https://github.com/rtgiskard/gpui-wgpu?rev=e42c0490014bf2fb73f875cfef9d38290218c290#e42c0490014bf2fb73f875cfef9d38290218c290"
 dependencies = [
  "accesskit",
  "accesskit_unix",
@@ -2507,7 +2508,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform"
 version = "0.1.0"
-source = "git+https://github.com/rtgiskard/gpui-wgpu?rev=20d403dc7c55dc452c53d786fdbf0c2f772f389f#20d403dc7c55dc452c53d786fdbf0c2f772f389f"
+source = "git+https://github.com/rtgiskard/gpui-wgpu?rev=e42c0490014bf2fb73f875cfef9d38290218c290#e42c0490014bf2fb73f875cfef9d38290218c290"
 dependencies = [
  "anyhow",
  "console_error_panic_hook",
@@ -2569,7 +2570,7 @@ dependencies = [
 [[package]]
 name = "gpui_wgpu"
 version = "0.1.0"
-source = "git+https://github.com/rtgiskard/gpui-wgpu?rev=20d403dc7c55dc452c53d786fdbf0c2f772f389f#20d403dc7c55dc452c53d786fdbf0c2f772f389f"
+source = "git+https://github.com/rtgiskard/gpui-wgpu?rev=e42c0490014bf2fb73f875cfef9d38290218c290#e42c0490014bf2fb73f875cfef9d38290218c290"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -3220,9 +3221,9 @@ checksum = "7a79a3332a6609480d7d0c9eab957bca6b455b91bb84e66d19f5ff66294b85b8"
 
 [[package]]
 name = "libc"
-version = "0.2.191"
+version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "libfuzzer-sys"
@@ -3674,8 +3675,9 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
 name = "naga"
-version = "30.0.0"
-source = "git+https://github.com/gfx-rs/wgpu?rev=cddb2f5d80dc0009b2ef6767635140cacf90a007#cddb2f5d80dc0009b2ef6767635140cacf90a007"
+version = "31.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "17ba9a16a6cd50901d4f029de1ad351bd014bcc23d883c66f1911b0f27b7f508"
 dependencies = [
  "arrayvec",
  "bit-set 0.11.1",
@@ -3699,13 +3701,14 @@ dependencies = [
 
 [[package]]
 name = "naga-types"
-version = "30.0.0"
-source = "git+https://github.com/gfx-rs/wgpu?rev=cddb2f5d80dc0009b2ef6767635140cacf90a007#cddb2f5d80dc0009b2ef6767635140cacf90a007"
+version = "31.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2428c828d90a9e4a88a0ad1a1e963136a5ae7e852c3bd9c120d6e0cdafa80cc3"
 dependencies = [
+ "bytemuck",
  "hashbrown 0.17.2",
  "indexmap",
  "rustc-hash 1.1.0",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -5283,7 +5286,7 @@ dependencies = [
 
 [[package]]
 name = "rivu"
-version = "0.2.40"
+version = "0.2.41"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -5329,7 +5332,7 @@ dependencies = [
 
 [[package]]
 name = "rivu-analysis"
-version = "0.2.40"
+version = "0.2.41"
 dependencies = [
  "anyhow",
  "ebur128",
@@ -5340,7 +5343,7 @@ dependencies = [
 
 [[package]]
 name = "rivu-audio"
-version = "0.2.40"
+version = "0.2.41"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -5379,7 +5382,7 @@ dependencies = [
 
 [[package]]
 name = "rivu-client"
-version = "0.2.40"
+version = "0.2.41"
 dependencies = [
  "anyhow",
  "async-io",
@@ -5392,7 +5395,7 @@ dependencies = [
 
 [[package]]
 name = "rivu-dsp"
-version = "0.2.40"
+version = "0.2.41"
 dependencies = [
  "anyhow",
  "hound",
@@ -5403,7 +5406,7 @@ dependencies = [
 
 [[package]]
 name = "rivu-format"
-version = "0.2.40"
+version = "0.2.41"
 dependencies = [
  "anyhow",
  "directories",
@@ -5418,7 +5421,7 @@ dependencies = [
 
 [[package]]
 name = "rivu-gui"
-version = "0.2.40"
+version = "0.2.41"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -5456,7 +5459,7 @@ dependencies = [
 
 [[package]]
 name = "rivu-metadata"
-version = "0.2.40"
+version = "0.2.41"
 dependencies = [
  "anyhow",
  "blake3",
@@ -5476,7 +5479,7 @@ dependencies = [
 
 [[package]]
 name = "rivu-migrate"
-version = "0.2.40"
+version = "0.2.41"
 dependencies = [
  "anyhow",
  "clap",
@@ -5492,7 +5495,7 @@ dependencies = [
 
 [[package]]
 name = "rivu-presentation"
-version = "0.2.40"
+version = "0.2.41"
 dependencies = [
  "fluent-bundle",
  "fluent-syntax",
@@ -5503,7 +5506,7 @@ dependencies = [
 
 [[package]]
 name = "rivu-processing"
-version = "0.2.40"
+version = "0.2.41"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -5528,7 +5531,7 @@ dependencies = [
 
 [[package]]
 name = "rivu-protocol"
-version = "0.2.40"
+version = "0.2.41"
 dependencies = [
  "anyhow",
  "async-io",
@@ -5548,7 +5551,7 @@ dependencies = [
 
 [[package]]
 name = "rivu-shm"
-version = "0.2.40"
+version = "0.2.41"
 dependencies = [
  "anyhow",
  "libc",
@@ -5558,7 +5561,7 @@ dependencies = [
 
 [[package]]
 name = "rivu-tui"
-version = "0.2.40"
+version = "0.2.41"
 dependencies = [
  "anyhow",
  "async-io",
@@ -5582,7 +5585,7 @@ dependencies = [
 
 [[package]]
 name = "rivu-ui"
-version = "0.2.40"
+version = "0.2.41"
 dependencies = [
  "gpui",
  "gpui_platform",
@@ -5593,7 +5596,7 @@ dependencies = [
 
 [[package]]
 name = "rivu-utils"
-version = "0.2.40"
+version = "0.2.41"
 dependencies = [
  "anyhow",
  "clap",
@@ -5609,7 +5612,7 @@ dependencies = [
 
 [[package]]
 name = "rivu-visuals"
-version = "0.2.40"
+version = "0.2.41"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -6553,10 +6556,11 @@ dependencies = [
 
 [[package]]
 name = "taffy"
-version = "0.15.0"
+version = "0.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3c8480887e8803986d96a7173729565520d4bbb721ad6b7ad6941a22897207aa"
+checksum = "0540afe6467b1fe9ac55f748212d517f3ae349e77c00aaafb3e57095576c2c8b"
 dependencies = [
+ "rustc-hash 2.1.5",
  "serde",
  "slotmap",
  "smallvec",
@@ -7416,14 +7420,16 @@ checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
 
 [[package]]
 name = "wgpu"
-version = "30.0.0"
-source = "git+https://github.com/gfx-rs/wgpu?rev=cddb2f5d80dc0009b2ef6767635140cacf90a007#cddb2f5d80dc0009b2ef6767635140cacf90a007"
+version = "31.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "317ad7329421c30fe5a69a906f730dc07af8a20df6341d9289fcff9af7a9b4cf"
 dependencies = [
  "arrayvec",
  "bitflags 2.13.2",
  "bytemuck",
  "cfg-if",
  "cfg_aliases",
+ "concurrent-queue",
  "document-features",
  "hashbrown 0.17.2",
  "js-sys",
@@ -7444,8 +7450,9 @@ dependencies = [
 
 [[package]]
 name = "wgpu-core"
-version = "30.0.0"
-source = "git+https://github.com/gfx-rs/wgpu?rev=cddb2f5d80dc0009b2ef6767635140cacf90a007#cddb2f5d80dc0009b2ef6767635140cacf90a007"
+version = "31.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6db6d9be1e22e62742c9471baaa551f6a24accc60ae49deb1c57e43555072827"
 dependencies = [
  "arrayvec",
  "bit-set 0.11.1",
@@ -7479,48 +7486,54 @@ dependencies = [
 
 [[package]]
 name = "wgpu-core-deps-apple"
-version = "30.0.0"
-source = "git+https://github.com/gfx-rs/wgpu?rev=cddb2f5d80dc0009b2ef6767635140cacf90a007#cddb2f5d80dc0009b2ef6767635140cacf90a007"
+version = "31.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a7e39e024e1959e515a4f8d25a9b5210e0dc241d9fba1db8d1dd627dfa3f5b58"
 dependencies = [
  "wgpu-hal",
 ]
 
 [[package]]
 name = "wgpu-core-deps-emscripten"
-version = "30.0.0"
-source = "git+https://github.com/gfx-rs/wgpu?rev=cddb2f5d80dc0009b2ef6767635140cacf90a007#cddb2f5d80dc0009b2ef6767635140cacf90a007"
+version = "31.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dbc2a9ba7de68873a70ed524f73df471bd8feab47c60993cd265a397972f8dee"
 dependencies = [
  "wgpu-hal",
 ]
 
 [[package]]
 name = "wgpu-core-deps-linux-android-bsd"
-version = "30.0.0"
-source = "git+https://github.com/gfx-rs/wgpu?rev=cddb2f5d80dc0009b2ef6767635140cacf90a007#cddb2f5d80dc0009b2ef6767635140cacf90a007"
+version = "31.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6678f1b473c26671bcf09fe0e751e56e99a474292e5db391d4fbd459840c520b"
 dependencies = [
  "wgpu-hal",
 ]
 
 [[package]]
 name = "wgpu-core-deps-wasm"
-version = "30.0.0"
-source = "git+https://github.com/gfx-rs/wgpu?rev=cddb2f5d80dc0009b2ef6767635140cacf90a007#cddb2f5d80dc0009b2ef6767635140cacf90a007"
+version = "31.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "87cd8f624ff9d4f905655470cce53738d745f59d68ed8da1909ffbe4e4ae39d7"
 dependencies = [
  "wgpu-hal",
 ]
 
 [[package]]
 name = "wgpu-core-deps-windows"
-version = "30.0.0"
-source = "git+https://github.com/gfx-rs/wgpu?rev=cddb2f5d80dc0009b2ef6767635140cacf90a007#cddb2f5d80dc0009b2ef6767635140cacf90a007"
+version = "31.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e74fbf1552b6da5fde02f849a941b88f3758e739f1a4d28eef9a5bce03b7a0c9"
 dependencies = [
  "wgpu-hal",
 ]
 
 [[package]]
 name = "wgpu-hal"
-version = "30.0.0"
-source = "git+https://github.com/gfx-rs/wgpu?rev=cddb2f5d80dc0009b2ef6767635140cacf90a007#cddb2f5d80dc0009b2ef6767635140cacf90a007"
+version = "31.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "97ba5a341557bbb85a670e1f710ea500d069013d4add5b23eea7548a3755e2db"
 dependencies = [
  "android_system_properties",
  "arrayvec",
@@ -7555,6 +7568,7 @@ dependencies = [
  "raw-window-handle",
  "raw-window-metal",
  "renderdoc-sys",
+ "scopeguard",
  "smallvec",
  "static_assertions",
  "thiserror 2.0.21",
@@ -7571,8 +7585,9 @@ dependencies = [
 
 [[package]]
 name = "wgpu-naga-bridge"
-version = "30.0.0"
-source = "git+https://github.com/gfx-rs/wgpu?rev=cddb2f5d80dc0009b2ef6767635140cacf90a007#cddb2f5d80dc0009b2ef6767635140cacf90a007"
+version = "31.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c4f06350741a4f03d1e075819766f5424b5fd5dafa7b3d150db2d1bda3901229"
 dependencies = [
  "naga",
  "wgpu-types",
@@ -7580,8 +7595,9 @@ dependencies = [
 
 [[package]]
 name = "wgpu-sync"
-version = "30.0.0"
-source = "git+https://github.com/gfx-rs/wgpu?rev=cddb2f5d80dc0009b2ef6767635140cacf90a007#cddb2f5d80dc0009b2ef6767635140cacf90a007"
+version = "31.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3d69b34b28350a5c6690d7023ebf72be32c9d1abed381045a0b6bdc067f20ba8"
 dependencies = [
  "cfg-if",
  "lock_api 0.4.14",
@@ -7593,8 +7609,9 @@ dependencies = [
 
 [[package]]
 name = "wgpu-types"
-version = "30.0.0"
-source = "git+https://github.com/gfx-rs/wgpu?rev=cddb2f5d80dc0009b2ef6767635140cacf90a007#cddb2f5d80dc0009b2ef6767635140cacf90a007"
+version = "31.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0862eb6089dfbf04cf0a669346e700bd80299dba6c523c648b0d3fa57b155878"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",

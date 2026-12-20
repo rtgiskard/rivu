@@ -3,7 +3,7 @@ members = ["crates/rivu-ui", "crates/rivu-format", "crates/rivu-utils", "crates/
 resolver = "3"
 
 [workspace.package]
-version = "0.2.40"
+version = "0.2.41"
 
 [workspace.dependencies]
 gpui = { git = "https://github.com/zed-industries/zed", rev = "df48a139ce9c292738b523252c12f044697e673f", default-features = false }
@@ -93,8 +93,6 @@ strip = "symbols"
 [patch.crates-io]
 # GPUI schedules nested idle callbacks; use its pinned nonblocking dispatcher.
 calloop = { git = "https://github.com/zed-industries/calloop", rev = "3759371fee14c40066d64777e2a36b6ffcc22590" }
-# Preserve task-waker identity across clones and polls, matching the GPUI fork.
-async-task = { git = "https://github.com/smol-rs/async-task", rev = "41fd3359c75e221bd8b187a8ee361aa309c1714c" }
 # Bound metadata before allocation, including embedded and nested ID3 readers.
 symphonia-metadata = { path = "vendor/symphonia-metadata" }
 symphonia-bundle-flac = { path = "vendor/symphonia-bundle-flac" }
@@ -108,7 +106,8 @@ symphonia-common = { path = "vendor/symphonia-common" }
 
 # Pinned GPUI extensions maintained together in the independent renderer repository.
 [patch."https://github.com/zed-industries/zed"]
-gpui = { git = "https://github.com/rtgiskard/gpui-wgpu", rev = "20d403dc7c55dc452c53d786fdbf0c2f772f389f" }
-gpui_wgpu = { git = "https://github.com/rtgiskard/gpui-wgpu", rev = "20d403dc7c55dc452c53d786fdbf0c2f772f389f" }
-gpui_linux = { git = "https://github.com/rtgiskard/gpui-wgpu", rev = "20d403dc7c55dc452c53d786fdbf0c2f772f389f" }
-gpui_platform = { git = "https://github.com/rtgiskard/gpui-wgpu", rev = "20d403dc7c55dc452c53d786fdbf0c2f772f389f" }
+# Keep all four GPUI patch crates on the same reviewed renderer commit.
+gpui = { git = "https://github.com/rtgiskard/gpui-wgpu", rev = "e42c0490014bf2fb73f875cfef9d38290218c290" }
+gpui_wgpu = { git = "https://github.com/rtgiskard/gpui-wgpu", rev = "e42c0490014bf2fb73f875cfef9d38290218c290" }
+gpui_linux = { git = "https://github.com/rtgiskard/gpui-wgpu", rev = "e42c0490014bf2fb73f875cfef9d38290218c290" }
+gpui_platform = { git = "https://github.com/rtgiskard/gpui-wgpu", rev = "e42c0490014bf2fb73f875cfef9d38290218c290" }
