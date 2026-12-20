@@ -169,12 +169,34 @@ fn dropdown_ignores_modified_keys_and_escape_closes_only_candidates(cx: &mut Tes
 }
 
 #[gpui::test]
+fn font_programmatic_fill_normalizes_line_separators_without_opening_candidates(
+    cx: &mut TestAppContext,
+) {
+    let (_directory, _runtime, settings) = fixture(cx);
+    let window = open_window(cx, &settings);
+
+    settings.update(cx, |this, cx| {
+        this.page = SettingsPage::Interface;
+        this.model.draft.ui_font = "Family\u{2028}Name\u{2029}Fallback".into();
+        this.fill(cx);
+    });
+    // Input subscriptions run after the update which sent the change.
+    settings.read_with(cx, |this, cx| {
+        assert_eq!(this.value(Field::Font, cx), "Family Name Fallback");
+        assert!(!this.dropdown.is_open());
+    });
+
+    edit_input(&settings, window, Field::Font, "User Font", cx);
+    settings.read_with(cx, |this, _| assert!(this.dropdown.is_open()));
+}
+
+#[gpui::test]
 fn disabling_artwork_period_retains_editor_draft_and_reenables_editing(cx: &mut TestAppContext) {
     let (_directory, _runtime, settings) = fixture(cx);
     let window = open_window(cx, &settings);
     cx.update_window(window.into(), |_, window, cx| {
         settings.update(cx, |this, cx| {
-            this.set_value(Field::ArtworkPeriodSeconds, "1e", None, cx);
+            this.set_value(Field::ArtworkPeriodSeconds, "1e", cx);
             let input = this.inputs[&Field::ArtworkPeriodSeconds].clone();
             this.open_setting_dropdown(
                 vec![ChoiceItem::new(
@@ -224,10 +246,10 @@ fn disabled_retained_fields_still_validate_global_apply(cx: &mut TestAppContext)
         ] {
             assert!(!field.enabled(&this.model.draft));
             let retained = this.value(field, cx);
-            this.set_value(field, "invalid", None, cx);
+            this.set_value(field, "invalid", cx);
             assert!(this.parse(cx).is_err());
             assert_eq!(this.value(field, cx), "invalid");
-            this.set_value(field, retained, None, cx);
+            this.set_value(field, retained, cx);
         }
         assert!(this.parse(cx).is_ok());
     });
@@ -519,7 +541,7 @@ fn successful_settings_apply_rebases_untouched_controls_and_keeps_later_edits(
     let window = open_window(cx, &settings);
     settings.update(cx, |this, cx| {
         this.model.draft.ui_theme = Theme::TokyoNightDay;
-        this.set_value(Field::ScanMaxDepth, "7", None, cx);
+        this.set_value(Field::ScanMaxDepth, "7", cx);
     });
     let pending = submit(&settings, cx);
     set_volume(&runtime, 0.2);
@@ -527,7 +549,7 @@ fn successful_settings_apply_rebases_untouched_controls_and_keeps_later_edits(
     // Hold the completion while a user leaves invalid text and changes a switch.
     cx.update_window(window.into(), |_, window, cx| {
         settings.update(cx, |this, cx| {
-            this.set_value(Field::ScanMaxDepth, "1e", None, cx);
+            this.set_value(Field::ScanMaxDepth, "1e", cx);
             let input = this.inputs[&Field::ScanMaxDepth].clone();
             input.update(cx, |input, cx| {
                 input.replace_text_in_range(Some(0..1), "1", window, cx);
@@ -549,7 +571,7 @@ fn successful_settings_apply_rebases_untouched_controls_and_keeps_later_edits(
             });
             assert!(!this.model.draft.visualization_enabled);
             assert!(this.parse(cx).is_err());
-            this.set_value(Field::ScanMaxDepth, "9", None, cx);
+            this.set_value(Field::ScanMaxDepth, "9", cx);
         });
     })
     .unwrap();
@@ -603,7 +625,7 @@ fn unedited_roots_rebase_external_changes_and_keep_pending_list_edits(cx: &mut T
     std::fs::create_dir(&external).unwrap();
     std::fs::create_dir(&later).unwrap();
     settings.update(cx, |this, cx| {
-        this.set_value(Field::ScanMaxDepth, "7", None, cx);
+        this.set_value(Field::ScanMaxDepth, "7", cx);
     });
     let pending = submit(&settings, cx);
     runtime
@@ -641,14 +663,14 @@ fn failed_settings_apply_retains_edits_and_baseline_for_retry(cx: &mut TestAppCo
     std::fs::create_dir(&path).unwrap();
     settings.update(cx, |this, cx| {
         this.model.draft.ui_theme = Theme::TokyoNightDay;
-        this.set_value(Field::ScanMaxDepth, "7", None, cx);
+        this.set_value(Field::ScanMaxDepth, "7", cx);
     });
     edit_input(&settings, window, Field::Scale, "1.345678", cx);
     let receipt = execute(&runtime, submit(&settings, cx));
     assert!(receipt.result.is_err());
     edit_input(&settings, window, Field::Scale, "1.456789", cx);
     settings.update(cx, |this, cx| {
-        this.set_value(Field::ScanMaxDepth, "9", None, cx);
+        this.set_value(Field::ScanMaxDepth, "9", cx);
         this.model.draft.visualization_enabled = false;
         receipt.deliver(this, cx);
         assert_eq!(
@@ -685,12 +707,12 @@ fn failed_settings_apply_retains_edits_and_baseline_for_retry(cx: &mut TestAppCo
 fn pending_global_apply_blocks_cancel_until_completion(cx: &mut TestAppContext) {
     let (_directory, runtime, settings) = fixture(cx);
     settings.update(cx, |this, cx| {
-        this.set_value(Field::ScanMaxDepth, "7", None, cx);
+        this.set_value(Field::ScanMaxDepth, "7", cx);
     });
     let pending = submit(&settings, cx);
     settings.update(cx, |this, cx| {
         let session = this.model.session();
-        this.set_value(Field::ScanMaxDepth, "9", None, cx);
+        this.set_value(Field::ScanMaxDepth, "9", cx);
         this.cancel(cx);
         assert!(this.active);
         assert!(this.model.applying());
@@ -745,7 +767,7 @@ fn cancel_leaves_controls_alone_and_both_open_paths_reload(cx: &mut TestAppConte
     for (volume, percent, artwork) in [(0.2, "20", false), (0.3, "30", true)] {
         settings.update(cx, |this, cx| {
             this.model.draft.volume = 0.9;
-            this.set_value(Field::Volume, "unfinished", None, cx);
+            this.set_value(Field::Volume, "unfinished", cx);
             this.open_setting_dropdown(
                 vec![ChoiceItem::new(SettingChoice::CustomFont, "Custom")],
                 0,
@@ -798,9 +820,7 @@ fn cancel_leaves_controls_alone_and_both_open_paths_reload(cx: &mut TestAppConte
 #[gpui::test]
 fn settings_completion_cannot_modify_a_reopened_edit_session(cx: &mut TestAppContext) {
     let (_directory, runtime, settings) = fixture(cx);
-    settings.update(cx, |this, cx| {
-        this.set_value(Field::ScanMaxDepth, "7", None, cx)
-    });
+    settings.update(cx, |this, cx| this.set_value(Field::ScanMaxDepth, "7", cx));
     let old = execute_ok(&runtime, submit(&settings, cx));
     settings.update(cx, |this, cx| {
         // Explicitly replace the session to exercise stale completion protection;
@@ -808,7 +828,7 @@ fn settings_completion_cannot_modify_a_reopened_edit_session(cx: &mut TestAppCon
         let reopened = this.handle.editable_config_snapshot();
         this.reset(&reopened, cx);
         this.active = true;
-        this.set_value(Field::ScanMaxDepth, "9", None, cx);
+        this.set_value(Field::ScanMaxDepth, "9", cx);
     });
     let pending = submit(&settings, cx);
     settings.update(cx, |this, cx| {
@@ -831,20 +851,15 @@ fn scan_min_duration_accepts_only_u32_seconds_and_applies(cx: &mut TestAppContex
     let (_directory, runtime, settings) = fixture(cx);
     settings.update(cx, |this, cx| {
         for value in ["-1", "1.5", "4294967296", ""] {
-            this.set_value(Field::ScanMinDurationSeconds, value, None, cx);
+            this.set_value(Field::ScanMinDurationSeconds, value, cx);
             assert!(this.parse(cx).is_err(), "accepted {value}");
         }
-        this.set_value(
-            Field::ScanMinDurationSeconds,
-            u32::MAX.to_string(),
-            None,
-            cx,
-        );
+        this.set_value(Field::ScanMinDurationSeconds, u32::MAX.to_string(), cx);
         assert_eq!(this.parse(cx).unwrap().scan_min_duration_seconds, u32::MAX);
     });
     for seconds in [30, 0] {
         settings.update(cx, |this, cx| {
-            this.set_value(Field::ScanMinDurationSeconds, seconds.to_string(), None, cx);
+            this.set_value(Field::ScanMinDurationSeconds, seconds.to_string(), cx);
         });
         let receipt = execute_ok(&runtime, submit(&settings, cx));
         assert_eq!(receipt.committed.scan_min_duration_seconds, seconds);
@@ -865,11 +880,11 @@ fn shared_animation_fps_validates_routes_and_applies(cx: &mut TestAppContext) {
         this.model.draft.artwork_mode = ArtworkMode::Static;
         assert!(this.field_enabled(Field::AnimationFps, cx));
         for value in ["-1", "1.5", "241", "65536", ""] {
-            this.set_value(Field::AnimationFps, value, None, cx);
+            this.set_value(Field::AnimationFps, value, cx);
             assert!(this.parse(cx).is_err(), "accepted {value}");
         }
         for fps in [240, 1, 0] {
-            this.set_value(Field::AnimationFps, fps.to_string(), None, cx);
+            this.set_value(Field::AnimationFps, fps.to_string(), cx);
             assert_eq!(this.parse(cx).unwrap().animation_fps, fps);
         }
     });
@@ -913,8 +928,8 @@ fn invalid_disabled_drafts_route_to_owner_and_reset_only_that_field(cx: &mut Tes
     settings.update(cx, |this, cx| {
         this.model.draft.spectrum_style = SpectrumStyle::Solid;
         this.sync_field_enabled(cx);
-        this.set_value(Field::SpectrumAutoWidth, "invalid", None, cx);
-        this.set_value(Field::Font, "custom-font", None, cx);
+        this.set_value(Field::SpectrumAutoWidth, "invalid", cx);
+        this.set_value(Field::Font, "custom-font", cx);
         this.page = SettingsPage::Playback;
         this.apply_settings(cx);
         assert!(this.page == SettingsPage::Visualizations);
@@ -923,7 +938,7 @@ fn invalid_disabled_drafts_route_to_owner_and_reset_only_that_field(cx: &mut Tes
         this.restore_field_text(Field::SpectrumAutoWidth, cx);
         assert_eq!(this.value(Field::Font, cx), "custom-font");
         assert!(this.parse(cx).is_ok());
-        this.set_value(Field::ArtworkPeriodSeconds, "0", None, cx);
+        this.set_value(Field::ArtworkPeriodSeconds, "0", cx);
         assert_field_issue(this, Field::ArtworkPeriodSeconds, cx);
         this.restore_field_text(Field::ArtworkPeriodSeconds, cx);
         assert!(this.parse(cx).is_ok());
@@ -934,14 +949,9 @@ fn invalid_disabled_drafts_route_to_owner_and_reset_only_that_field(cx: &mut Tes
 fn spectrum_layout_parses_only_active_value_and_validates_boundaries(cx: &mut TestAppContext) {
     let (_directory, _runtime, settings) = fixture(cx);
     settings.update(cx, |this, cx| {
-        this.set_value(
-            Field::SpectrumFixedCount,
-            "invalid inactive count",
-            None,
-            cx,
-        );
+        this.set_value(Field::SpectrumFixedCount, "invalid inactive count", cx);
         for text in ["1", "20", "3.1234567"] {
-            this.set_value(Field::SpectrumAutoWidth, text, None, cx);
+            this.set_value(Field::SpectrumAutoWidth, text, cx);
             assert_eq!(
                 this.parse(cx).unwrap().spectrum_bar_layout,
                 SpectrumBarLayout::Automatic {
@@ -950,14 +960,14 @@ fn spectrum_layout_parses_only_active_value_and_validates_boundaries(cx: &mut Te
             );
         }
         for text in ["", "1e", "NaN", "inf", "0", "20.01"] {
-            this.set_value(Field::SpectrumAutoWidth, text, None, cx);
+            this.set_value(Field::SpectrumAutoWidth, text, cx);
             assert_field_issue(this, Field::SpectrumAutoWidth, cx);
         }
         this.restore_field_text(Field::SpectrumAutoWidth, cx);
         this.select_spectrum_layout(SpectrumLayoutMode::Fixed, cx);
-        this.set_value(Field::SpectrumAutoWidth, "invalid inactive width", None, cx);
+        this.set_value(Field::SpectrumAutoWidth, "invalid inactive width", cx);
         for text in ["1", "64", "512"] {
-            this.set_value(Field::SpectrumFixedCount, text, None, cx);
+            this.set_value(Field::SpectrumFixedCount, text, cx);
             assert_eq!(
                 this.parse(cx).unwrap().spectrum_bar_layout,
                 SpectrumBarLayout::Fixed {
@@ -966,7 +976,7 @@ fn spectrum_layout_parses_only_active_value_and_validates_boundaries(cx: &mut Te
             );
         }
         for text in ["", "0", "513", "1.5", "-1"] {
-            this.set_value(Field::SpectrumFixedCount, text, None, cx);
+            this.set_value(Field::SpectrumFixedCount, text, cx);
             assert_field_issue(this, Field::SpectrumFixedCount, cx);
         }
     });
@@ -1006,7 +1016,7 @@ fn spectrum_mode_switch_rejects_invalid_edits_and_same_mode_keeps_precision(
         assert_eq!(width.to_bits(), 3.1234567_f32.to_bits());
         this.select_spectrum_layout(SpectrumLayoutMode::Fixed, cx);
         let fixed_text = this.value(Field::SpectrumFixedCount, cx);
-        this.set_value(Field::SpectrumFixedCount, "0", None, cx);
+        this.set_value(Field::SpectrumFixedCount, "0", cx);
         this.select_spectrum_layout(SpectrumLayoutMode::Automatic, cx);
         assert_eq!(this.spectrum_layout_field(), Field::SpectrumFixedCount);
         assert_eq!(this.value(Field::SpectrumFixedCount, cx), "0");

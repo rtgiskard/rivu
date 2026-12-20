@@ -9,7 +9,7 @@ mod test_support;
 
 use model::{Completion, PanelApply, SettingsModel, Submission, Target};
 
-use super::{artwork_panel::artwork_style_label, visualization::visualization_style_label};
+use super::{artwork_panel::artwork_style_id, visualization::visualization_style_id};
 use crate::frontend::FrontendHandle;
 use anyhow::Result;
 use gpui::{prelude::*, *};
@@ -62,42 +62,43 @@ enum SettingChoice {
 }
 
 impl SettingChoice {
-    fn label(self, i18n: &Localizer) -> String {
-        match self {
-            Self::Language(_) | Self::Device(_) | Self::Font(_) | Self::CustomFont => String::new(),
-            Self::Theme(value) => value.label().to_owned(),
-            Self::ArtworkStyle(value) => artwork_style_label(i18n, value).to_owned(),
-            Self::ArtworkMode(ArtworkMode::Static) => i18n.text("settings-static").to_owned(),
-            Self::ArtworkMode(ArtworkMode::Rotating) => i18n.text("settings-rotating").to_owned(),
-            Self::ArtworkDirection(ArtworkDirection::Clockwise) => {
-                i18n.text("settings-clockwise").to_owned()
+    fn fixed_label(self, settings: &Settings) -> SharedString {
+        let id = match self {
+            Self::Language(_) | Self::Device(_) | Self::Font(_) | Self::CustomFont => {
+                unreachable!("dynamic setting choices have no fixed label");
             }
+            Self::Theme(value) => return value.label().into(),
+            Self::Palette(value) => return visualization_palette_label(value).into(),
+            Self::Fft(value) => return value.to_string().into(),
+            Self::Window(AnalysisWindow::Hann) => return "Hann".into(),
+            Self::Window(AnalysisWindow::BlackmanHarris) => return "Blackman–Harris".into(),
+            Self::Window(AnalysisWindow::None) => "settings-none",
+            Self::ArtworkStyle(value) => artwork_style_id(value),
+            Self::ArtworkMode(ArtworkMode::Static) => "settings-static",
+            Self::ArtworkMode(ArtworkMode::Rotating) => "settings-rotating",
+            Self::ArtworkDirection(ArtworkDirection::Clockwise) => "settings-clockwise",
             Self::ArtworkDirection(ArtworkDirection::Counterclockwise) => {
-                i18n.text("settings-counterclockwise").to_owned()
+                "settings-counterclockwise"
             }
-            Self::SpectrumStyle(value) => spectrum_style_label(i18n, value).to_owned(),
-            Self::SpectrumLayout(value) => i18n.text(value.label_id()).to_owned(),
-            Self::DefaultVisualizerStyle(value) => {
-                visualization_style_label(i18n, value).to_owned()
-            }
-            Self::Palette(value) => visualization_palette_label(i18n, value).to_owned(),
-            Self::Fft(value) => value.to_string(),
-            Self::LogLevel(value) => match value {
-                LogLevel::Debug => i18n.text("settings-debug").to_owned(),
-                LogLevel::Info => i18n.text("settings-info").to_owned(),
-                LogLevel::Warning => i18n.text("settings-warning").to_owned(),
-                LogLevel::Error => i18n.text("settings-error").to_owned(),
+            Self::SpectrumStyle(value) => match value {
+                SpectrumStyle::Bars => "settings-bars",
+                SpectrumStyle::Outline => "settings-outline",
+                SpectrumStyle::Led => "settings-led",
+                SpectrumStyle::Line => "settings-line",
+                SpectrumStyle::Solid => "settings-solid",
             },
-            Self::Window(AnalysisWindow::Hann) => "Hann".to_owned(),
-            Self::Window(AnalysisWindow::BlackmanHarris) => "Blackman–Harris".to_owned(),
-            Self::Window(AnalysisWindow::None) => i18n.text("settings-none").to_owned(),
-            Self::Signal(VisualizationSignal::Before) => {
-                i18n.text("settings-signal-before").to_owned()
-            }
-            Self::Signal(VisualizationSignal::After) => {
-                i18n.text("settings-signal-after").to_owned()
-            }
-        }
+            Self::SpectrumLayout(value) => value.label_id(),
+            Self::DefaultVisualizerStyle(value) => visualization_style_id(value),
+            Self::LogLevel(value) => match value {
+                LogLevel::Debug => "settings-debug",
+                LogLevel::Info => "settings-info",
+                LogLevel::Warning => "settings-warning",
+                LogLevel::Error => "settings-error",
+            },
+            Self::Signal(VisualizationSignal::Before) => "settings-signal-before",
+            Self::Signal(VisualizationSignal::After) => "settings-signal-after",
+        };
+        settings.tr(id)
     }
 }
 
@@ -130,56 +131,115 @@ impl SpectrumLayoutMode {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Field {
-    ScanMaxDepth,
-    ScanMinDurationSeconds,
-    Volume,
-    PlayCountThreshold,
-    LogMaxFiles,
-    MediaReadBufferMib,
-    ArtworkFileLimitMib,
-    ArtworkDecodeBudgetMib,
-    GpuMaterialBudgetMib,
-    GpuFilterBudgetMib,
-    GpuFilterMaxDepth,
-    Font,
-    FontSizePt,
-    Scale,
-    LayoutSnapGrid,
-    AnalysisRateHz,
-    AnimationFps,
-    VisualizationBackground,
-    VisualizationDbRange,
-    ReactiveSensitivity,
-    RadialRotationSpeed,
-    RadialBarWidth,
-    RadialRingOpacity,
-    ReactiveBloomIntensity,
-    RadialInnerDiameter,
-    EffectPrimaryColor,
-    EffectSecondaryColor,
-    ReactiveDbRange,
-    SpectrumDbRange,
-    SpectrumAutoWidth,
-    SpectrumFixedCount,
-    SpectrumGap,
-    SpectrumHold,
-    SpectrumGravity,
-    SpectrumBarHold,
-    SpectrumBarGravity,
-    SpectrumSmoothing,
-    SpectrogramDbRange,
-    SpectrogramHistory,
-    WaveformCursorColor,
-    WaveformGlow,
-    WaveformRmsGain,
-    WaveformPeakGain,
-    WaveformPeakGamma,
-    OscilloscopeTimeSpanMs,
-    OscilloscopeGain,
-    ArtworkPeriodSeconds,
+// One binding per editor, in validation order. The two layout editors share a
+// setting; only the active one participates in a fill or parse.
+macro_rules! input_fields {
+    ($($field:ident => $kind:ident $(($key:ident))?,)*) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        enum Field { $($field,)* }
+
+        impl Field {
+            const ALL: &[Self] = &[$(Self::$field,)*];
+        }
+
+        impl Settings {
+            fn fill_field(&mut self, field: Field, cx: &mut App) {
+                macro_rules! fill {
+                    (number, $name:ident) => { self.set_value(field, self.model.draft.$name.to_string(), cx) };
+                    (float, $name:ident) => { self.set_float(field, Some(self.model.draft.$name), cx) };
+                    (optional, $name:ident) => { self.set_float(field, self.model.draft.$name, cx) };
+                    (volume) => { self.set_float(field, Some(self.model.draft.volume * 100.), cx) };
+                    (font) => { self.set_value(field, self.model.draft.ui_font.clone(), cx) };
+                    (layout) => {
+                        if field == self.spectrum_layout_field() {
+                            self.fill_spectrum_layout(cx);
+                        }
+                    };
+                }
+                match field {
+                    $(Field::$field => fill!($kind $(, $key)?),)*
+                }
+            }
+
+            fn read_field(&self, field: Field, config: &mut Config, cx: &App) -> Result<()> {
+                macro_rules! read {
+                    (number, $name:ident) => { config.$name = self.number(field, cx)? };
+                    (float, $name:ident) => { config.$name = self.float(field, config.$name, cx)? };
+                    (optional, $name:ident) => { config.$name = self.optional_float(field, config.$name, cx)? };
+                    (volume) => {
+                        if !self.numeric_untouched(field, cx) {
+                            config.volume = self.number::<f32>(field, cx)? / 100.;
+                        }
+                    };
+                    (font) => {{
+                        let font = self.inputs[&field].read(cx).text().trim();
+                        config.ui_font = if font.is_empty() { "monospace" } else { font }.to_owned();
+                    }};
+                    (layout) => {
+                        if field == self.spectrum_layout_field() {
+                            config.spectrum_bar_layout = self.parse_spectrum_layout(cx)?;
+                        }
+                    };
+                }
+                match field {
+                    $(Field::$field => read!($kind $(, $key)?),)*
+                }
+                Ok(())
+            }
+        }
+    };
 }
+
+input_fields! {
+    ScanMaxDepth => number(scan_max_depth),
+    ScanMinDurationSeconds => number(scan_min_duration_seconds),
+    Volume => volume,
+    PlayCountThreshold => float(play_count_threshold_percent),
+    LogMaxFiles => number(log_max_files),
+    MediaReadBufferMib => number(media_read_buffer_mib),
+    ArtworkFileLimitMib => number(artwork_file_limit_mib),
+    ArtworkDecodeBudgetMib => number(artwork_decode_budget_mib),
+    GpuMaterialBudgetMib => number(gpu_material_budget_mib),
+    GpuFilterBudgetMib => number(gpu_filter_budget_mib),
+    GpuFilterMaxDepth => number(gpu_filter_max_depth),
+    Font => font,
+    FontSizePt => number(ui_font_size_pt),
+    Scale => float(ui_scale),
+    LayoutSnapGrid => number(layout_snap_grid_px),
+    AnalysisRateHz => number(analysis_rate_hz),
+    AnimationFps => number(animation_fps),
+    VisualizationDbRange => float(visualization_db_range),
+    VisualizationBackground => number(visualization_background),
+    ReactiveSensitivity => float(reactive_sensitivity),
+    RadialRotationSpeed => float(radial_rotation_speed),
+    RadialBarWidth => float(radial_bar_width),
+    RadialRingOpacity => float(radial_ring_opacity),
+    ReactiveBloomIntensity => float(reactive_bloom_intensity),
+    RadialInnerDiameter => float(radial_inner_diameter),
+    EffectPrimaryColor => number(effect_primary_color),
+    EffectSecondaryColor => number(effect_secondary_color),
+    ReactiveDbRange => optional(reactive_db_range),
+    SpectrumDbRange => optional(spectrum_db_range),
+    SpectrumGap => float(spectrum_gap),
+    SpectrumHold => number(spectrum_peak_hold_ms),
+    SpectrumGravity => float(spectrum_peak_gravity),
+    SpectrumBarHold => number(spectrum_bar_hold_ms),
+    SpectrumBarGravity => float(spectrum_bar_gravity),
+    SpectrumSmoothing => number(spectrum_smoothing_ms),
+    SpectrumAutoWidth => layout,
+    SpectrumFixedCount => layout,
+    SpectrogramDbRange => optional(spectrogram_db_range),
+    SpectrogramHistory => number(spectrogram_history_seconds),
+    WaveformCursorColor => number(waveform_cursor_color),
+    WaveformGlow => float(waveform_glow),
+    WaveformRmsGain => float(waveform_rms_gain),
+    WaveformPeakGain => float(waveform_peak_gain),
+    WaveformPeakGamma => float(waveform_peak_gamma),
+    OscilloscopeTimeSpanMs => float(oscilloscope_time_span_ms),
+    OscilloscopeGain => float(oscilloscope_gain),
+    ArtworkPeriodSeconds => float(artwork_period_seconds),
+}
+
 #[derive(Debug)]
 struct FieldIssue {
     field: Field,
@@ -523,17 +583,7 @@ fn settings_card(
         .rounded(rems(5. / 16.))
 }
 
-fn spectrum_style_label(i18n: &Localizer, style: SpectrumStyle) -> String {
-    match style {
-        SpectrumStyle::Bars => i18n.text("settings-bars").to_owned(),
-        SpectrumStyle::Outline => i18n.text("settings-outline").to_owned(),
-        SpectrumStyle::Led => i18n.text("settings-led").to_owned(),
-        SpectrumStyle::Line => i18n.text("settings-line").to_owned(),
-        SpectrumStyle::Solid => i18n.text("settings-solid").to_owned(),
-    }
-}
-
-fn visualization_palette_label(_i18n: &Localizer, palette: VisualizationPalette) -> &'static str {
+fn visualization_palette_label(palette: VisualizationPalette) -> &'static str {
     match palette {
         VisualizationPalette::Inferno => "Inferno",
         VisualizationPalette::Magma => "Magma",
@@ -713,7 +763,6 @@ pub(super) struct Settings {
     initialized: bool,
     dropdown: ChoiceState<SettingChoice>,
     font_options: Vec<FontOption>,
-    font_value: String,
     dropdown_anchor: Measured,
     page: SettingsPage,
     visual_page: VisualPage,
@@ -792,7 +841,6 @@ impl Settings {
             initialized: false,
             dropdown: ChoiceState::default(),
             font_options: Vec::new(),
-            font_value: config.ui_font.clone(),
             dropdown_anchor: Measured::Device,
             page: SettingsPage::Library,
             visual_page: VisualPage::General,
@@ -910,82 +958,34 @@ impl Settings {
         if self.initialized {
             return;
         }
-        self.inputs = [
-            Field::ScanMaxDepth,
-            Field::ScanMinDurationSeconds,
-            Field::Volume,
-            Field::PlayCountThreshold,
-            Field::LogMaxFiles,
-            Field::MediaReadBufferMib,
-            Field::ArtworkFileLimitMib,
-            Field::ArtworkDecodeBudgetMib,
-            Field::GpuMaterialBudgetMib,
-            Field::GpuFilterBudgetMib,
-            Field::GpuFilterMaxDepth,
-            Field::Font,
-            Field::FontSizePt,
-            Field::Scale,
-            Field::LayoutSnapGrid,
-            Field::AnalysisRateHz,
-            Field::AnimationFps,
-            Field::VisualizationBackground,
-            Field::VisualizationDbRange,
-            Field::ReactiveSensitivity,
-            Field::RadialRotationSpeed,
-            Field::RadialBarWidth,
-            Field::RadialRingOpacity,
-            Field::ReactiveBloomIntensity,
-            Field::RadialInnerDiameter,
-            Field::EffectPrimaryColor,
-            Field::EffectSecondaryColor,
-            Field::ReactiveDbRange,
-            Field::SpectrumDbRange,
-            Field::SpectrumAutoWidth,
-            Field::SpectrumFixedCount,
-            Field::SpectrumGap,
-            Field::SpectrumHold,
-            Field::SpectrumGravity,
-            Field::SpectrumBarHold,
-            Field::SpectrumBarGravity,
-            Field::SpectrumSmoothing,
-            Field::SpectrogramDbRange,
-            Field::SpectrogramHistory,
-            Field::WaveformCursorColor,
-            Field::WaveformGlow,
-            Field::WaveformRmsGain,
-            Field::WaveformPeakGain,
-            Field::WaveformPeakGamma,
-            Field::OscilloscopeTimeSpanMs,
-            Field::OscilloscopeGain,
-            Field::ArtworkPeriodSeconds,
-        ]
-        .into_iter()
-        .map(|field| {
-            let input = cx.new(|cx| {
-                let placeholder = self.tr(match field {
-                    Field::Font => "settings-font-search-placeholder",
-                    Field::SpectrumDbRange | Field::SpectrogramDbRange | Field::ReactiveDbRange => {
-                        "settings-inherit-placeholder"
+        self.inputs = Field::ALL
+            .iter()
+            .map(|&field| {
+                let input = cx.new(|cx| {
+                    let placeholder = self.tr(match field {
+                        Field::Font => "settings-font-search-placeholder",
+                        Field::SpectrumDbRange
+                        | Field::SpectrogramDbRange
+                        | Field::ReactiveDbRange => "settings-inherit-placeholder",
+                        Field::VisualizationBackground
+                        | Field::EffectPrimaryColor
+                        | Field::EffectSecondaryColor
+                        | Field::WaveformCursorColor => "settings-color-placeholder",
+                        Field::MediaReadBufferMib => "settings-buffer-placeholder",
+                        Field::AnimationFps => "settings-display-fps-placeholder",
+                        Field::ScanMinDurationSeconds => "settings-duration-placeholder",
+                        _ => field.label_id(),
+                    });
+                    let input = Input::new(self.tr(field.label_id()), "", placeholder, cx);
+                    if field == Field::Font {
+                        input.with_trailing_space(px(28.)).with_control_surface()
+                    } else {
+                        input
                     }
-                    Field::VisualizationBackground
-                    | Field::EffectPrimaryColor
-                    | Field::EffectSecondaryColor
-                    | Field::WaveformCursorColor => "settings-color-placeholder",
-                    Field::MediaReadBufferMib => "settings-buffer-placeholder",
-                    Field::AnimationFps => "settings-display-fps-placeholder",
-                    Field::ScanMinDurationSeconds => "settings-duration-placeholder",
-                    _ => field.label_id(),
                 });
-                let input = Input::new(self.tr(field.label_id()), "", placeholder, cx);
-                if field == Field::Font {
-                    input.with_trailing_space(px(28.)).with_control_surface()
-                } else {
-                    input
-                }
-            });
-            (field, input)
-        })
-        .collect();
+                (field, input)
+            })
+            .collect();
         let generic = ["sans-serif", "serif", "monospace"];
         self.font_options = generic
             .iter()
@@ -1104,17 +1104,13 @@ impl Settings {
         }
     }
 
-    fn fill_spectrum_layout(
-        &mut self,
-        unchanged: Option<&HashMap<Field, SubmittedInput>>,
-        cx: &mut App,
-    ) {
+    fn fill_spectrum_layout(&mut self, cx: &mut App) {
         match self.model.draft.spectrum_bar_layout {
             SpectrumBarLayout::Automatic { width } => {
-                self.set_float(Field::SpectrumAutoWidth, Some(width), unchanged, cx);
+                self.set_float(Field::SpectrumAutoWidth, Some(width), cx);
             }
             SpectrumBarLayout::Fixed { count } => {
-                self.set_value(Field::SpectrumFixedCount, count.to_string(), unchanged, cx);
+                self.set_value(Field::SpectrumFixedCount, count.to_string(), cx);
             }
         }
     }
@@ -1176,7 +1172,7 @@ impl Settings {
         self.layout_revision = self.layout_revision.wrapping_add(1);
         self.layout_switch_error = None;
         self.model.draft.spectrum_bar_layout = mode.initial_layout();
-        self.fill_spectrum_layout(None, cx);
+        self.fill_spectrum_layout(cx);
         self.model.edited();
         self.dropdown.close();
         self.sync_field_enabled(cx);
@@ -1227,35 +1223,9 @@ impl Settings {
     }
 
     fn restore_field_text(&mut self, field: Field, cx: &mut Context<Self>) {
-        match field {
-            Field::ArtworkPeriodSeconds => self.set_float(
-                field,
-                Some(self.model.draft.artwork_period_seconds),
-                None,
-                cx,
-            ),
-            Field::SpectrumAutoWidth | Field::SpectrumFixedCount => {
-                self.fill_spectrum_layout(None, cx);
-                self.layout_switch_error = None;
-            }
-            Field::SpectrumGap => {
-                self.set_float(field, Some(self.model.draft.spectrum_gap), None, cx)
-            }
-            Field::SpectrumGravity => self.set_float(
-                field,
-                Some(self.model.draft.spectrum_peak_gravity),
-                None,
-                cx,
-            ),
-            Field::SpectrumHold => {
-                self.set_value(
-                    field,
-                    self.model.draft.spectrum_peak_hold_ms.to_string(),
-                    None,
-                    cx,
-                );
-            }
-            _ => unreachable!("only conditionally disabled fields expose text recovery"),
+        self.fill_field(field, cx);
+        if field == self.spectrum_layout_field() {
+            self.layout_switch_error = None;
         }
         self.sync_field_enabled(cx);
         self.model.edited();
@@ -1323,13 +1293,7 @@ impl Settings {
         }
     }
 
-    fn set_float<T: Into<f64>>(
-        &mut self,
-        field: Field,
-        value: Option<T>,
-        unchanged: Option<&HashMap<Field, SubmittedInput>>,
-        cx: &mut App,
-    ) {
+    fn set_float<T: Into<f64>>(&mut self, field: Field, value: Option<T>, cx: &mut App) {
         let text: SharedString = value
             .map_or_else(String::new, |value| {
                 let value: f64 = value.into();
@@ -1345,31 +1309,36 @@ impl Settings {
                 text
             })
             .into();
-        if self.set_value(field, text.clone(), unchanged, cx) {
-            let state = self.numeric_inputs.entry(field).or_default();
-            state.displayed = text;
-            state.edited = false;
-        }
+        self.set_value(field, text.clone(), cx);
+        let state = self.numeric_inputs.entry(field).or_default();
+        state.displayed = text;
+        state.edited = false;
     }
 
     fn number<T: FromStr>(&self, field: Field, cx: &App) -> Result<T>
     where
         T::Err: std::fmt::Display,
     {
-        self.value(field, cx).trim().parse().map_err(|error| {
-            FieldIssue {
-                field,
-                message: format!("{}: {error}", field.label(&self.i18n)),
-            }
-            .into()
-        })
+        self.inputs[&field]
+            .read(cx)
+            .text()
+            .trim()
+            .parse()
+            .map_err(|error| {
+                FieldIssue {
+                    field,
+                    message: format!("{}: {error}", field.label(&self.i18n)),
+                }
+                .into()
+            })
     }
 
     fn optional_number<T: FromStr>(&self, field: Field, cx: &App) -> Result<Option<T>>
     where
         T::Err: std::fmt::Display,
     {
-        let value = self.value(field, cx);
+        let input = self.inputs[&field].read(cx);
+        let value = input.text();
         if value.trim().is_empty() {
             Ok(None)
         } else {
@@ -1383,18 +1352,8 @@ impl Settings {
         }
     }
 
-    fn set_value(
-        &mut self,
-        field: Field,
-        value: impl Into<SharedString>,
-        unchanged: Option<&HashMap<Field, SubmittedInput>>,
-        cx: &mut App,
-    ) -> bool {
-        if unchanged.is_some_and(|inputs| !inputs.contains_key(&field)) {
-            return false;
-        }
+    fn set_value(&mut self, field: Field, value: impl Into<SharedString>, cx: &mut App) {
         self.inputs[&field].update(cx, |input, cx| input.set_text(value.into(), cx));
-        true
     }
 
     #[cfg(test)]
@@ -1411,398 +1370,19 @@ impl Settings {
     }
 
     fn fill_unchanged(&mut self, unchanged: Option<&HashMap<Field, SubmittedInput>>, cx: &mut App) {
-        self.set_value(
-            Field::ScanMaxDepth,
-            self.model.draft.scan_max_depth.to_string(),
-            unchanged,
-            cx,
-        );
-        self.set_value(
-            Field::ScanMinDurationSeconds,
-            self.model.draft.scan_min_duration_seconds.to_string(),
-            unchanged,
-            cx,
-        );
-        self.set_float(
-            Field::Volume,
-            Some(self.model.draft.volume * 100.),
-            unchanged,
-            cx,
-        );
-        self.set_float(
-            Field::PlayCountThreshold,
-            Some(self.model.draft.play_count_threshold_percent),
-            unchanged,
-            cx,
-        );
-        self.set_value(
-            Field::LogMaxFiles,
-            self.model.draft.log_max_files.to_string(),
-            unchanged,
-            cx,
-        );
-        self.set_value(
-            Field::MediaReadBufferMib,
-            self.model.draft.media_read_buffer_mib.to_string(),
-            unchanged,
-            cx,
-        );
-        self.set_value(
-            Field::ArtworkFileLimitMib,
-            self.model.draft.artwork_file_limit_mib.to_string(),
-            unchanged,
-            cx,
-        );
-        self.set_value(
-            Field::ArtworkDecodeBudgetMib,
-            self.model.draft.artwork_decode_budget_mib.to_string(),
-            unchanged,
-            cx,
-        );
-        self.set_value(
-            Field::GpuMaterialBudgetMib,
-            self.model.draft.gpu_material_budget_mib.to_string(),
-            unchanged,
-            cx,
-        );
-        self.set_value(
-            Field::GpuFilterBudgetMib,
-            self.model.draft.gpu_filter_budget_mib.to_string(),
-            unchanged,
-            cx,
-        );
-        self.set_value(
-            Field::GpuFilterMaxDepth,
-            self.model.draft.gpu_filter_max_depth.to_string(),
-            unchanged,
-            cx,
-        );
-        self.font_value = self.model.draft.ui_font.clone();
-        self.set_value(Field::Font, self.model.draft.ui_font.clone(), unchanged, cx);
-        self.set_value(
-            Field::FontSizePt,
-            self.model.draft.ui_font_size_pt.to_string(),
-            unchanged,
-            cx,
-        );
-        self.set_float(Field::Scale, Some(self.model.draft.ui_scale), unchanged, cx);
-        self.set_value(
-            Field::LayoutSnapGrid,
-            self.model.draft.layout_snap_grid_px.to_string(),
-            unchanged,
-            cx,
-        );
-        self.set_value(
-            Field::AnalysisRateHz,
-            self.model.draft.analysis_rate_hz.to_string(),
-            unchanged,
-            cx,
-        );
-        self.set_value(
-            Field::AnimationFps,
-            self.model.draft.animation_fps.to_string(),
-            unchanged,
-            cx,
-        );
-        self.set_value(
-            Field::VisualizationBackground,
-            self.model.draft.visualization_background.to_string(),
-            unchanged,
-            cx,
-        );
-        self.set_float(
-            Field::VisualizationDbRange,
-            Some(self.model.draft.visualization_db_range),
-            unchanged,
-            cx,
-        );
-        self.set_float(
-            Field::ReactiveSensitivity,
-            Some(self.model.draft.reactive_sensitivity),
-            unchanged,
-            cx,
-        );
-        self.set_float(
-            Field::RadialRotationSpeed,
-            Some(self.model.draft.radial_rotation_speed),
-            unchanged,
-            cx,
-        );
-        self.set_float(
-            Field::RadialBarWidth,
-            Some(self.model.draft.radial_bar_width),
-            unchanged,
-            cx,
-        );
-        self.set_float(
-            Field::RadialRingOpacity,
-            Some(self.model.draft.radial_ring_opacity),
-            unchanged,
-            cx,
-        );
-        self.set_float(
-            Field::ReactiveBloomIntensity,
-            Some(self.model.draft.reactive_bloom_intensity),
-            unchanged,
-            cx,
-        );
-        self.set_float(
-            Field::RadialInnerDiameter,
-            Some(self.model.draft.radial_inner_diameter),
-            unchanged,
-            cx,
-        );
-        self.set_value(
-            Field::EffectPrimaryColor,
-            self.model.draft.effect_primary_color.to_string(),
-            unchanged,
-            cx,
-        );
-        self.set_value(
-            Field::EffectSecondaryColor,
-            self.model.draft.effect_secondary_color.to_string(),
-            unchanged,
-            cx,
-        );
-        self.set_float(
-            Field::ReactiveDbRange,
-            self.model.draft.reactive_db_range,
-            unchanged,
-            cx,
-        );
-        self.set_float(
-            Field::SpectrumDbRange,
-            self.model.draft.spectrum_db_range,
-            unchanged,
-            cx,
-        );
-        self.set_float(
-            Field::SpectrumGap,
-            Some(self.model.draft.spectrum_gap),
-            unchanged,
-            cx,
-        );
-        self.set_value(
-            Field::SpectrumHold,
-            self.model.draft.spectrum_peak_hold_ms.to_string(),
-            unchanged,
-            cx,
-        );
-        self.set_float(
-            Field::SpectrumGravity,
-            Some(self.model.draft.spectrum_peak_gravity),
-            unchanged,
-            cx,
-        );
-        self.set_value(
-            Field::SpectrumBarHold,
-            self.model.draft.spectrum_bar_hold_ms.to_string(),
-            unchanged,
-            cx,
-        );
-        self.set_float(
-            Field::SpectrumBarGravity,
-            Some(self.model.draft.spectrum_bar_gravity),
-            unchanged,
-            cx,
-        );
-        self.set_value(
-            Field::SpectrumSmoothing,
-            self.model.draft.spectrum_smoothing_ms.to_string(),
-            unchanged,
-            cx,
-        );
-        self.fill_spectrum_layout(unchanged, cx);
-        self.set_float(
-            Field::SpectrogramDbRange,
-            self.model.draft.spectrogram_db_range,
-            unchanged,
-            cx,
-        );
-        self.set_value(
-            Field::SpectrogramHistory,
-            self.model.draft.spectrogram_history_seconds.to_string(),
-            unchanged,
-            cx,
-        );
-        self.set_value(
-            Field::WaveformCursorColor,
-            self.model.draft.waveform_cursor_color.to_string(),
-            unchanged,
-            cx,
-        );
-        self.set_float(
-            Field::WaveformGlow,
-            Some(self.model.draft.waveform_glow),
-            unchanged,
-            cx,
-        );
-        self.set_float(
-            Field::WaveformRmsGain,
-            Some(self.model.draft.waveform_rms_gain),
-            unchanged,
-            cx,
-        );
-        self.set_float(
-            Field::WaveformPeakGain,
-            Some(self.model.draft.waveform_peak_gain),
-            unchanged,
-            cx,
-        );
-        self.set_float(
-            Field::WaveformPeakGamma,
-            Some(self.model.draft.waveform_peak_gamma),
-            unchanged,
-            cx,
-        );
-        self.set_float(
-            Field::OscilloscopeTimeSpanMs,
-            Some(self.model.draft.oscilloscope_time_span_ms),
-            unchanged,
-            cx,
-        );
-        self.set_float(
-            Field::OscilloscopeGain,
-            Some(self.model.draft.oscilloscope_gain),
-            unchanged,
-            cx,
-        );
-        self.set_float(
-            Field::ArtworkPeriodSeconds,
-            Some(self.model.draft.artwork_period_seconds),
-            unchanged,
-            cx,
-        );
+        for &field in Field::ALL {
+            if unchanged.is_none_or(|inputs| inputs.contains_key(&field)) {
+                self.fill_field(field, cx);
+            }
+        }
         self.sync_field_enabled(cx);
     }
 
     fn parse(&self, cx: &App) -> Result<Config> {
         let mut config = self.model.draft.clone();
-        config.scan_max_depth = self.number(Field::ScanMaxDepth, cx)?;
-        config.scan_min_duration_seconds = self.number(Field::ScanMinDurationSeconds, cx)?;
-        if !self.numeric_untouched(Field::Volume, cx) {
-            config.volume = self.number::<f32>(Field::Volume, cx)? / 100.;
+        for &field in Field::ALL {
+            self.read_field(field, &mut config, cx)?;
         }
-        config.play_count_threshold_percent = self.float(
-            Field::PlayCountThreshold,
-            self.model.draft.play_count_threshold_percent,
-            cx,
-        )?;
-        config.log_max_files = self.number(Field::LogMaxFiles, cx)?;
-        config.media_read_buffer_mib = self.number(Field::MediaReadBufferMib, cx)?;
-        config.artwork_file_limit_mib = self.number(Field::ArtworkFileLimitMib, cx)?;
-        config.artwork_decode_budget_mib = self.number(Field::ArtworkDecodeBudgetMib, cx)?;
-        config.gpu_material_budget_mib = self.number(Field::GpuMaterialBudgetMib, cx)?;
-        config.gpu_filter_budget_mib = self.number(Field::GpuFilterBudgetMib, cx)?;
-        config.gpu_filter_max_depth = self.number(Field::GpuFilterMaxDepth, cx)?;
-        config.ui_font = self.value(Field::Font, cx).trim().to_owned();
-        if config.ui_font.is_empty() {
-            config.ui_font = "monospace".to_owned();
-        }
-        config.ui_font_size_pt = self.number(Field::FontSizePt, cx)?;
-        config.ui_scale = self.float(Field::Scale, self.model.draft.ui_scale, cx)?;
-        config.layout_snap_grid_px = self.number(Field::LayoutSnapGrid, cx)?;
-        config.analysis_rate_hz = self.number(Field::AnalysisRateHz, cx)?;
-        config.animation_fps = self.number(Field::AnimationFps, cx)?;
-        config.visualization_db_range = self.float(
-            Field::VisualizationDbRange,
-            self.model.draft.visualization_db_range,
-            cx,
-        )?;
-        config.visualization_background = self.number(Field::VisualizationBackground, cx)?;
-        config.reactive_sensitivity = self.float(
-            Field::ReactiveSensitivity,
-            self.model.draft.reactive_sensitivity,
-            cx,
-        )?;
-        config.radial_rotation_speed = self.float(
-            Field::RadialRotationSpeed,
-            self.model.draft.radial_rotation_speed,
-            cx,
-        )?;
-        config.radial_bar_width =
-            self.float(Field::RadialBarWidth, self.model.draft.radial_bar_width, cx)?;
-        config.radial_ring_opacity = self.float(
-            Field::RadialRingOpacity,
-            self.model.draft.radial_ring_opacity,
-            cx,
-        )?;
-        config.reactive_bloom_intensity = self.float(
-            Field::ReactiveBloomIntensity,
-            self.model.draft.reactive_bloom_intensity,
-            cx,
-        )?;
-        config.radial_inner_diameter = self.float(
-            Field::RadialInnerDiameter,
-            self.model.draft.radial_inner_diameter,
-            cx,
-        )?;
-        config.effect_primary_color = self.number(Field::EffectPrimaryColor, cx)?;
-        config.effect_secondary_color = self.number(Field::EffectSecondaryColor, cx)?;
-        config.reactive_db_range = self.optional_float(
-            Field::ReactiveDbRange,
-            self.model.draft.reactive_db_range,
-            cx,
-        )?;
-        config.spectrum_db_range = self.optional_float(
-            Field::SpectrumDbRange,
-            self.model.draft.spectrum_db_range,
-            cx,
-        )?;
-        config.spectrum_gap = self.float(Field::SpectrumGap, self.model.draft.spectrum_gap, cx)?;
-        config.spectrum_peak_hold_ms = self.number(Field::SpectrumHold, cx)?;
-        config.spectrum_peak_gravity = self.float(
-            Field::SpectrumGravity,
-            self.model.draft.spectrum_peak_gravity,
-            cx,
-        )?;
-        config.spectrum_bar_hold_ms = self.number(Field::SpectrumBarHold, cx)?;
-        config.spectrum_bar_gravity = self.float(
-            Field::SpectrumBarGravity,
-            self.model.draft.spectrum_bar_gravity,
-            cx,
-        )?;
-        config.spectrum_smoothing_ms = self.number(Field::SpectrumSmoothing, cx)?;
-        config.spectrum_bar_layout = self.parse_spectrum_layout(cx)?;
-        config.spectrogram_db_range = self.optional_float(
-            Field::SpectrogramDbRange,
-            self.model.draft.spectrogram_db_range,
-            cx,
-        )?;
-        config.spectrogram_history_seconds = self.number(Field::SpectrogramHistory, cx)?;
-        config.waveform_cursor_color = self.number(Field::WaveformCursorColor, cx)?;
-        config.waveform_glow =
-            self.float(Field::WaveformGlow, self.model.draft.waveform_glow, cx)?;
-        config.waveform_rms_gain = self.float(
-            Field::WaveformRmsGain,
-            self.model.draft.waveform_rms_gain,
-            cx,
-        )?;
-        config.waveform_peak_gain = self.float(
-            Field::WaveformPeakGain,
-            self.model.draft.waveform_peak_gain,
-            cx,
-        )?;
-        config.waveform_peak_gamma = self.float(
-            Field::WaveformPeakGamma,
-            self.model.draft.waveform_peak_gamma,
-            cx,
-        )?;
-        config.oscilloscope_time_span_ms = self.float(
-            Field::OscilloscopeTimeSpanMs,
-            self.model.draft.oscilloscope_time_span_ms,
-            cx,
-        )?;
-        config.oscilloscope_gain = self.float(
-            Field::OscilloscopeGain,
-            self.model.draft.oscilloscope_gain,
-            cx,
-        )?;
-        config.artwork_period_seconds = self.float(
-            Field::ArtworkPeriodSeconds,
-            self.model.draft.artwork_period_seconds,
-            cx,
-        )?;
         config.validate().map_err(|error| {
             let message = error.to_string();
             self.inputs
@@ -1914,12 +1494,7 @@ impl Settings {
                     }
                     return;
                 }
-                let value = this.value(Field::Font, cx);
-                if value == this.font_value {
-                    return;
-                }
-                this.font_value = value;
-                if this.active {
+                if matches!(event, InputEvent::Changed { user: true, .. }) && this.active {
                     this.open_font_dropdown(true, cx);
                     cx.notify();
                 }
@@ -2242,7 +1817,6 @@ impl Settings {
                         && self.numeric_revision(*field) == submitted.revision
                 });
                 self.fill_unchanged(Some(&unchanged), cx);
-                self.font_value = self.value(Field::Font, cx);
                 if unchanged.len() != submitted_count {
                     self.model.clear_success();
                 }
@@ -2253,9 +1827,8 @@ impl Settings {
     }
 
     fn select_font(&mut self, value: String, cx: &mut Context<Self>) {
-        // set_text emits Changed too; remember explicit writes so selecting or
-        // resetting a value does not reopen the autocomplete popup.
-        self.font_value = value.clone();
+        // Programmatic selection emits Changed with `user: false`; the font
+        // subscription only opens autocomplete for genuine user edits.
         self.model.draft.ui_font = value.clone();
         self.inputs[&Field::Font].update(cx, |input, cx| input.set_text(value, cx));
     }

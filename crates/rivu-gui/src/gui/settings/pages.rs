@@ -1,12 +1,11 @@
 //! Settings page composition; session transitions and control text remain with the owner.
 use super::{
     Field, Measured, SettingChoice, Settings, SettingsEvent, SettingsPage, SpectrumLayoutMode,
-    VisualPage, ffmpeg_hint, model::Target, settings_card, spectrum_style_label, visual_switch,
+    VisualPage, ffmpeg_hint, model::Target, settings_card, visual_switch,
     visualization_palette_label,
 };
 use crate::gui::artwork_panel::ARTWORK_STYLES;
 use crate::gui::visualization::AUDIO_VISUALIZER_STYLES;
-use crate::gui::visualization::visualization_style_label;
 use gpui::{Context, Div, SharedString, div, prelude::*, rems, rgb};
 use rivu_format::config::AnalysisWindow;
 use rivu_format::config::ArtworkDirection;
@@ -27,6 +26,26 @@ use rivu_ui::{
 };
 
 impl Settings {
+    fn open_choices<T: PartialEq, const N: usize>(
+        &mut self,
+        values: [T; N],
+        current: T,
+        choice: fn(T) -> SettingChoice,
+    ) {
+        let selected = values
+            .iter()
+            .position(|value| *value == current)
+            .unwrap_or(0);
+        let items = values
+            .into_iter()
+            .map(|value| {
+                let choice = choice(value);
+                ChoiceItem::new(choice, choice.fixed_label(self))
+            })
+            .collect();
+        self.open_setting_dropdown(items, selected);
+    }
+
     pub(super) fn info_label(
         &self,
         colors: &'static rivu_format::palette::Palette,
@@ -615,15 +634,7 @@ impl Settings {
                 Measured::Theme,
                 cx,
                 |this, _, _| {
-                    let selected = Theme::ALL
-                        .iter()
-                        .position(|value| *value == this.model.draft.ui_theme)
-                        .unwrap_or(0);
-                    let items = Theme::ALL
-                        .into_iter()
-                        .map(|value| ChoiceItem::new(SettingChoice::Theme(value), value.label()))
-                        .collect();
-                    this.open_setting_dropdown(items, selected);
+                    this.open_choices(Theme::ALL, this.model.draft.ui_theme, SettingChoice::Theme);
                 },
             )
             .relative()
@@ -745,7 +756,7 @@ impl Settings {
             .dropdown_button(
                 ChoiceSelect::new(
                     "settings-log-level",
-                    SettingChoice::LogLevel(self.model.draft.log_level).label(&self.i18n),
+                    SettingChoice::LogLevel(self.model.draft.log_level).fixed_label(self),
                 )
                 .with_hint(self.tr("settings-logging-scope")),
                 self.tr("settings-log-level"),
@@ -758,22 +769,7 @@ impl Settings {
                         LogLevel::Warning,
                         LogLevel::Error,
                     ];
-                    let selected = values
-                        .iter()
-                        .position(|value| *value == this.model.draft.log_level)
-                        .unwrap_or(0);
-                    this.open_setting_dropdown(
-                        values
-                            .into_iter()
-                            .map(|value| {
-                                ChoiceItem::new(
-                                    SettingChoice::LogLevel(value),
-                                    SettingChoice::LogLevel(value).label(&this.i18n),
-                                )
-                            })
-                            .collect(),
-                        selected,
-                    );
+                    this.open_choices(values, this.model.draft.log_level, SettingChoice::LogLevel);
                 },
             )
             .relative()
@@ -874,26 +870,17 @@ impl Settings {
             .dropdown_button(
                 ChoiceSelect::new(
                     "artwork-style",
-                    SettingChoice::ArtworkStyle(self.model.draft.artwork_style).label(&self.i18n),
+                    SettingChoice::ArtworkStyle(self.model.draft.artwork_style).fixed_label(self),
                 ),
                 self.tr("settings-style"),
                 Measured::ArtworkStyle,
                 cx,
                 |this, _, _| {
                     let values = ARTWORK_STYLES;
-                    let selected = values
-                        .iter()
-                        .position(|value| *value == this.model.draft.artwork_style)
-                        .unwrap_or(0);
-                    this.open_setting_dropdown(
-                        values
-                            .into_iter()
-                            .map(|value| {
-                                let choice = SettingChoice::ArtworkStyle(value);
-                                ChoiceItem::new(choice, choice.label(&this.i18n))
-                            })
-                            .collect(),
-                        selected,
+                    this.open_choices(
+                        values,
+                        this.model.draft.artwork_style,
+                        SettingChoice::ArtworkStyle,
                     );
                 },
             )
@@ -903,26 +890,17 @@ impl Settings {
             .dropdown_button(
                 ChoiceSelect::new(
                     "artwork-mode",
-                    SettingChoice::ArtworkMode(self.model.draft.artwork_mode).label(&self.i18n),
+                    SettingChoice::ArtworkMode(self.model.draft.artwork_mode).fixed_label(self),
                 ),
                 self.tr("settings-mode"),
                 Measured::ArtworkMode,
                 cx,
                 |this, _, _| {
                     let values = [ArtworkMode::Static, ArtworkMode::Rotating];
-                    let selected = values
-                        .iter()
-                        .position(|value| *value == this.model.draft.artwork_mode)
-                        .unwrap_or(0);
-                    this.open_setting_dropdown(
-                        values
-                            .into_iter()
-                            .map(|value| {
-                                let choice = SettingChoice::ArtworkMode(value);
-                                ChoiceItem::new(choice, choice.label(&this.i18n))
-                            })
-                            .collect(),
-                        selected,
+                    this.open_choices(
+                        values,
+                        this.model.draft.artwork_mode,
+                        SettingChoice::ArtworkMode,
                     );
                 },
             )
@@ -933,7 +911,7 @@ impl Settings {
                 ChoiceSelect::new(
                     "artwork-direction",
                     SettingChoice::ArtworkDirection(self.model.draft.artwork_direction)
-                        .label(&self.i18n),
+                        .fixed_label(self),
                 ),
                 self.tr("settings-direction"),
                 Measured::ArtworkDirection,
@@ -943,19 +921,10 @@ impl Settings {
                         ArtworkDirection::Clockwise,
                         ArtworkDirection::Counterclockwise,
                     ];
-                    let selected = values
-                        .iter()
-                        .position(|value| *value == this.model.draft.artwork_direction)
-                        .unwrap_or(0);
-                    this.open_setting_dropdown(
-                        values
-                            .into_iter()
-                            .map(|value| {
-                                let choice = SettingChoice::ArtworkDirection(value);
-                                ChoiceItem::new(choice, choice.label(&this.i18n))
-                            })
-                            .collect(),
-                        selected,
+                    this.open_choices(
+                        values,
+                        this.model.draft.artwork_direction,
+                        SettingChoice::ArtworkDirection,
                     );
                 },
             )
@@ -1006,8 +975,9 @@ impl Settings {
     }
 
     fn visualizer_display_settings(&mut self, cx: &mut Context<Self>) -> Div {
-        let style_label: SharedString =
-            visualization_style_label(&self.i18n, self.model.draft.default_visualizer_style).into();
+        let style_label =
+            SettingChoice::DefaultVisualizerStyle(self.model.draft.default_visualizer_style)
+                .fixed_label(self);
         let style = self
             .dropdown_button(
                 ChoiceSelect::new("default-visualizer-style", style_label),
@@ -1016,19 +986,10 @@ impl Settings {
                 cx,
                 |this, _, _| {
                     let values = AUDIO_VISUALIZER_STYLES;
-                    let selected = values
-                        .iter()
-                        .position(|value| *value == this.model.draft.default_visualizer_style)
-                        .unwrap_or(0);
-                    this.open_setting_dropdown(
-                        values
-                            .into_iter()
-                            .map(|value| {
-                                let choice = SettingChoice::DefaultVisualizerStyle(value);
-                                ChoiceItem::new(choice, choice.label(&this.i18n))
-                            })
-                            .collect(),
-                        selected,
+                    this.open_choices(
+                        values,
+                        this.model.draft.default_visualizer_style,
+                        SettingChoice::DefaultVisualizerStyle,
                     );
                 },
             )
@@ -1137,10 +1098,7 @@ impl Settings {
                     .dropdown_button(
                         ChoiceSelect::new(
                             "visual-palette",
-                            visualization_palette_label(
-                                &self.i18n,
-                                self.model.draft.visualization_palette,
-                            ),
+                            visualization_palette_label(self.model.draft.visualization_palette),
                         )
                         .with_hint(self.tr("settings-appearance-help")),
                         self.tr("settings-color-scheme"),
@@ -1155,21 +1113,10 @@ impl Settings {
                                 VisualizationPalette::Grayscale,
                                 VisualizationPalette::Deadbeef,
                             ];
-                            let selected = values
-                                .iter()
-                                .position(|value| *value == this.model.draft.visualization_palette)
-                                .unwrap_or(0);
-                            this.open_setting_dropdown(
-                                values
-                                    .into_iter()
-                                    .map(|value| {
-                                        ChoiceItem::new(
-                                            SettingChoice::Palette(value),
-                                            visualization_palette_label(&this.i18n, value),
-                                        )
-                                    })
-                                    .collect(),
-                                selected,
+                            this.open_choices(
+                                values,
+                                this.model.draft.visualization_palette,
+                                SettingChoice::Palette,
                             );
                         },
                     )
@@ -1187,21 +1134,10 @@ impl Settings {
                         cx,
                         |this, _, _| {
                             let values = [512, 1024, 2048, 4096, 8192, 16384, 32768];
-                            let selected = values
-                                .iter()
-                                .position(|value| *value == this.model.draft.analysis_fft_size)
-                                .unwrap_or(0);
-                            this.open_setting_dropdown(
-                                values
-                                    .into_iter()
-                                    .map(|value| {
-                                        ChoiceItem::new(
-                                            SettingChoice::Fft(value),
-                                            value.to_string(),
-                                        )
-                                    })
-                                    .collect(),
-                                selected,
+                            this.open_choices(
+                                values,
+                                this.model.draft.analysis_fft_size,
+                                SettingChoice::Fft,
                             );
                         },
                     )
@@ -1212,7 +1148,7 @@ impl Settings {
                         ChoiceSelect::new(
                             "analysis-window",
                             SettingChoice::Window(self.model.draft.analysis_window)
-                                .label(&self.i18n),
+                                .fixed_label(self),
                         )
                         .with_hint(self.tr("settings-analysis-help")),
                         self.tr("settings-fft-window"),
@@ -1224,21 +1160,10 @@ impl Settings {
                                 AnalysisWindow::BlackmanHarris,
                                 AnalysisWindow::None,
                             ];
-                            let selected = values
-                                .iter()
-                                .position(|value| *value == this.model.draft.analysis_window)
-                                .unwrap_or(0);
-                            this.open_setting_dropdown(
-                                values
-                                    .into_iter()
-                                    .map(|value| {
-                                        ChoiceItem::new(
-                                            SettingChoice::Window(value),
-                                            SettingChoice::Window(value).label(&this.i18n),
-                                        )
-                                    })
-                                    .collect(),
-                                selected,
+                            this.open_choices(
+                                values,
+                                this.model.draft.analysis_window,
+                                SettingChoice::Window,
                             );
                         },
                     )
@@ -1249,7 +1174,7 @@ impl Settings {
                         ChoiceSelect::new(
                             "visualization-signal",
                             SettingChoice::Signal(self.model.draft.visualization_signal)
-                                .label(&self.i18n),
+                                .fixed_label(self),
                         )
                         .with_hint(self.tr("settings-visualization-signal-hint")),
                         self.tr("settings-visualization-signal"),
@@ -1257,21 +1182,10 @@ impl Settings {
                         cx,
                         |this, _, _| {
                             let values = [VisualizationSignal::Before, VisualizationSignal::After];
-                            let selected = values
-                                .iter()
-                                .position(|value| *value == this.model.draft.visualization_signal)
-                                .unwrap_or(1);
-                            this.open_setting_dropdown(
-                                values
-                                    .into_iter()
-                                    .map(|value| {
-                                        ChoiceItem::new(
-                                            SettingChoice::Signal(value),
-                                            SettingChoice::Signal(value).label(&this.i18n),
-                                        )
-                                    })
-                                    .collect(),
-                                selected,
+                            this.open_choices(
+                                values,
+                                this.model.draft.visualization_signal,
+                                SettingChoice::Signal,
                             );
                         },
                     )
@@ -1361,7 +1275,8 @@ impl Settings {
                     .dropdown_button(
                         ChoiceSelect::new(
                             "spectrum-style",
-                            spectrum_style_label(&self.i18n, self.model.draft.spectrum_style),
+                            SettingChoice::SpectrumStyle(self.model.draft.spectrum_style)
+                                .fixed_label(self),
                         ),
                         self.tr("settings-style"),
                         Measured::SettingsStyle,
@@ -1374,21 +1289,10 @@ impl Settings {
                                 SpectrumStyle::Line,
                                 SpectrumStyle::Solid,
                             ];
-                            let selected = values
-                                .iter()
-                                .position(|value| *value == this.model.draft.spectrum_style)
-                                .unwrap_or(0);
-                            this.open_setting_dropdown(
-                                values
-                                    .into_iter()
-                                    .map(|value| {
-                                        ChoiceItem::new(
-                                            SettingChoice::SpectrumStyle(value),
-                                            spectrum_style_label(&this.i18n, value),
-                                        )
-                                    })
-                                    .collect(),
-                                selected,
+                            this.open_choices(
+                                values,
+                                this.model.draft.spectrum_style,
+                                SettingChoice::SpectrumStyle,
                             );
                         },
                     )
@@ -1406,18 +1310,7 @@ impl Settings {
                             let mode = SpectrumLayoutMode::from_layout(
                                 this.model.draft.spectrum_bar_layout,
                             );
-                            this.open_setting_dropdown(
-                                values
-                                    .into_iter()
-                                    .map(|value| {
-                                        ChoiceItem::new(
-                                            SettingChoice::SpectrumLayout(value),
-                                            this.tr(value.label_id()),
-                                        )
-                                    })
-                                    .collect(),
-                                usize::from(mode == SpectrumLayoutMode::Fixed),
-                            );
+                            this.open_choices(values, mode, SettingChoice::SpectrumLayout);
                         },
                     )
                     .relative()
