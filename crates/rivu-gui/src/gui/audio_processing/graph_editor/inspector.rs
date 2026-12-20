@@ -697,7 +697,7 @@ impl AudioProcessing {
                             format!(
                                 "{} · {} #{id}",
                                 self.tr("processing-graph-inspector"),
-                                self.tr(node_label(&node.kind))
+                                self.tr(node_kind_key(&node.kind))
                             ),
                         )
                         .flex_1()

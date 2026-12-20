@@ -661,7 +661,7 @@ impl AudioProcessing {
                     format!(
                         "{} · {} #{} · {} {}",
                         self.tr(label),
-                        self.tr(node_label(&node.kind)),
+                        self.tr(node_kind_key(&node.kind)),
                         node.id,
                         self.tr("processing-result-port"),
                         port,

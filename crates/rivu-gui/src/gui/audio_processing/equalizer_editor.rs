@@ -767,9 +767,7 @@ impl EqualizerEditor {
         cx: &mut Context<Self>,
     ) -> Subscription {
         cx.subscribe(input, move |this, input, event, cx| {
-            if !this.active
-                || !this.field_input_enabled(&name)
-                || name.band_index().is_some_and(|index| index != this.band)
+            if !this.field_input_enabled(&name)
                 || !this
                     .fields
                     .get(&name)
@@ -835,16 +833,11 @@ impl EqualizerEditor {
     }
 
     fn field_control_current(&self, control: &FieldControl, cx: &App) -> bool {
-        self.active
-            && self.field_input_enabled(&control.key)
+        self.field_input_enabled(&control.key)
             && control.epoch == self.input_epoch
             && control.revision == self.revision
             && control.format == self.format
             && control.geometry_epoch == self.geometry_epoch
-            && control
-                .key
-                .band_index()
-                .is_none_or(|index| index == self.band)
             && self
                 .fields
                 .get(&control.key)
@@ -2768,15 +2761,7 @@ impl EqualizerEditor {
                     .text_color(rgb(theme.accent)),
                 );
             }
-            let kind_key = match band.kind {
-                FilterKind::Peak => "processing-peak",
-                FilterKind::LowShelf => "processing-low-shelf",
-                FilterKind::HighShelf => "processing-high-shelf",
-                FilterKind::LowPass => "processing-low-pass",
-                FilterKind::HighPass => "processing-high-pass",
-                FilterKind::BandPass => "processing-band-pass",
-                FilterKind::Notch => "processing-notch",
-            };
+            let kind_key = filter_kind_key(band.kind);
             let title = self.context.i18n.format(
                 "processing-band-properties",
                 &[
@@ -2861,15 +2846,8 @@ impl EqualizerEditor {
                     ),
             );
             let mut types = row().flex_wrap().gap_1();
-            for (kind, key) in [
-                (FilterKind::Peak, "processing-peak"),
-                (FilterKind::LowShelf, "processing-low-shelf"),
-                (FilterKind::HighShelf, "processing-high-shelf"),
-                (FilterKind::LowPass, "processing-low-pass"),
-                (FilterKind::HighPass, "processing-high-pass"),
-                (FilterKind::BandPass, "processing-band-pass"),
-                (FilterKind::Notch, "processing-notch"),
-            ] {
+            for &kind in FILTER_KINDS {
+                let key = filter_kind_key(kind);
                 let identity = self.field_control(EqField::Band(index, BandField::Channels));
                 types = types.child(disabled_control(
                     theme,

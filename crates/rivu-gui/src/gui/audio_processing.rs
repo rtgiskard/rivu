@@ -4,6 +4,7 @@ use super::{feature::FeatureContext, interaction::WindowGeometry};
 use crate::projection::GuiSnapshot;
 use gpui::{prelude::*, *};
 use rivu_dsp::denoise::{DenoiseConfig, DenoiseMode};
+use rivu_dsp::equalizer::config::FilterKind;
 use rivu_format::config::{NeuralConfig, NeuralDevice};
 use rivu_protocol::model::{
     AuditionMode, Command, DenoisePatch, EqualizerEdit, NeuralActivation, NeuralPatch,
@@ -22,6 +23,28 @@ use std::{
     rc::Rc,
     sync::Arc,
 };
+
+const FILTER_KINDS: &[FilterKind] = &[
+    FilterKind::Peak,
+    FilterKind::LowShelf,
+    FilterKind::HighShelf,
+    FilterKind::LowPass,
+    FilterKind::HighPass,
+    FilterKind::BandPass,
+    FilterKind::Notch,
+];
+
+fn filter_kind_key(kind: FilterKind) -> &'static str {
+    match kind {
+        FilterKind::Peak => "processing-peak",
+        FilterKind::LowShelf => "processing-low-shelf",
+        FilterKind::HighShelf => "processing-high-shelf",
+        FilterKind::LowPass => "processing-low-pass",
+        FilterKind::HighPass => "processing-high-pass",
+        FilterKind::BandPass => "processing-band-pass",
+        FilterKind::Notch => "processing-notch",
+    }
+}
 
 mod graph_editor;
 use graph_editor::GraphEditorState;

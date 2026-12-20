@@ -4,7 +4,7 @@ use super::args::{
 };
 use super::output::OutputMode;
 use anyhow::{Context, Result};
-use rivu_presentation::i18n::Localizer;
+use rivu_presentation::{i18n::Localizer, processing::node_kind_key};
 use rivu_protocol::{model::*, response::StateSections};
 use std::{io::Write, path::Path};
 
@@ -96,15 +96,7 @@ fn show_settings(
     )?;
     if graph_only {
         for node in &graph.nodes {
-            let kind = match node.kind {
-                GraphNodeKind::Source => "processing-source",
-                GraphNodeKind::Equalizer { .. } => "processing-equalizer",
-                GraphNodeKind::Denoise { .. } => "processing-restoration",
-                GraphNodeKind::Speech { .. } => "processing-speech",
-                GraphNodeKind::Separate { .. } => "processing-separation",
-                GraphNodeKind::Mix { .. } => "processing-mix",
-                GraphNodeKind::Output => "processing-graph-output",
-            };
+            let kind = node_kind_key(&node.kind);
             writeln!(
                 output,
                 "{}",

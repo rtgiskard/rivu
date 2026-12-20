@@ -4,6 +4,7 @@ use super::*;
 use rivu_format::config::processing_graph::{
     EqImplementation, GraphEdit, GraphNode, GraphNodeKind, GraphPort, ProcessingGraph,
 };
+use rivu_presentation::processing::node_kind_key;
 use rivu_protocol::model::GraphExecutionMode;
 
 mod workbench;
@@ -228,18 +229,6 @@ impl GraphEditorState {
         // Stamps are retired with their dirty fields. Availability depends on
         // draft presence, not every edit to an already-dirty field's text.
         (self.pending.is_some(), !self.draft_stamps.is_empty())
-    }
-}
-
-pub(super) fn node_label(kind: &GraphNodeKind) -> &'static str {
-    match kind {
-        GraphNodeKind::Source => "processing-source",
-        GraphNodeKind::Equalizer { .. } => "processing-equalizer",
-        GraphNodeKind::Denoise { .. } => "processing-restoration",
-        GraphNodeKind::Speech { .. } => "processing-speech",
-        GraphNodeKind::Separate { .. } => "processing-separation",
-        GraphNodeKind::Mix { .. } => "processing-mix",
-        GraphNodeKind::Output => "processing-graph-output",
     }
 }
 
@@ -1118,7 +1107,7 @@ impl AudioProcessing {
                 })
                 .aria_label(SharedString::from(format!(
                     "{} #{id}",
-                    self.tr(node_label(&node.kind))
+                    self.tr(node_kind_key(&node.kind))
                 )))
                 .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                     if !select_frame.current(this) {
@@ -1151,7 +1140,7 @@ impl AudioProcessing {
                         .text_size(scaled(12.))
                         .child(rivu_ui::truncated_label(
                             ("graph-node-title", id),
-                            format!("{} #{id}", self.tr(node_label(&node.kind))),
+                            format!("{} #{id}", self.tr(node_kind_key(&node.kind))),
                         )),
                 );
             for output in [false, true] {
@@ -1194,7 +1183,7 @@ impl AudioProcessing {
                         .role(Role::Button)
                         .aria_label(SharedString::from(format!(
                             "{} #{id} · {} · {label}",
-                            self.tr(node_label(&node.kind)),
+                            self.tr(node_kind_key(&node.kind)),
                             self.tr(if output {
                                 "processing-graph-port-out"
                             } else {

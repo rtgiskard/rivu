@@ -1,7 +1,8 @@
 //! Frozen processing-task results and explicit snapshot actions.
-use super::graph_editor::{GraphField, node_fields, node_label};
+use super::graph_editor::{GraphField, node_fields};
 use super::*;
 use rivu_format::config::processing_graph::{GraphNodeKind, GraphPort};
+use rivu_presentation::processing::node_kind_key;
 use rivu_protocol::model::GraphExecutionMode;
 
 #[derive(Default)]
@@ -644,7 +645,7 @@ impl AudioProcessing {
                 });
             for (kind, port) in ports {
                 let retained = task.graph_outputs.iter().any(|output| output.port == port);
-                let label = self.tr(node_label(kind));
+                let label = self.tr(node_kind_key(kind));
                 let availability = if export_receipt {
                     format!("{} #{id}", self.tr("processing-result-source-run"))
                 } else if retained {
@@ -820,14 +821,14 @@ impl AudioProcessing {
                 for node in &graph.nodes {
                     content = content.child(caption(
                         theme,
-                        format!("#{} · {}", node.id, self.tr(node_label(&node.kind))),
+                        format!("#{} · {}", node.id, self.tr(node_kind_key(&node.kind))),
                     ));
                     for field in node_fields(&node.kind) {
                         content = content
                             .child(caption(theme, self.captured_graph_line(field, &node.kind)));
                     }
                     if let GraphNodeKind::Equalizer { config, .. } = &node.kind {
-                        use rivu_dsp::equalizer::config::{ChannelTarget, FilterKind};
+                        use rivu_dsp::equalizer::config::ChannelTarget;
                         for (label, text) in [
                             ("processing-enabled", config.enabled.to_string()),
                             ("processing-preamp", format!("{} dB", config.preamp_db)),
@@ -840,15 +841,7 @@ impl AudioProcessing {
                                 .child(caption(theme, format!("{}: {text}", self.tr(label))));
                         }
                         for (index, band) in config.bands.iter().enumerate() {
-                            let kind = self.tr(match band.kind {
-                                FilterKind::Peak => "processing-peak",
-                                FilterKind::LowShelf => "processing-low-shelf",
-                                FilterKind::HighShelf => "processing-high-shelf",
-                                FilterKind::LowPass => "processing-low-pass",
-                                FilterKind::HighPass => "processing-high-pass",
-                                FilterKind::BandPass => "processing-band-pass",
-                                FilterKind::Notch => "processing-notch",
-                            });
+                            let kind = self.tr(filter_kind_key(band.kind));
                             let channels = match &band.channels {
                                 ChannelTarget::All => "all".to_owned(),
                                 ChannelTarget::Selected(channels) => channels
