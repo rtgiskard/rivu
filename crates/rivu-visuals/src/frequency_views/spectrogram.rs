@@ -184,7 +184,7 @@ impl FrequencyState {
                 if self.presentation_visible && self.spectrogram.presentation_visible {
                     2
                 } else {
-                    history_column_count(self.spectrogram.history_seconds, self.analysis_rate_hz)
+                    history_column_count(self.spectrogram.history_seconds, self.analysis.fps)
                 }
             });
         let previous = (
@@ -198,11 +198,8 @@ impl FrequencyState {
             .map(|size| size.1)
             .max()
             .unwrap_or(0);
-        let columns = history_columns_for_width(
-            self.spectrogram.history_seconds,
-            self.analysis_rate_hz,
-            width,
-        );
+        let columns =
+            history_columns_for_width(self.spectrogram.history_seconds, self.analysis.fps, width);
         self.resize_history(columns);
         previous
             != (
@@ -217,15 +214,15 @@ impl FrequencyState {
             self.material_budget_bytes
                 .expect("configured visualization budget"),
         ));
-        if self.spectrogram.sample_rate == 0 || self.analysis_fft_size == 0 {
+        if self.spectrogram.sample_rate == 0 || self.analysis.fft_size == 0 {
             return;
         }
-        let source_axis = (self.spectrogram.sample_rate, self.analysis_fft_size);
+        let source_axis = (self.spectrogram.sample_rate, self.analysis.fft_size);
         if self.spectrogram.frequencies.len() == rows && self.spectrogram.source_axis == source_axis
         {
             return;
         }
-        let step = self.spectrogram.sample_rate as f32 / self.analysis_fft_size as f32;
+        let step = self.spectrogram.sample_rate as f32 / self.analysis.fft_size as f32;
         let low = 16.0_f32.max(step);
         let high = self.spectrogram.sample_rate as f32 * 0.5;
         if low >= high {
@@ -247,7 +244,7 @@ impl FrequencyState {
             self.spectrogram.source_axis = source_axis;
             self.spectrogram
                 .fft_frequencies
-                .extend((1..=self.analysis_fft_size / 2).map(|bin| bin as f32 * step));
+                .extend((1..=self.analysis.fft_size / 2).map(|bin| bin as f32 * step));
         }
         let new_axis = logarithmic_axis(low, high, rows);
         let previous = (!self.spectrogram.frequencies.is_empty())
@@ -288,7 +285,7 @@ impl FrequencyState {
     }
 
     pub(super) fn push_fft_history(&mut self, time: Duration, levels: &[f32]) {
-        if levels.len() != self.analysis_fft_size as usize / 2 {
+        if levels.len() != self.analysis.fft_size as usize / 2 {
             return;
         }
         self.prepare_history_sampling();

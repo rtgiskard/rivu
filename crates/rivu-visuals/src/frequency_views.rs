@@ -34,10 +34,11 @@ use gpui::{
 };
 use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
-use rivu_analysis::AnalysisFrame;
-use rivu_format::config::{AnalysisWindow, VisualizationSignal};
+use rivu_analysis::{AnalysisFrame, AnalysisSettings};
 #[cfg(test)]
-use rivu_format::config::{SpectrumBarLayout, SpectrumStyle, VisualizationPalette};
+use rivu_format::config::{
+    AnalysisWindow, SpectrumBarLayout, SpectrumStyle, VisualizationPalette, VisualizationSignal,
+};
 
 #[derive(Clone, Copy)]
 struct HeatSample {
@@ -70,10 +71,7 @@ struct FrequencyState {
     display_time: Option<Duration>,
     visualization_background: u32,
     palette_lut: Rc<PaletteLut>,
-    analysis_fft_size: u32,
-    analysis_window: AnalysisWindow,
-    visualization_signal: VisualizationSignal,
-    analysis_rate_hz: u32,
+    analysis: AnalysisSettings,
     stream_generation: u64,
     source_generation: Option<u64>,
     source_sample_time: Option<Duration>,
@@ -116,10 +114,7 @@ impl FrequencyViews {
                 display_time: None,
                 palette_lut: active_palette_lut(config.visualization_palette),
                 visualization_background: config.visualization_background.rgb(),
-                analysis_fft_size: config.analysis_fft_size,
-                analysis_window: config.analysis_window,
-                visualization_signal: config.visualization_signal,
-                analysis_rate_hz: config.analysis_rate_hz,
+                analysis: config.analysis_settings(),
                 stream_generation: 0,
                 source_generation: None,
                 source_sample_time: None,
@@ -172,16 +167,7 @@ impl FrequencyViews {
     /// Invalidate live signal output without revoking the continuous audio history.
     pub fn invalidate_signal(&mut self) {
         let mut data = self.data.borrow_mut();
-        data.latest_levels.clear();
-        data.spectrum.peaks.clear();
-        data.spectrum.peak_deadlines.clear();
-        data.spectrum.bar_levels.clear();
-        data.spectrum.bar_deadlines.clear();
-        data.spectrum.smoothed_levels.clear();
-        data.spectrum.mappings.clear();
-        data.spectrum.presentations.clear();
-        data.spectrum.envelope_initialized = false;
-        data.spectrum.last_update = None;
+        data.clear_live_spectrum();
         data.spectrum.top_db = 0.0;
         data.refresh_db_labels();
     }
@@ -218,16 +204,14 @@ impl FrequencyViews {
             || data.spectrum.bar_gravity != config.spectrum_bar_gravity
             || data.spectrum.smoothing_ms != config.spectrum_smoothing_ms
             || data.spectrum.interpolate != config.spectrum_interpolate;
-        let analysis_changed = data.analysis_fft_size != config.analysis_fft_size
-            || data.analysis_window != config.analysis_window
-            || data.visualization_signal != config.visualization_signal;
+        let analysis = config.analysis_settings();
+        let analysis_changed = !data.analysis.signal_compatible_with(analysis);
         let heat_changed = data.spectrogram.db_range != spectrogram_db_range
             || data.spectrogram.interpolate != config.spectrogram_interpolate;
         let history_span_changed =
             data.spectrogram.history_seconds != config.spectrogram_history_seconds;
-        let history_changed = history_missing
-            || history_span_changed
-            || data.analysis_rate_hz != config.analysis_rate_hz;
+        let history_changed =
+            history_missing || history_span_changed || data.analysis.fps != analysis.fps;
         let changed = spectrum_appearance_changed
             || spectrum_changed
             || analysis_changed
@@ -236,7 +220,7 @@ impl FrequencyViews {
         if !changed {
             return false;
         }
-        if background_changed || spectrum_changed || analysis_changed {
+        if !analysis_changed && (background_changed || spectrum_changed) {
             data.spectrum.presentations.clear();
         }
         // Scheduling/capacity changes and missing working history do not revoke
@@ -260,12 +244,9 @@ impl FrequencyViews {
         data.spectrum.smoothing_ms = config.spectrum_smoothing_ms;
         data.spectrum.interpolate = config.spectrum_interpolate;
         data.spectrogram.interpolate = config.spectrogram_interpolate;
-        data.analysis_fft_size = config.analysis_fft_size;
-        data.analysis_window = config.analysis_window;
-        data.visualization_signal = config.visualization_signal;
+        data.analysis = analysis;
         data.spectrogram.db_range = spectrogram_db_range;
         data.spectrogram.history_seconds = config.spectrogram_history_seconds;
-        data.analysis_rate_hz = config.analysis_rate_hz;
         if data.enabled && data.spectrogram.collecting && history_changed {
             // Use the measured panel width before any lossy frequency-row
             // resampling, not a temporary history_seconds * Hz capacity.
@@ -275,16 +256,8 @@ impl FrequencyViews {
             // Explicit FFT/window/signal selection changes invalidate the meaning
             // of retained history; ordinary source/rate/seek changes do not.
             data.clear_history();
-            data.latest_levels.clear();
-            data.spectrum.peaks.clear();
-            data.spectrum.peak_deadlines.clear();
-            data.spectrum.bar_levels.clear();
-            data.spectrum.bar_deadlines.clear();
-            data.spectrum.smoothed_levels.clear();
-            data.spectrum.mappings.clear();
+            data.clear_live_spectrum();
             data.last_analysis_sequence = None;
-            data.spectrum.last_update = None;
-            data.spectrum.envelope_initialized = false;
         } else if heat_changed {
             data.invalidate_spectrogram();
         }
@@ -345,14 +318,7 @@ impl FrequencyViews {
                 && !frame.spectrum_db.is_empty()
                 && frame.spectrum_db.len() == frame.frequencies_hz.len())
                 && !(data.spectrogram.collecting && frame.visualizer.demand.spectrogram))
-            || !frame.settings.is_some_and(|settings| {
-                settings.signal_compatible_with(rivu_analysis::AnalysisSettings {
-                    fps: data.analysis_rate_hz,
-                    fft_size: data.analysis_fft_size,
-                    window: data.analysis_window,
-                    signal: data.visualization_signal,
-                })
-            })
+            || !data.accepts_signal(frame)
         {
             return;
         }
@@ -387,27 +353,10 @@ impl FrequencyViews {
         if !data.enabled || (!data.spectrum.visible && !data.spectrogram.collecting) {
             return;
         }
-        if !frame.settings.is_some_and(|settings| {
-            settings.signal_compatible_with(rivu_analysis::AnalysisSettings {
-                fps: data.analysis_rate_hz,
-                fft_size: data.analysis_fft_size,
-                window: data.analysis_window,
-                signal: data.visualization_signal,
-            })
-        }) {
-            data.latest_levels.clear();
-            data.spectrum.peaks.clear();
-            data.spectrum.peak_deadlines.clear();
-            data.spectrum.bar_levels.clear();
-            data.spectrum.bar_deadlines.clear();
-            data.spectrum.smoothed_levels.clear();
-            data.spectrum.mappings.clear();
-            data.spectrum.presentations.clear();
-            // Continuity loss revokes live Spectrum output, not compatible
-            // historical Spectrogram buckets or their last publication.
-            data.spectrum.envelope_initialized = false;
+        if !data.accepts_signal(frame) {
+            // Continuity loss revokes live Spectrum output, not historical Spectrogram buckets.
+            data.clear_live_spectrum();
             data.last_analysis_sequence = None;
-            data.spectrum.last_update = None;
             return;
         }
         if data.source_generation != Some(frame.generation) {
@@ -783,6 +732,25 @@ impl FrequencyViews {
 }
 
 impl FrequencyState {
+    fn accepts_signal(&self, frame: &AnalysisFrame) -> bool {
+        frame
+            .settings
+            .is_some_and(|settings| settings.signal_compatible_with(self.analysis))
+    }
+
+    fn clear_live_spectrum(&mut self) {
+        self.latest_levels.clear();
+        self.spectrum.peaks.clear();
+        self.spectrum.peak_deadlines.clear();
+        self.spectrum.bar_levels.clear();
+        self.spectrum.bar_deadlines.clear();
+        self.spectrum.smoothed_levels.clear();
+        self.spectrum.mappings.clear();
+        self.spectrum.presentations.clear();
+        self.spectrum.envelope_initialized = false;
+        self.spectrum.last_update = None;
+    }
+
     fn prepaint_panel_with_labels(
         &mut self,
         panel_id: u64,
