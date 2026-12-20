@@ -328,6 +328,17 @@ impl ReadView<'_> {
                 *offset,
                 *limit,
             )?),
+            Query::PlaylistIdentityPage {
+                playlist_id,
+                query,
+                offset,
+                limit,
+            } => ViewResponse::PlaylistIdentityPage(self.store.playlist_identity_page(
+                *playlist_id,
+                query.as_deref(),
+                *offset,
+                *limit,
+            )?),
             Query::Track { track_id } => ViewResponse::Track(self.store.track(*track_id)?),
             Query::PlaylistEntry { entry_id } => {
                 ViewResponse::PlaylistEntry(self.store.playlist_entry(*entry_id)?)

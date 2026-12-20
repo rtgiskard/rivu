@@ -28,10 +28,9 @@ fn selection_releases_high_water_capacity_and_preserves_toggle_owners() {
 use super::{
     EntryIdentity, EntryNavigationEffect, EntryNavigationJob, EntryNavigationRange,
     EntryNavigationScope, EntryRangePages, EntrySelection, EntryTarget, PlaylistSelectionRequest,
-    entry_identity,
 };
 use rivu_protocol::{
-    model::{MAX_QUERY_ROWS, Page, PlaylistEntryRow},
+    model::{MAX_QUERY_ROWS, Page},
     response::{QueryError, QueryResponse, QueryRevisions, ViewResponse},
 };
 
@@ -193,7 +192,6 @@ fn navigation_after_ready_or_range_uses_desired_row_before_root_cancellation() {
         let first = selection.take_navigation().unwrap();
         assert!(matches!(
             selection.finish_navigation(
-                false,
                 "unexpected",
                 first,
                 Some(scope),
@@ -315,7 +313,6 @@ fn navigation_timeout_stops_loading_but_holds_gate_until_final_completion() {
     assert!(selection.take_navigation().is_none());
     assert_eq!(
         selection.finish_navigation(
-            false,
             "unexpected",
             running,
             Some(scope),
@@ -420,13 +417,11 @@ fn entry_projection_changes_queue_one_refresh_without_releasing_the_running_work
     assert!(selection.prepare_refresh().is_none());
 }
 
-fn page(offset: usize, count: usize, total: usize) -> Page<PlaylistEntryRow> {
+fn page(offset: usize, count: usize, total: usize) -> Page<EntryIdentity> {
     Page {
         total,
         rows: (offset..offset + count)
-            .map(|position| {
-                super::test_rows::entry(position as i64, position as i64 + 100, position)
-            })
+            .map(|position| identity(position as i64, position))
             .collect(),
     }
 }
@@ -434,14 +429,28 @@ fn navigation_scope() -> EntryNavigationScope {
     EntryNavigationScope {
         playlist_id: 9,
         revision: 12,
-        metadata: 6,
-        bitrate: 0,
+        metadata: None,
+    }
+}
+impl EntryNavigationScope {
+    fn revisions(self) -> QueryRevisions {
+        let entry = |revision| rivu_protocol::response::PlaylistEntryRevision {
+            playlist_id: self.playlist_id,
+            revision,
+        };
+        QueryRevisions {
+            playlist_entries: Some(entry(self.revision)),
+            playlist_metadata: self.metadata.map(entry),
+            ..Default::default()
+        }
     }
 }
 fn navigation_response(job: EntryNavigationJob, total: usize) -> QueryResponse {
     QueryResponse {
         revisions: job.scope.revisions(),
-        result: Ok(ViewResponse::PlaylistEntries(page(job.offset, 1, total))),
+        result: Ok(ViewResponse::PlaylistIdentityPage(page(
+            job.offset, 1, total,
+        ))),
     }
 }
 fn navigation_error(message: &str) -> QueryResponse {
@@ -470,7 +479,6 @@ fn finish_unfiltered(
     response: QueryResponse,
 ) -> EntryNavigationEffect {
     selection.finish_navigation(
-        false,
         "Unexpected playlist navigation response",
         job,
         Some(scope),
@@ -488,36 +496,36 @@ fn finish_page(
 }
 
 #[test]
-fn bitrate_navigation_retries_latest_payload_without_losing_selection() {
+fn display_changes_do_not_restart_navigation() {
     let scope = navigation_scope();
-    let current = EntryNavigationScope {
-        bitrate: 1,
-        ..scope
-    };
-    let (mut selection, old) = navigate_from_first(scope, 20);
-    assert!(selection.take_navigation().is_none());
-    assert_eq!(
-        finish_page(&mut selection, old, current, 20),
-        EntryNavigationEffect::None,
+    let (mut selection, job) = navigate_from_first(scope, 20);
+    let mut response = navigation_response(job, 20);
+    response.revisions.bitrate += 1;
+    response.revisions.playlist_metadata = Some(rivu_protocol::response::PlaylistEntryRevision {
+        playlist_id: scope.playlist_id,
+        revision: 8,
+    });
+    assert!(
+        matches!(finish_unfiltered(&mut selection, job, scope, response), EntryNavigationEffect::Selected {target, ..} if target == identity(1,1))
     );
-    assert_eq!(selection.active, Some(identity(0, 0)));
-    assert!(selection.contains(0));
-    let retry = selection.take_navigation().unwrap();
-    assert_eq!(retry.scope, current);
     assert!(selection.take_navigation().is_none());
-    assert!(matches!(
-        finish_page(&mut selection, retry, current, 20),
-        EntryNavigationEffect::Selected { target, .. } if target == identity(1, 1)
-    ));
 }
 
 #[test]
 fn filtered_range_keeps_original_positions_and_matching_offsets() {
-    let mut result = page(0, 3, 3);
-    for (row, position) in result.rows.iter_mut().zip([4, 40, 400]) {
+    let mut result = page(1, 2, 3);
+    for (row, position) in result.rows.iter_mut().zip([40, 400]) {
         row.position = position;
     }
-    let mut range = EntryRangePages::new(0, 3);
+    let mut range = EntryRangePages::new(
+        0,
+        3,
+        EntryIdentity {
+            position: 4,
+            ..identity(0, 0)
+        },
+    );
+    assert_eq!(range.next(), Some((1, 2)));
     assert!(range.accept(result));
     assert_eq!(
         range
@@ -538,12 +546,12 @@ fn shift_navigation_rejects_a_row_at_an_unrequested_offset() {
     assert!(navigate(&mut selection, scope, 10, true, true, false));
     let job = selection.take_navigation().unwrap();
     let mut response = navigation_response(job, 10);
-    let Ok(ViewResponse::PlaylistEntries(page)) = &mut response.result else {
+    let Ok(ViewResponse::PlaylistIdentityPage(page)) = &mut response.result else {
         unreachable!()
     };
     page.rows[0].offset = 8;
     assert!(matches!(
-        selection.finish_navigation(false, "unexpected", job, Some(scope), response),
+        selection.finish_navigation("unexpected", job, Some(scope), response),
         EntryNavigationEffect::Failed(_)
     ));
     assert_eq!(selection.active, Some(anchor));
@@ -558,7 +566,7 @@ fn filtered_navigation_advances_by_matching_offset_not_occurrence_position() {
     let mut owner = super::super::model::PlaylistBrowser::default();
     owner.prepare_entries(scope.playlist_id, std::time::Instant::now());
     owner.search_entries(Some("needle".into()));
-    let query = owner.entries().query.is_some();
+
     let selection = &mut owner.track_selection;
     selection.select(
         EntryIdentity {
@@ -574,14 +582,14 @@ fn filtered_navigation_advances_by_matching_offset_not_occurrence_position() {
     assert_eq!(job.offset, 2);
     let mut response = navigation_response(job, 3);
     let target = match &mut response.result {
-        Ok(ViewResponse::PlaylistEntries(page)) => {
+        Ok(ViewResponse::PlaylistIdentityPage(page)) => {
             page.rows[0].position = 900;
-            entry_identity(&page.rows[0])
+            page.rows[0]
         }
         _ => unreachable!(),
     };
     assert_eq!(
-        selection.finish_navigation(query, "unexpected", job, Some(scope), response,),
+        selection.finish_navigation("unexpected", job, Some(scope), response,),
         EntryNavigationEffect::Selected {
             target,
             range: None
@@ -595,46 +603,17 @@ fn filtered_navigation_advances_by_matching_offset_not_occurrence_position() {
 }
 
 #[test]
-fn metadata_only_navigation_change_retries_without_losing_selection_or_readiness() {
-    use crate::gui::coordination::manual_actions::ManualIntents;
+fn navigation_preserves_shift_and_additive_selection() {
     let scope = navigation_scope();
-    let changed = EntryNavigationScope {
-        metadata: scope.metadata + 1,
-        ..scope
-    };
     for (shift, multi) in [(false, false), (false, true), (true, false), (true, true)] {
         let mut selection = EntrySelection::default();
-        let mut intents = ManualIntents::default();
         selection.select(identity(9, 9), false);
         selection.select(identity(0, 0), true);
         assert!(navigate(&mut selection, scope, 20, true, shift, multi));
-        let intent = intents.begin();
-        selection.intent = Some(intent);
-        let stale = selection.take_navigation().unwrap();
-        assert_eq!(
-            finish_page(&mut selection, stale, changed, 20),
-            EntryNavigationEffect::None
-        );
-        assert_eq!(selection.intent, Some(intent));
-        assert!(intents.current(intent));
-        assert!(selection.current(stale.generation));
-        assert_eq!(selection.active, Some(identity(0, 0)));
-        assert_eq!(selection.anchor, Some(identity(0, 0)));
-        assert!(selection.contains(0) && selection.contains(9));
-        assert!(selection.busy);
-        assert!(selection.error.is_none());
-        let retry = selection.take_navigation().unwrap();
-        assert_eq!(
-            retry,
-            EntryNavigationJob {
-                scope: changed,
-                ..stale
-            }
-        );
-        assert!(selection.take_navigation().is_none());
+        let job = selection.take_navigation().unwrap();
         let target = identity(1, 1);
         assert_eq!(
-            finish_page(&mut selection, retry, changed, 20),
+            finish_page(&mut selection, job, scope, 20),
             EntryNavigationEffect::Selected {
                 target,
                 range: shift.then_some(EntryNavigationRange {
@@ -647,7 +626,7 @@ fn metadata_only_navigation_change_retries_without_losing_selection_or_readiness
         );
         if shift {
             assert!(selection.complete_range(
-                retry.generation,
+                job.generation,
                 Some(identity(0, 0)),
                 target,
                 vec![identity(0, 0), target],
@@ -666,26 +645,22 @@ fn metadata_only_navigation_change_retries_without_losing_selection_or_readiness
         );
         assert_eq!(selection.active, Some(target));
         assert!(selection.ready());
-        assert!(navigate(&mut selection, changed, 20, true, false, false));
+        assert!(navigate(&mut selection, scope, 20, true, false, false));
         assert_eq!(selection.take_navigation().unwrap().offset, 2);
     }
 }
 
 #[test]
-fn metadata_only_change_preserves_newer_navigation_target_intent_and_worker_gate() {
+fn newer_navigation_preserves_target_intent_and_worker_gate() {
     use crate::gui::coordination::manual_actions::ManualIntents;
     let scope = navigation_scope();
-    let changed = EntryNavigationScope {
-        metadata: scope.metadata + 1,
-        ..scope
-    };
     let mut selection = EntrySelection::default();
     let mut intents = ManualIntents::default();
     selection.select(identity(0, 0), false);
     assert!(navigate(&mut selection, scope, 20, true, false, false));
     selection.intent = Some(intents.begin());
     let stale = selection.take_navigation().unwrap();
-    assert!(navigate(&mut selection, changed, 20, true, true, true));
+    assert!(navigate(&mut selection, scope, 20, true, true, true));
     let intent = intents.begin();
     selection.intent = Some(intent);
     let generation = selection.generation;
@@ -695,7 +670,7 @@ fn metadata_only_change_preserves_newer_navigation_target_intent_and_worker_gate
         finish_unfiltered(
             &mut selection,
             stale,
-            changed,
+            scope,
             navigation_error("obsolete worker")
         ),
         EntryNavigationEffect::None
@@ -705,11 +680,11 @@ fn metadata_only_change_preserves_newer_navigation_target_intent_and_worker_gate
     assert!(selection.current(generation));
     assert!(selection.error.is_none());
     let latest = selection.take_navigation().unwrap();
-    assert_eq!(latest.scope, changed);
+    assert_eq!(latest.scope, scope);
     assert_eq!(latest.offset, 2);
     assert!(latest.shift && latest.multi);
     assert_eq!(
-        finish_page(&mut selection, latest, changed, 20),
+        finish_page(&mut selection, latest, scope, 20),
         EntryNavigationEffect::Selected {
             target: identity(2, 2),
             range: Some(EntryNavigationRange {
@@ -925,15 +900,11 @@ fn owner_filter_change_discards_late_navigation_and_releases_worker() {
         } else {
             navigation_response(old, 10)
         };
-        let query = owner.entries().query.is_some();
+
         assert_eq!(
-            owner.track_selection.finish_navigation(
-                query,
-                "unexpected",
-                old,
-                Some(scope),
-                response
-            ),
+            owner
+                .track_selection
+                .finish_navigation("unexpected", old, Some(scope), response),
             EntryNavigationEffect::None
         );
         assert!(owner.track_selection.active.is_none());
@@ -950,17 +921,42 @@ fn owner_filter_change_discards_late_navigation_and_releases_worker() {
         ));
         let latest = owner.track_selection.take_navigation().unwrap();
         assert_eq!(latest.offset, 0);
-        let query = owner.entries().query.is_some();
+
         assert!(matches!(
-            owner.track_selection.finish_navigation(
-                query,
-                "unexpected",
+            owner.track_selection.finish_navigation("unexpected",
                 latest,
                 Some(scope),
                 navigation_response(latest, 3),
             ),
             EntryNavigationEffect::Selected { target, range: None } if target.offset == 0
         ));
+    }
+}
+
+#[test]
+fn selection_tickets_track_only_changes_to_matching_offsets() {
+    for filtered in [false, true] {
+        let mut selection = EntrySelection::default();
+        let scope = EntryNavigationScope {
+            metadata: Some(6),
+            ..navigation_scope()
+        };
+        let query = || filtered.then(|| "match".to_owned());
+        let mut revisions = scope.revisions();
+        selection.sync_projection(scope.playlist_id, query(), revisions);
+        let ticket = selection.projection.ticket();
+        revisions.bitrate += 1;
+        assert!(!selection.sync_projection(scope.playlist_id, query(), revisions));
+        assert!(ticket.is_current());
+        revisions.playlist_metadata.as_mut().unwrap().revision += 1;
+        assert_eq!(
+            selection.sync_projection(scope.playlist_id, query(), revisions),
+            filtered
+        );
+        assert_eq!(ticket.is_current(), !filtered);
+        revisions.playlist_entries.as_mut().unwrap().revision += 1;
+        assert!(selection.sync_projection(scope.playlist_id, query(), revisions));
+        assert!(!ticket.is_current());
     }
 }
 
@@ -1071,7 +1067,7 @@ fn cancel_switch_back_and_revision_changes_keep_physical_navigation_gate_until_c
                 assert!(selection.busy);
                 match transition {
                     2 => scope.revision += 1,
-                    _ => scope.metadata += 1,
+                    _ => scope.metadata = Some(7),
                 }
                 selection.reconcile(vec![identity(0, 3)]);
                 identity(0, 3)
@@ -1218,7 +1214,10 @@ fn rejected_navigation_read_settles_only_its_current_intent() {
 
 #[test]
 fn navigation_success_with_stale_revisions_never_publishes_target() {
-    let scope = navigation_scope();
+    let scope = EntryNavigationScope {
+        metadata: Some(6),
+        ..navigation_scope()
+    };
     for stale_domain in 0..6 {
         let (mut selection, job) = navigate_from_first(scope, 10);
         let mut response = navigation_response(job, 10);
@@ -1328,109 +1327,30 @@ fn retired_selection_waits_for_refresh_and_keeps_physical_range_gate() {
 }
 
 #[test]
-fn full_rows_require_scoped_metadata_and_occurrences_not_catalog() {
-    use rivu_protocol::response::{
-        PlaylistEntryRevision, QueryResponse, QueryRevisions, ViewResponse,
+fn filtered_selection_tracks_metadata_but_not_catalog_or_bitrate() {
+    let scope = EntryNavigationScope {
+        metadata: Some(6),
+        ..navigation_scope()
     };
-    let current = QueryRevisions {
-        library: 6,
-        playlist: 8,
-        playlist_metadata: Some(PlaylistEntryRevision {
-            playlist_id: 9,
-            revision: 6,
-        }),
-        playlist_entries: Some(PlaylistEntryRevision {
-            playlist_id: 9,
-            revision: 12,
-        }),
-        ..Default::default()
-    };
-    for revisions in [
-        QueryRevisions {
-            playlist_metadata: Some(PlaylistEntryRevision {
-                playlist_id: 9,
-                revision: 7,
-            }),
-            ..current
-        },
-        QueryRevisions {
-            playlist_entries: None,
-            ..current
-        },
-        QueryRevisions {
-            playlist_entries: Some(PlaylistEntryRevision {
-                playlist_id: 10,
-                revision: 12,
-            }),
-            ..current
-        },
-        QueryRevisions {
-            playlist_entries: Some(PlaylistEntryRevision {
-                playlist_id: 9,
-                revision: 13,
-            }),
-            ..current
-        },
-    ] {
+    let mut revisions = scope.revisions();
+    revisions.library += 1;
+    revisions.playlist += 1;
+    revisions.bitrate += 1;
+    assert_eq!(
+        EntryNavigationScope::from_revisions(scope.playlist_id, true, revisions),
+        Some(scope)
+    );
+    revisions.playlist_metadata.as_mut().unwrap().revision += 1;
+    for filtered in [false, true] {
+        let expected = if filtered { scope } else { navigation_scope() };
         let response = QueryResponse {
             revisions,
-            result: Ok(ViewResponse::PlaylistEntries(page(0, 1, 1))),
+            result: Ok(ViewResponse::PlaylistEntryLocations(None)),
         };
-        assert!(
-            super::entry_query_result(response, navigation_scope(), false)
-                .unwrap()
-                .is_none()
-        );
-    }
-    let response = QueryResponse {
-        revisions: current,
-        result: Ok(ViewResponse::PlaylistEntries(page(0, 1, 1))),
-    };
-    let Some(ViewResponse::PlaylistEntries(page)) =
-        super::entry_query_result(response, navigation_scope(), false).unwrap()
-    else {
-        panic!("current payload rejected");
-    };
-    assert_eq!(page.rows[0].id, 0);
-    let renamed = QueryRevisions {
-        playlist: 9,
-        library: 7,
-        ..current
-    };
-    assert!(
-        super::entry_query_result(
-            QueryResponse {
-                revisions: renamed,
-                result: Ok(ViewResponse::PlaylistEntries(super::Page {
-                    total: 0,
-                    rows: Vec::new()
-                })),
-            },
-            navigation_scope(),
-            false
-        )
-        .unwrap()
-        .is_some()
-    );
-    let metadata_only = QueryRevisions {
-        playlist_metadata: Some(PlaylistEntryRevision {
-            playlist_id: 9,
-            revision: 7,
-        }),
-        ..current
-    };
-    for filtered in [false, true] {
         assert_eq!(
-            super::entry_query_result(
-                QueryResponse {
-                    revisions: metadata_only,
-                    result: Ok(ViewResponse::PlaylistEntryLocations(None)),
-                },
-                navigation_scope(),
-                filtered
-            )
-            .unwrap()
-            .is_some(),
+            super::entry_query_result(response, expected)
+                .unwrap()
+                .is_some(),
             !filtered
         );
     }
@@ -1468,17 +1388,18 @@ fn inclusive_crosspage_range_replaces_then_adds_without_moving_anchor() {
 }
 
 #[test]
-fn range_pages_bound_metadata_and_publish_complete_absolute_identities() {
+fn range_pages_reuse_last_target_and_publish_complete_absolute_identities() {
     let start = MAX_QUERY_ROWS - 1;
     let end = start + MAX_QUERY_ROWS * 2 + 1;
-    let mut pages = EntryRangePages::new(start, end);
+    let mut pages = EntryRangePages::new(start, end, identity(91, end - 1));
     let mut calls = 0;
     while let Some((offset, limit)) = pages.next() {
         assert!(limit <= MAX_QUERY_ROWS);
         assert!(pages.accept(page(offset, limit, end)));
         calls += 1;
     }
-    assert_eq!(calls, 3);
+    assert_eq!(calls, 2);
+    assert_eq!(pages.identities.last().unwrap().id, 91);
     assert_eq!(pages.identities.len(), end - start);
     assert_eq!(pages.identities.first().unwrap().position, start);
     assert_eq!(pages.identities.last().unwrap().position, end - 1);
@@ -1490,13 +1411,30 @@ fn range_pages_bound_metadata_and_publish_complete_absolute_identities() {
 }
 
 #[test]
+fn first_endpoint_is_not_read_again_even_for_a_single_row() {
+    let target = identity(51, 7);
+    let single = EntryRangePages::new(7, 8, target);
+    assert_eq!(single.next(), None);
+    assert_eq!(single.identities, [target]);
+    let mut backwards = EntryRangePages::new(7, 10, target);
+    assert_eq!(backwards.next(), Some((8, 2)));
+    assert!(backwards.accept(page(8, 2, 10)));
+    assert_eq!(backwards.next(), None);
+    assert_eq!(
+        backwards.identities,
+        [target, identity(8, 8), identity(9, 9)]
+    );
+}
+
+#[test]
 fn incomplete_range_accumulator_keeps_old_selection_until_reconciliation() {
     let mut selection = EntrySelection::default();
     selection.select(identity(7, 20), false);
     selection.busy = true;
-    let mut pages = EntryRangePages::new(0, MAX_QUERY_ROWS + 1);
-    assert!(pages.accept(page(0, MAX_QUERY_ROWS, MAX_QUERY_ROWS + 1)));
-    assert!(!pages.accept(page(MAX_QUERY_ROWS, 0, MAX_QUERY_ROWS + 1)));
+    let end = MAX_QUERY_ROWS + 2;
+    let mut pages = EntryRangePages::new(0, end, identity(0, end - 1));
+    assert!(pages.accept(page(0, MAX_QUERY_ROWS, end)));
+    assert!(!pages.accept(page(MAX_QUERY_ROWS, 0, end)));
     selection.fail("range failed".into());
     assert_eq!(selection.len(), 1);
     assert!(selection.ordered_ids().is_empty());
@@ -1551,12 +1489,12 @@ fn refresh_relocates_compact_ids_removes_missing_and_keeps_source_order() {
 
 #[test]
 fn malformed_range_page_does_not_advance_or_publish() {
-    let mut pages = EntryRangePages::new(10, 20);
+    let mut pages = EntryRangePages::new(10, 20, identity(19, 19));
     assert!(!pages.accept(page(10, 5, 19)));
-    assert!(!pages.accept(page(10, 11, 30)));
+    assert!(!pages.accept(page(10, 10, 30)));
     let mut shifted = page(10, 5, 30);
     shifted.rows[3].offset = 14;
     assert!(!pages.accept(shifted));
-    assert_eq!(pages.next(), Some((10, 10)));
+    assert_eq!(pages.next(), Some((10, 9)));
     assert!(pages.identities.is_empty());
 }

@@ -1,6 +1,6 @@
 //! Playlist occurrence selection is independent of bounded metadata pages.
 //! Jobs retain compact identities and publish atomically for their original token.
-//! Metadata-only changes retry pending navigation without invalidating occurrence identities.
+//! Only filtered ranks depend on metadata; display changes never restart selection.
 //! The feature owns selection jobs; the window arbitrates newest manual intent.
 use super::{PlaylistEvent, PlaylistSelectionRequest, Playlists};
 use crate::gui::{coordination::manual_actions::ManualIntentId, occurrence_selection};
@@ -53,45 +53,28 @@ pub(in crate::gui) fn entry_identity(row: &PlaylistEntryRow) -> EntryIdentity {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct EntryNavigationScope {
     playlist_id: i64,
     revision: u64,
-    metadata: u64,
-    bitrate: u64,
+    metadata: Option<u64>,
 }
 impl EntryNavigationScope {
-    fn revisions(self) -> QueryRevisions {
-        QueryRevisions {
-            bitrate: self.bitrate,
-            playlist_metadata: Some(PlaylistEntryRevision {
-                playlist_id: self.playlist_id,
-                revision: self.metadata,
-            }),
-            playlist_entries: Some(PlaylistEntryRevision {
-                playlist_id: self.playlist_id,
-                revision: self.revision,
-            }),
-            ..Default::default()
-        }
-    }
-
-    fn same_occurrences(self, other: Self) -> bool {
-        let stamp =
-            |revisions| Query::playlist_entry_locations_stamp(self.playlist_id, false, revisions);
-        stamp(self.revisions()) == stamp(other.revisions())
-    }
-}
-
-impl PartialEq for EntryNavigationScope {
-    fn eq(&self, other: &Self) -> bool {
-        let query = Query::PlaylistEntries {
-            query: None,
-            playlist_id: self.playlist_id,
-            offset: 0,
-            limit: 1,
+    fn from_revisions(playlist_id: i64, filtered: bool, revisions: QueryRevisions) -> Option<Self> {
+        let scoped = |entry: Option<PlaylistEntryRevision>| {
+            entry
+                .filter(|e| e.playlist_id == playlist_id)
+                .map(|e| e.revision)
         };
-        query.stamp(self.revisions()) == query.stamp(other.revisions())
+        Some(Self {
+            playlist_id,
+            revision: scoped(revisions.playlist_entries)?,
+            metadata: if filtered {
+                Some(scoped(revisions.playlist_metadata)?)
+            } else {
+                None
+            },
+        })
     }
 }
 
@@ -132,7 +115,6 @@ pub(in crate::gui) struct EntrySelection {
     anchor: Option<EntryIdentity>,
     generation: u64,
     projection: rivu_protocol::query_tracking::QueryTracker,
-    navigation_projection: rivu_protocol::query_tracking::QueryTracker,
     pub(in crate::gui) busy: bool,
     pub(in crate::gui) error: Option<String>,
     pub(in crate::gui) retired: bool,
@@ -158,7 +140,7 @@ impl EntrySelection {
     ) -> bool {
         let changed = self.projection.sync(
             &Query::PlaylistEntryLocations {
-                query: query.clone(),
+                query,
                 playlist_id,
                 entry_ids: Vec::new(),
             },
@@ -167,15 +149,6 @@ impl EntrySelection {
         if changed {
             self.request_refresh();
         }
-        self.navigation_projection.sync(
-            &Query::PlaylistEntries {
-                query,
-                playlist_id,
-                offset: 0,
-                limit: 1,
-            },
-            revisions,
-        );
         changed
     }
 
@@ -216,7 +189,6 @@ impl EntrySelection {
     pub(in crate::gui) fn cancel(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.projection.cancel();
-        self.navigation_projection.cancel();
         self.refresh_pending = false;
         self.busy = false;
         self.error = None;
@@ -478,7 +450,7 @@ impl EntrySelection {
         }
         let current = self
             .navigation_target
-            .filter(|(target_scope, _)| target_scope.same_occurrences(scope))
+            .filter(|(target_scope, _)| *target_scope == scope)
             .map(|(_, offset)| offset)
             .or(self.active.map(|row| row.offset));
         occurrence_selection::step_offset(current, total, down)
@@ -528,7 +500,6 @@ impl EntrySelection {
 
     fn finish_navigation(
         &mut self,
-        filtered: bool,
         unexpected_response: &str,
         job: EntryNavigationJob,
         scope: Option<EntryNavigationScope>,
@@ -541,21 +512,16 @@ impl EntrySelection {
         if let Some(intent) = self.navigation
             && scope != Some(intent.scope)
         {
-            if let Some(scope) = scope.filter(|scope| intent.scope.same_occurrences(*scope)) {
-                // Occurrences remain valid; retry the latest intent with current metadata.
-                self.navigation = Some(EntryNavigationJob { scope, ..intent });
-            } else {
-                self.invalidate();
-            }
+            self.invalidate();
         }
         if scope != Some(job.scope) || !self.current(job.generation) || self.navigation != Some(job)
         {
             return EntryNavigationEffect::None;
         }
         self.navigation = None;
-        let response = entry_query_result(response, job.scope, filtered);
+        let response = entry_query_result(response, job.scope);
         match response {
-            Ok(Some(ViewResponse::PlaylistEntries(page))) => {
+            Ok(Some(ViewResponse::PlaylistIdentityPage(page))) => {
                 let Some(row) = page.rows.first() else {
                     return EntryNavigationEffect::Reload;
                 };
@@ -563,7 +529,7 @@ impl EntrySelection {
                     self.fail(unexpected_response.into());
                     return EntryNavigationEffect::Failed(unexpected_response.into());
                 }
-                let target = entry_identity(row);
+                let target = *row;
                 let range = if job.all {
                     Some(EntryNavigationRange {
                         start: 0,
@@ -602,29 +568,47 @@ impl EntrySelection {
     }
 }
 
-/// Only compact identities accumulate; at most one metadata batch is live.
+/// The clicked or navigated endpoint already belongs to this selection's scope.
+/// Insert it in matching order without fetching it a second time.
 struct EntryRangePages {
     offset: usize,
     end: usize,
+    target: EntryIdentity,
     identities: Vec<EntryIdentity>,
 }
 impl EntryRangePages {
-    fn new(start: usize, end: usize) -> Self {
-        Self {
+    fn new(start: usize, end: usize, target: EntryIdentity) -> Self {
+        let mut pages = Self {
             offset: start,
             end,
+            target,
             identities: Vec::with_capacity(end - start),
+        };
+        pages.include_target();
+        pages
+    }
+
+    fn include_target(&mut self) {
+        if self.offset == self.target.offset {
+            self.identities.push(self.target);
+            self.offset += 1;
         }
     }
+
     fn next(&self) -> Option<(usize, usize)> {
-        (self.offset < self.end).then(|| {
+        let stop = if self.offset < self.target.offset {
+            self.target.offset
+        } else {
+            self.end
+        };
+        (self.offset < stop).then(|| {
             (
                 self.offset,
-                (self.end - self.offset).min(rivu_protocol::model::MAX_QUERY_ROWS),
+                (stop - self.offset).min(rivu_protocol::model::MAX_QUERY_ROWS),
             )
         })
     }
-    fn accept(&mut self, page: Page<PlaylistEntryRow>) -> bool {
+    fn accept(&mut self, page: Page<EntryIdentity>) -> bool {
         let Some((offset, limit)) = self.next() else {
             return false;
         };
@@ -639,8 +623,9 @@ impl EntryRangePages {
         {
             return false;
         }
-        self.identities.extend(page.rows.iter().map(entry_identity));
         self.offset += page.rows.len();
+        self.identities.extend(page.rows);
+        self.include_target();
         true
     }
 }
@@ -689,26 +674,13 @@ fn merge_entry_locations(
 fn entry_query_result(
     response: rivu_protocol::response::QueryResponse,
     scope: EntryNavigationScope,
-    filtered: bool,
-) -> Result<Option<ViewResponse>, rivu_protocol::response::QueryError> {
+) -> Result<Option<ViewResponse>, QueryError> {
     let result = response.result?;
-    let expected = scope.revisions();
-    let current = if let ViewResponse::PlaylistEntryLocations(_) = &result {
-        // Location stamps select metadata by filter presence, not search text.
-        // Query identity and selection generation own the actual filter value.
-        let stamp = |revisions| {
-            Query::playlist_entry_locations_stamp(scope.playlist_id, filtered, revisions)
-        };
-        stamp(response.revisions) == stamp(expected)
-    } else {
-        let query = Query::PlaylistEntries {
-            query: None,
-            playlist_id: scope.playlist_id,
-            offset: 0,
-            limit: 1,
-        };
-        query.stamp(response.revisions) == query.stamp(expected)
-    };
+    let current = EntryNavigationScope::from_revisions(
+        scope.playlist_id,
+        scope.metadata.is_some(),
+        response.revisions,
+    ) == Some(scope);
     Ok(current.then_some(result))
 }
 
@@ -817,12 +789,11 @@ impl Playlists {
         &self,
         playlist_id: i64,
     ) -> rivu_protocol::model::QueryStamp {
-        Query::PlaylistEntryLocations {
-            query: None,
+        Query::playlist_entry_locations_stamp(
             playlist_id,
-            entry_ids: Vec::new(),
-        }
-        .stamp(self.state.query_revisions(Some(playlist_id)))
+            false,
+            self.state.query_revisions(Some(playlist_id)),
+        )
     }
 
     pub(in crate::gui) fn sync_entry_projection(&mut self, cx: &mut Context<Self>) {
@@ -842,65 +813,19 @@ impl Playlists {
             .copied()
             .unwrap_or(0)
     }
-    fn entry_job_current(
-        &self,
-        playlist_id: i64,
-        generation: u64,
-        revision: u64,
-        library: u64,
-    ) -> bool {
-        self.browser.playlists().selected() == Some(playlist_id)
-            && self.browser.playlists().entries().playlist_id == Some(playlist_id)
-            && self.browser.playlists().track_selection.current(generation)
-            && {
-                let query = Query::PlaylistEntryLocations {
-                    query: self.browser.playlists().entries().query.clone(),
-                    playlist_id,
-                    entry_ids: Vec::new(),
-                };
-                let expected = QueryRevisions {
-                    playlist_metadata: Some(PlaylistEntryRevision {
-                        playlist_id,
-                        revision: library,
-                    }),
-                    playlist_entries: Some(PlaylistEntryRevision {
-                        playlist_id,
-                        revision,
-                    }),
-                    ..Default::default()
-                };
-                query.stamp(self.state.query_revisions(Some(playlist_id))) == query.stamp(expected)
-            }
-    }
-    fn entry_job_failed(
-        &mut self,
-        playlist_id: i64,
-        generation: u64,
-        message: String,
-        cx: &mut Context<Self>,
-    ) {
-        self.refresh(cx);
-        if self.browser.playlists().selected() == Some(playlist_id)
-            && self.browser.playlists().track_selection.current(generation)
-        {
-            // Keep the pre-job selection intact; a failed partial range never becomes visible.
-            self.browser.playlist_selection_mut().fail(message.clone());
-            self.report_error(message, cx);
-            cx.notify();
-        }
+    fn entry_job_current(&self, scope: EntryNavigationScope, generation: u64) -> bool {
+        self.browser.playlists().track_selection.current(generation)
+            && self.playlist_navigation_scope() == Some(scope)
     }
 
     fn entry_job_timeout(
         &mut self,
-        playlist_id: i64,
+        scope: EntryNavigationScope,
         generation: u64,
-        revision: u64,
-        metadata: u64,
         response: rivu_protocol::response::QueryResponse,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.refresh(cx);
-        if !self.entry_job_current(playlist_id, generation, revision, metadata) {
+        if !self.entry_job_current(scope, generation) {
             return false;
         }
         let Err(error) = response.result else {
@@ -931,12 +856,7 @@ impl Playlists {
         cx: &mut Context<Self>,
     ) {
         self.refresh(cx);
-        if !self.entry_job_current(
-            scope.playlist_id,
-            generation,
-            scope.revision,
-            scope.metadata,
-        ) {
+        if !self.entry_job_current(scope, generation) {
             return;
         }
         match result {
@@ -962,12 +882,7 @@ impl Playlists {
         else {
             return;
         };
-        let EntryNavigationScope {
-            playlist_id,
-            revision,
-            metadata: library,
-            ..
-        } = scope;
+        let playlist_id = scope.playlist_id;
         let handle = self.context.handle().clone();
         let i18n = std::sync::Arc::clone(&self.i18n);
         let filter = self.browser.playlists().entries().query.clone();
@@ -976,7 +891,7 @@ impl Playlists {
                 if !this
                     .update(cx, |this, cx| {
                         this.refresh(cx);
-                        this.entry_job_current(playlist_id, generation, revision, library)
+                        this.entry_job_current(scope, generation)
                     })
                     .unwrap_or(false)
                 {
@@ -1003,20 +918,13 @@ impl Playlists {
                     },
                     |response, cx| {
                         let _ = this.update(cx, |this, cx| {
-                            this.entry_job_timeout(
-                                playlist_id,
-                                generation,
-                                revision,
-                                library,
-                                response,
-                                cx,
-                            );
+                            this.refresh(cx);
+                            this.entry_job_timeout(scope, generation, response, cx);
                         });
                     },
                 )
                 .await;
-                entry_query_result(response, scope, filter.is_some())?
-                    .ok_or(QueryError::RevisionChanged)
+                entry_query_result(response, scope)?.ok_or(QueryError::RevisionChanged)
             })
             .await;
             let _ = this.update(cx, |this, cx| {
@@ -1054,12 +962,7 @@ impl Playlists {
     }
 
     pub(in crate::gui) fn entry_commit_valid(&self, commit: &EntryCommit) -> bool {
-        self.entry_job_current(
-            commit.scope.playlist_id,
-            commit.generation,
-            commit.scope.revision,
-            commit.scope.metadata,
-        )
+        self.entry_job_current(commit.scope, commit.generation)
     }
 
     pub(in crate::gui) fn commit_entry_selection(
@@ -1111,22 +1014,59 @@ impl Playlists {
         self.dispatch_playlist_range(cx);
     }
 
+    fn finish_playlist_range(
+        &mut self,
+        job: EntryRangeRequest,
+        result: Result<Option<Vec<EntryIdentity>>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let generation = job.commit.generation;
+        self.browser
+            .playlist_selection_mut()
+            .release_range_worker(generation);
+        self.refresh(cx);
+        let intent = job.intent;
+        if !self.manual_intent_current(intent) {
+            return;
+        }
+        if !self.entry_commit_valid(&job.commit)
+            || !self
+                .browser
+                .playlist_selection_mut()
+                .finish_read(intent, generation)
+        {
+            return;
+        }
+        let mut commit = job.commit;
+        match result {
+            Ok(Some(rows)) => {
+                commit.rows = Some(rows);
+                self.ready_entry_selection(intent, commit, cx);
+            }
+            Err(message) => {
+                self.browser.playlist_selection_mut().fail(message.clone());
+                self.report_error(message, cx);
+                self.fail_manual_intent(intent, cx);
+            }
+            Ok(None) => {
+                self.browser.playlist_selection_mut().retire();
+                self.fail_manual_intent(intent, cx);
+            }
+        }
+    }
+
     fn dispatch_playlist_range(&mut self, cx: &mut Context<Self>) {
-        let Some(mut job) = self.browser.playlist_selection_mut().take_range() else {
+        let Some(job) = self.browser.playlist_selection_mut().take_range() else {
             return;
         };
         let generation = job.commit.generation;
         let handle = self.context.handle().clone();
-        let ticket = self
-            .browser
-            .playlist_selection_mut()
-            .navigation_projection
-            .ticket();
+        let ticket = self.browser.playlist_selection_mut().projection.ticket();
         let i18n = std::sync::Arc::clone(&self.i18n);
         let filter = self.browser.playlists().entries().query.clone();
         cx.spawn(async move |this, cx| {
             let result: Result<Option<Vec<EntryIdentity>>, String> = async {
-                let mut pages = EntryRangePages::new(job.start, job.end);
+                let mut pages = EntryRangePages::new(job.start, job.end, job.commit.target);
                 while let Some((offset, limit)) = pages.next() {
                     if !this
                         .update(cx, |this, cx| {
@@ -1148,7 +1088,7 @@ impl Playlists {
                         move |handle| async move {
                             handle
                                 .query_if_current(
-                                    Query::PlaylistEntries {
+                                    Query::PlaylistIdentityPage {
                                         query,
                                         playlist_id: scope.playlist_id,
                                         offset,
@@ -1162,15 +1102,7 @@ impl Playlists {
                             let _ = this.update(cx, |this, cx| {
                                 this.refresh(cx);
                                 if this.manual_intent_current(job.intent)
-                                    && this.playlist_navigation_scope() == Some(scope)
-                                    && this.entry_job_timeout(
-                                        scope.playlist_id,
-                                        generation,
-                                        scope.revision,
-                                        scope.metadata,
-                                        response,
-                                        cx,
-                                    )
+                                    && this.entry_job_timeout(scope, generation, response, cx)
                                 {
                                     this.fail_manual_intent(job.intent, cx);
                                 }
@@ -1178,14 +1110,14 @@ impl Playlists {
                         },
                     )
                     .await;
-                    let result = match entry_query_result(response, scope, filter.is_some()) {
+                    let result = match entry_query_result(response, scope) {
                         Err(QueryError::RevisionChanged | QueryError::Cancelled) | Ok(None) => {
                             return Ok(None);
                         }
                         Err(error) => return Err(error.to_string()),
                         Ok(Some(result)) => result,
                     };
-                    let ViewResponse::PlaylistEntries(page) = result else {
+                    let ViewResponse::PlaylistIdentityPage(page) = result else {
                         return Err(i18n.text("gl-playlist-range-changed").into());
                     };
                     if !pages.accept(page) {
@@ -1196,59 +1128,7 @@ impl Playlists {
             }
             .await;
             let _ = this.update(cx, |this, cx| {
-                this.browser
-                    .playlist_selection_mut()
-                    .release_range_worker(generation);
-                this.refresh(cx);
-                if this.manual_intent_current(job.intent)
-                    && this.entry_commit_valid(&job.commit)
-                    && this
-                        .browser
-                        .playlist_selection_mut()
-                        .finish_read(job.intent, generation)
-                {
-                    let query = Query::PlaylistEntries {
-                        playlist_id: job.commit.scope.playlist_id,
-                        query: None,
-                        offset: 0,
-                        limit: 0,
-                    };
-                    let revisions = this
-                        .state
-                        .query_revisions(Some(job.commit.scope.playlist_id));
-                    let impact = query
-                        .stamp(job.commit.scope.revisions())
-                        .impact(query.stamp(revisions));
-                    if impact.payload_changed {
-                        job.commit.scope.bitrate = this.state.library.bitrate_revision;
-                        this.browser
-                            .playlist_selection_mut()
-                            .queue_range(job.intent, job.commit, job.start, job.end);
-                        this.dispatch_playlist_range(cx);
-                        this.dispatch_playlist_navigation(cx);
-                        cx.notify();
-                        return;
-                    }
-                    match result {
-                        Ok(Some(rows)) => {
-                            job.commit.rows = Some(rows);
-                            this.ready_entry_selection(job.intent, job.commit, cx);
-                        }
-                        Err(message) => {
-                            this.entry_job_failed(
-                                job.commit.scope.playlist_id,
-                                generation,
-                                message,
-                                cx,
-                            );
-                            this.fail_manual_intent(job.intent, cx);
-                        }
-                        Ok(None) => {
-                            this.browser.playlist_selection_mut().retire();
-                            this.fail_manual_intent(job.intent, cx);
-                        }
-                    }
-                }
+                this.finish_playlist_range(job, result, cx);
                 this.dispatch_playlist_range(cx);
                 this.dispatch_playlist_navigation(cx);
                 cx.notify();
@@ -1258,19 +1138,16 @@ impl Playlists {
     }
 
     fn playlist_navigation_scope(&self) -> Option<EntryNavigationScope> {
-        let playlist_id = self.browser.playlists().selected()?;
-        (self.browser.playlists().entries().playlist_id == Some(playlist_id)).then(|| {
-            EntryNavigationScope {
-                playlist_id,
-                revision: self.playlist_revision(playlist_id),
-                metadata: self
-                    .state
-                    .library
-                    .metadata_revisions
-                    .playlist_revision(playlist_id, self.state.library.revision),
-                bitrate: self.state.library.bitrate_revision,
-            }
-        })
+        let playlists = self.browser.playlists();
+        let playlist_id = playlists.selected()?;
+        if playlists.entries().playlist_id != Some(playlist_id) {
+            return None;
+        }
+        EntryNavigationScope::from_revisions(
+            playlist_id,
+            playlists.entries().query.is_some(),
+            self.state.query_revisions(Some(playlist_id)),
+        )
     }
 
     fn dispatch_playlist_navigation(&mut self, cx: &mut Context<Self>) {
@@ -1284,11 +1161,7 @@ impl Playlists {
             return;
         };
         let handle = self.context.handle().clone();
-        let ticket = self
-            .browser
-            .playlist_selection_mut()
-            .navigation_projection
-            .ticket();
+        let ticket = self.browser.playlist_selection_mut().projection.ticket();
         let query = self.browser.playlists().entries().query.clone();
         cx.spawn(async move |this, cx| {
             let (response, _) = crate::gui::query::run(
@@ -1297,7 +1170,7 @@ impl Playlists {
                 move |handle| async move {
                     handle
                         .query_if_current(
-                            Query::PlaylistEntries {
+                            Query::PlaylistIdentityPage {
                                 query,
                                 playlist_id: job.scope.playlist_id,
                                 offset: job.offset,
@@ -1311,15 +1184,7 @@ impl Playlists {
                     let _ = this.update(cx, |this, cx| {
                         this.refresh(cx);
                         if this.manual_intent_current(intent)
-                            && this.playlist_navigation_scope() == Some(job.scope)
-                            && this.entry_job_timeout(
-                                job.scope.playlist_id,
-                                job.generation,
-                                job.scope.revision,
-                                job.scope.metadata,
-                                response,
-                                cx,
-                            )
+                            && this.entry_job_timeout(job.scope, job.generation, response, cx)
                         {
                             this.fail_manual_intent(intent, cx);
                         }
@@ -1330,9 +1195,7 @@ impl Playlists {
             let _ = this.update(cx, |this, cx| {
                 this.refresh(cx);
                 let scope = this.playlist_navigation_scope();
-                let filtered = this.browser.playlists().entries().query.is_some();
                 let effect = this.browser.playlist_selection_mut().finish_navigation(
-                    filtered,
                     this.i18n.text("gl-playlist-navigation-response"),
                     job,
                     scope,

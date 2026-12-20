@@ -139,6 +139,7 @@ impl QueryRevisionScope {
         use crate::model::Query;
         match query {
             Query::PlaylistEntries { playlist_id, .. }
+            | Query::PlaylistIdentityPage { playlist_id, .. }
             | Query::PlaylistEntryBatch { playlist_id, .. }
             | Query::PlaylistEntryLocations { playlist_id, .. } => {
                 Self::PlaylistEntries(*playlist_id)
@@ -156,7 +157,7 @@ pub struct QueryRevisions {
     /// Count membership/search freshness, independent of payload/order revisions.
     pub counts: u64,
     pub structure: u64,
-    /// Payload freshness token, selected only by bitrate-bearing queries.
+    /// Payload freshness token for bitrate-bearing rows.
     pub bitrate: u64,
     /// Core-owned album collection token captured with the serialized query.
     pub album: u64,
@@ -305,6 +306,7 @@ pub enum ViewResponse {
     QueueIdentityPage(crate::model::QueueIdentityPage),
     QueueEntryLocations(Vec<QueueIdentity>),
     QueueIdentityBatch(Batch<QueueIdentity, BatchContinuation<QueueCursor>>),
+    PlaylistIdentityPage(Page<crate::model::PlaylistEntryLocationRow>),
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum TaskLookup {

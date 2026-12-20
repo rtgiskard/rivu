@@ -38,6 +38,40 @@ const ENTRY_COLUMNS: &str = "e.position,e.id,e.track_id,
     COALESCE(t.codec,''),COALESCE(t.path,''),COALESCE(t.channels,0),COALESCE(t.sample_rate,0),
     t.bits_per_sample,t.bitrate_bps,COALESCE(t.bitrate_exact,0),t.cue_number";
 
+trait EntryProjection: Sized {
+    const COLUMNS: &'static str;
+    const IDENTITY_ONLY: bool;
+    fn decode(row: &rusqlite::Row<'_>, rank: Option<usize>) -> rusqlite::Result<Self>;
+}
+
+impl EntryProjection for PlaylistEntryLocationRow {
+    const COLUMNS: &'static str = "e.position,e.id,e.track_id";
+    const IDENTITY_ONLY: bool = true;
+
+    fn decode(row: &rusqlite::Row<'_>, rank: Option<usize>) -> rusqlite::Result<Self> {
+        let position = row.get::<_, i64>(0)? as usize;
+        Ok(Self {
+            id: row.get(1)?,
+            track_id: row.get(2)?,
+            position,
+            offset: rank.unwrap_or(position),
+        })
+    }
+}
+
+impl EntryProjection for PlaylistEntryRow {
+    const COLUMNS: &'static str = ENTRY_COLUMNS;
+    const IDENTITY_ONLY: bool = false;
+
+    fn decode(row: &rusqlite::Row<'_>, rank: Option<usize>) -> rusqlite::Result<Self> {
+        let mut entry = entry_from_row(row)?;
+        if let Some(offset) = rank {
+            entry.offset = offset;
+        }
+        Ok(entry)
+    }
+}
+
 fn entry_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PlaylistEntryRow> {
     let position = row.get::<_, i64>(0)? as usize;
     Ok(PlaylistEntryRow {
@@ -391,6 +425,26 @@ impl Store {
         offset: usize,
         limit: usize,
     ) -> Result<Page<PlaylistEntryRow>> {
+        self.entry_page(playlist_id, query, offset, limit)
+    }
+
+    pub(crate) fn playlist_identity_page(
+        &self,
+        playlist_id: i64,
+        query: Option<&str>,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Page<PlaylistEntryLocationRow>> {
+        self.entry_page(playlist_id, query, offset, limit)
+    }
+
+    fn entry_page<T: EntryProjection>(
+        &self,
+        playlist_id: i64,
+        query: Option<&str>,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Page<T>> {
         let query = search_query(query);
         let total = self.playlist_match_count(playlist_id, query.as_deref())?;
         if limit == 0 || offset >= total {
@@ -399,24 +453,33 @@ impl Store {
                 rows: Vec::new(),
             });
         }
-        let filter = search_filter!("t", "?2");
-        // Keep the index seek for unfiltered windows; filtered windows page matches.
-        let paging = if query.is_some() {
-            "ORDER BY e.position,e.id LIMIT ?4 OFFSET ?3"
+        let join = if T::IDENTITY_ONLY && query.is_none() {
+            ""
         } else {
-            "AND e.position>=?3 ORDER BY e.position,e.id LIMIT ?4"
+            "LEFT JOIN tracks t ON t.id=e.track_id"
         };
-        let mut stmt = self.conn.prepare_cached(&format!("SELECT {ENTRY_COLUMNS} FROM playlist_entries e LEFT JOIN tracks t ON t.id=e.track_id WHERE e.playlist_id=?1 AND {filter} {paging}"))?;
+        // Keep the index seek for unfiltered windows; filtered windows page matches.
+        let (filter, paging) = if query.is_some() {
+            (
+                search_filter!("t", "?2"),
+                "ORDER BY e.position,e.id LIMIT ?4 OFFSET ?3",
+            )
+        } else {
+            (
+                "?2 IS NULL",
+                "AND e.position>=?3 ORDER BY e.position,e.id LIMIT ?4",
+            )
+        };
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {} FROM playlist_entries e {join} WHERE e.playlist_id=?1 AND {filter} {paging}",
+            T::COLUMNS
+        ))?;
         let limit = limit.min(rivu_protocol::model::MAX_QUERY_ROWS);
         let mut rows = Vec::with_capacity(limit.min(total - offset));
         let sql_offset = offset.min(i64::MAX as usize) as i64;
         let mut result = stmt.query(params![playlist_id, query, sql_offset, limit as i64])?;
         while let Some(row) = result.next()? {
-            let mut entry = entry_from_row(row)?;
-            if query.is_some() {
-                entry.offset = offset + rows.len();
-            }
-            rows.push(entry);
+            rows.push(T::decode(row, query.as_ref().map(|_| offset + rows.len()))?);
         }
         Ok(Page { total, rows })
     }
@@ -1064,6 +1127,30 @@ mod request_tests {
             store.playlist_summary_batch(None, None, 10)?.rows[0].entry_count,
             total
         );
+        Ok(())
+    }
+
+    #[test]
+    fn selection_pages_keep_duplicate_occurrences_and_filtered_ranks() -> Result<()> {
+        let store = store()?;
+        let id = store.create_playlist_with_tracks("selection", &[2, 1, 3, 1, 4])?;
+        store
+            .conn
+            .execute("UPDATE tracks SET title='Selected song' WHERE id=1", [])?;
+        let all = store.playlist_identity_page(id, None, 0, usize::MAX)?;
+        assert_eq!(all.total, 5);
+        assert_ne!(all.rows[1].id, all.rows[3].id);
+        for (rank, position) in [1, 3].into_iter().enumerate() {
+            let page = store.playlist_identity_page(id, Some("SELECTED"), rank, 1)?;
+            assert_eq!(page.total, 2);
+            assert_eq!(page.rows.len(), 1);
+            let entry = page.rows[0];
+            assert_eq!(entry.id, all.rows[position].id);
+            assert_eq!(
+                (entry.track_id, entry.position, entry.offset),
+                (1, position, rank)
+            );
+        }
         Ok(())
     }
 

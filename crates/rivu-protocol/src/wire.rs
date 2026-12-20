@@ -18,7 +18,7 @@ use rivu_format::decoder_hint::DecoderHint;
 use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
-pub const PROTOCOL_VERSION: u8 = 66;
+pub const PROTOCOL_VERSION: u8 = 67;
 pub const MAX_REQUEST: usize = 4 * 1024 * 1024;
 pub const MAX_RESPONSE: usize = 16 * 1024 * 1024;
 pub const MAX_CLIENTS: usize = 16;
@@ -280,6 +280,12 @@ pub enum WireQuery {
     QueueIdentityBatch {
         query: Option<String>,
         after: crate::model::BatchContinuation<crate::model::QueueCursor>,
+        limit: u64,
+    },
+    PlaylistIdentityPage {
+        query: Option<String>,
+        playlist_id: i64,
+        offset: u64,
         limit: u64,
     },
 }
@@ -726,6 +732,17 @@ impl From<Query> for WireQuery {
                 offset: offset as u64,
                 limit: limit as u64,
             },
+            Query::PlaylistIdentityPage {
+                query,
+                playlist_id,
+                offset,
+                limit,
+            } => Self::PlaylistIdentityPage {
+                query,
+                playlist_id,
+                offset: offset as u64,
+                limit: limit as u64,
+            },
             Query::PlaylistEntryLocations {
                 query,
                 playlist_id,
@@ -983,6 +1000,17 @@ impl TryFrom<WireQuery> for Query {
                 offset,
                 limit,
             } => Self::PlaylistEntries {
+                query,
+                playlist_id,
+                offset: wire_usize(offset, "offset")?,
+                limit: wire_usize(limit, "limit")?,
+            },
+            WireQuery::PlaylistIdentityPage {
+                query,
+                playlist_id,
+                offset,
+                limit,
+            } => Self::PlaylistIdentityPage {
                 query,
                 playlist_id,
                 offset: wire_usize(offset, "offset")?,

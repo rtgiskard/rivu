@@ -375,6 +375,12 @@ fn optional_search_queries_round_trip() {
                 offset: 2,
                 limit: 3,
             },
+            Query::PlaylistIdentityPage {
+                query: query.clone(),
+                playlist_id: 10,
+                offset: 2,
+                limit: 3,
+            },
             Query::PlaylistEntryLocations {
                 query: query.clone(),
                 playlist_id: 10,
@@ -549,7 +555,25 @@ fn playlist_group_requests_and_locations_round_trip_stable_identities() {
             )),
         ),
     };
+    let revisions = response.revisions;
     assert_query_response_round_trip(&mut encoded, response);
+    assert_query_response_round_trip(
+        &mut encoded,
+        QueryResponse {
+            revisions,
+            result: Ok(rivu_protocol::response::ViewResponse::PlaylistIdentityPage(
+                rivu_protocol::model::Page {
+                    total: 100,
+                    rows: vec![rivu_protocol::model::PlaylistEntryLocationRow {
+                        id: i64::MAX,
+                        track_id: 11,
+                        position: 1010,
+                        offset: 42,
+                    }],
+                },
+            )),
+        },
+    );
 }
 
 #[test]

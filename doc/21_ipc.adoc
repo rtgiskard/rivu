@@ -738,9 +738,8 @@ cache, and retained metadata cannot recreate a deleted playlist's scope.
 commit actually changes the `bitrate_bps`/`bitrate_exact` pair.
 `QueryRevisions.bitrate` participates in stamps for bitrate-bearing row queries:
 Track, library/directory rows, album members, Queue rows, playlist entries, and
-duplicate members. Album representatives do not carry bitrate. Row queries
-retain their row stamp. Dedicated counts, statistics, summaries without Track
-payloads, and ID/location-only queries do not select bitrate.
+duplicate members. Identity and location queries, dedicated counts, statistics,
+album representatives, and summaries without Track payloads do not select bitrate.
 Bitrate-only publication does not advance structure,
 collection membership, or count revisions, and does not query Queue, album, or
 playlist membership.
@@ -841,6 +840,12 @@ among all matches, not among the requested IDs. These reads select
 These projections omit the bitrate revision. Discard late results when the filter,
 request generation, or captured revision is no longer current.
 
+`PlaylistIdentityPage {playlist_id, query, offset, limit}` reads a range of
+playlist occurrences as a page of `{id, track_id, position, offset}` rows.
+It shares the order and matching total of `PlaylistEntries`, but selects the
+same revisions as `PlaylistEntryLocations`: playlist content and order, plus
+playlist metadata only when filtered. Bitrate changes do not invalidate selection.
+
 `PlaylistEntryLocations {playlist_id, query, entry_ids}` resolves at most 256 stable
 entry IDs in current playlist order. A match returns a batch with `playlist_id`,
 the filtered `total`, and rows of `{id, track_id, position, offset}`. No matches
@@ -874,7 +879,7 @@ identifies the collection, not a filesystem path.
 Display track rows include their logical source `path`.
 
 `QueuePage`, `QueueBatch`, `QueueIdentityPage`, `QueueIdentityBatch`, `QueueEntryLocations`, `PlaylistSummaries`,
-`PlaylistSummaryBatch`, `PlaylistEntries`, `PlaylistEntryBatch`,
+`PlaylistSummaryBatch`, `PlaylistEntries`, `PlaylistIdentityPage`, `PlaylistEntryBatch`,
 `PlaylistEntryLocations`, and `AlbumTracks` accept an optional `query`.
 Summary searches match playlist names; track searches match effective title,
 artist, album, and file name. Filtering precedes count and pagination. Omit

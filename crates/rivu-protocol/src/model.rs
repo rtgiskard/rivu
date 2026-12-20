@@ -1236,6 +1236,12 @@ mod tests {
                 offset: 0,
                 limit: 2,
             },
+            Query::PlaylistIdentityPage {
+                playlist_id: 1,
+                query: None,
+                offset: 0,
+                limit: 2,
+            },
             Query::PlaylistEntryLocations {
                 playlist_id: 1,
                 query: None,
@@ -1274,6 +1280,7 @@ mod tests {
             let (Query::AlbumTracks { query: filter, .. }
             | Query::PlaylistSummaries { query: filter, .. }
             | Query::PlaylistEntries { query: filter, .. }
+            | Query::PlaylistIdentityPage { query: filter, .. }
             | Query::PlaylistEntryLocations { query: filter, .. }
             | Query::PlaylistSummaryBatch { query: filter, .. }
             | Query::PlaylistEntryBatch { query: filter, .. }
@@ -1290,6 +1297,7 @@ mod tests {
                 Query::AlbumTracks { offset, limit, .. }
                 | Query::PlaylistSummaries { offset, limit, .. }
                 | Query::PlaylistEntries { offset, limit, .. }
+                | Query::PlaylistIdentityPage { offset, limit, .. }
                 | Query::QueuePage { offset, limit, .. } => {
                     *offset = 200;
                     *limit = 20;

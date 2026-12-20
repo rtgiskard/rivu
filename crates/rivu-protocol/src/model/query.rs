@@ -63,6 +63,12 @@ pub enum Query {
         offset: usize,
         limit: usize,
     },
+    PlaylistIdentityPage {
+        playlist_id: i64,
+        query: Option<String>,
+        offset: usize,
+        limit: usize,
+    },
     PlaylistEntryLocations {
         playlist_id: i64,
         query: Option<String>,
@@ -287,6 +293,7 @@ pub enum QueryIdentity<'a> {
     ),
     PlaylistSummaries(&'a Option<String>),
     PlaylistEntries(i64, &'a Option<String>),
+    PlaylistIdentityPage(i64, &'a Option<String>),
     PlaylistEntryLocations(i64, &'a [i64], &'a Option<String>),
     Track(i64),
     LibraryStats,
@@ -376,22 +383,21 @@ impl Query {
             }
             Self::PlaylistEntries { playlist_id, .. }
             | Self::PlaylistEntryBatch { playlist_id, .. } => {
-                stamp.playlist_metadata = revisions
-                    .playlist_metadata
-                    .filter(|scope| scope.playlist_id == *playlist_id);
-                if stamp.playlist_metadata.is_none() {
-                    stamp.library = revisions.library;
-                }
-                stamp.playlist_entries = revisions
-                    .playlist_entries
-                    .filter(|scope| scope.playlist_id == *playlist_id);
+                stamp =
+                    Self::playlist_entry_locations_stamp(*playlist_id, true, revisions).revisions;
+                stamp.bitrate = revisions.bitrate;
             }
-            Self::PlaylistEntryLocations {
+            Self::PlaylistIdentityPage {
+                playlist_id, query, ..
+            }
+            | Self::PlaylistEntryLocations {
                 playlist_id, query, ..
             } => {
-                stamp =
-                    Self::playlist_entry_locations_stamp(*playlist_id, query.is_some(), revisions)
-                        .revisions;
+                return Self::playlist_entry_locations_stamp(
+                    *playlist_id,
+                    query.is_some(),
+                    revisions,
+                );
             }
             Self::PlaylistEntry { .. } => stamp.playlist_entries = revisions.playlist_entries,
             Self::QueuePage { query, .. }
@@ -423,8 +429,6 @@ impl Query {
                 | Self::DirectoryPage { .. }
                 | Self::OtherTracksPage { .. }
                 | Self::LibraryRootPage { .. }
-                | Self::PlaylistEntries { .. }
-                | Self::PlaylistEntryBatch { .. }
                 | Self::QueuePage { limit: 1.., .. }
                 | Self::QueueBatch { .. }
                 | Self::DuplicateMembers { .. }
@@ -462,8 +466,8 @@ impl Query {
         }
     }
 
-    /// `PlaylistEntryLocations` stamp: selection depends on filter presence,
-    /// not text or entry ids, so revision checks need no query value.
+    /// Identity pages and locations share entry coordinates; filtered queries
+    /// additionally depend on playlist metadata, while unfiltered ones do not.
     pub fn playlist_entry_locations_stamp(
         playlist_id: i64,
         filtered: bool,
@@ -500,6 +504,7 @@ impl Query {
             | Self::DirectoryPage { query, .. }
             | Self::PlaylistSummaries { query, .. }
             | Self::PlaylistEntries { query, .. }
+            | Self::PlaylistIdentityPage { query, .. }
             | Self::PlaylistEntryLocations { query, .. }
             | Self::TrackBatch { query, .. }
             | Self::PlaylistSummaryBatch { query, .. }
@@ -564,6 +569,9 @@ impl Query {
             Self::PlaylistEntries {
                 playlist_id, query, ..
             } => QueryIdentity::PlaylistEntries(*playlist_id, query),
+            Self::PlaylistIdentityPage {
+                playlist_id, query, ..
+            } => QueryIdentity::PlaylistIdentityPage(*playlist_id, query),
             Self::PlaylistEntryLocations {
                 playlist_id,
                 entry_ids,
@@ -775,6 +783,12 @@ mod tests {
                 expected: None,
             },
             Query::PlaylistEntry { entry_id: 1 },
+            Query::PlaylistIdentityPage {
+                playlist_id: 7,
+                query: None,
+                offset: 0,
+                limit: 2,
+            },
             Query::PlaylistEntryLocations {
                 playlist_id: 7,
                 query: None,

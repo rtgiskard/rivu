@@ -807,10 +807,17 @@ fn scalar_totals_follow_metadata_membership_and_playlist_lifetime_revisions() {
             offset: 0,
             limit: 0,
         },
+        Query::PlaylistIdentityPage {
+            playlist_id: 1,
+            query: Some("scalar needle".into()),
+            offset: 0,
+            limit: 0,
+        },
     ];
     let total = |response: QueryResponse| match response.result.unwrap() {
         ViewResponse::QueuePage(page) => page.total,
         ViewResponse::PlaylistEntries(page) => page.total,
+        ViewResponse::PlaylistIdentityPage(page) => page.total,
         other => panic!("unexpected response: {other:?}"),
     };
     for query in &queries {
@@ -834,10 +841,12 @@ fn scalar_totals_follow_metadata_membership_and_playlist_lifetime_revisions() {
     core.publish();
     assert_eq!(total(reader.read(queries[0].clone())), 3);
     assert_eq!(total(reader.read(queries[1].clone())), 2);
+    assert_eq!(total(reader.read(queries[2].clone())), 2);
     core.command(Command::DeletePlaylist { playlist_id: 1 })
         .unwrap();
     core.publish();
     assert!(reader.read(queries[1].clone()).result.is_err());
+    assert!(reader.read(queries[2].clone()).result.is_err());
 }
 
 #[test]
