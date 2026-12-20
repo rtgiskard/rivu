@@ -690,6 +690,95 @@ fn equalizer_preset_import_bounds_bytes_and_rejects_non_regular_inputs() {
 }
 
 #[test]
+fn preset_import_checks_conflicts_then_payload_then_name_without_committing() {
+    let (directory, mut core) = fixture();
+    let path = directory.path().join("invalid.json");
+    let before = core.preferences.settings().clone();
+    let invalid = rivu_dsp::equalizer::config::EqualizerConfig {
+        preamp_db: 25.0,
+        ..Default::default()
+    };
+    std::fs::write(&path, serde_json::to_vec(&invalid).unwrap()).unwrap();
+    let import = |overwrite| EqualizerEdit::ImportPreset {
+        path: path.clone(),
+        name: " ".into(),
+        overwrite,
+    };
+    assert_eq!(
+        core.edit_current_eq(import(true)).unwrap_err().to_string(),
+        "Unknown equalizer preset"
+    );
+    assert_eq!(
+        core.edit_current_eq(import(false)).unwrap_err().to_string(),
+        invalid.validate().unwrap_err().to_string()
+    );
+    std::fs::write(&path, serde_json::to_vec(&before.equalizer).unwrap()).unwrap();
+    assert_eq!(
+        core.edit_current_eq(import(false)).unwrap_err().to_string(),
+        "preset names must contain 1..128 bytes"
+    );
+    assert_eq!(core.preferences.settings(), &before);
+}
+
+#[test]
+fn equalizer_preset_limit_accepts_sixty_fourth_and_only_allows_existing_overwrite() {
+    let (_directory, mut core, _commands) = recording_fixture();
+    let mut config = core.preferences.checkpoint();
+    config.equalizer_presets = (0..63)
+        .map(|index| rivu_format::config::EqualizerPreset {
+            name: format!("Test preset {index}"),
+            config: config.equalizer.clone(),
+        })
+        .collect();
+    core.preferences
+        .accept(core.preferences.validate_settings(config).unwrap());
+    core.edit_current_eq(EqualizerEdit::SavePreset {
+        name: "Test preset 63".into(),
+        overwrite: false,
+    })
+    .unwrap();
+    let before = SettingsSnapshot::capture(&core);
+    assert!(
+        core.edit_current_eq(EqualizerEdit::SavePreset {
+            name: "Test preset 64".into(),
+            overwrite: false,
+        })
+        .is_err()
+    );
+    before.assert_unchanged(&core);
+    core.edit_current_eq(EqualizerEdit::PreampDb(-4.0)).unwrap();
+    core.edit_current_eq(EqualizerEdit::SavePreset {
+        name: "Test preset 63".into(),
+        overwrite: true,
+    })
+    .unwrap();
+    let presets = &core.preferences.settings().equalizer_presets;
+    assert_eq!(presets.len(), 64);
+    assert_eq!(presets[63].config.preamp_db, -4.0);
+}
+
+#[test]
+fn preset_save_preserves_live_controls() {
+    let (_directory, mut core, _commands) = recording_fixture();
+    core.preferences.set_volume(0.37);
+    core.preferences.set_shuffle(true);
+    core.preferences.set_repeat(RepeatMode::One);
+    core.preferences.select_device(Some("live-device".into()));
+    core.edit_current_eq(EqualizerEdit::SavePreset {
+        name: "Live controls".into(),
+        overwrite: false,
+    })
+    .unwrap();
+    assert_eq!(core.preferences.live().volume, 0.37);
+    assert!(core.preferences.live().shuffle);
+    assert_eq!(core.preferences.live().repeat, RepeatMode::One);
+    assert_eq!(
+        core.preferences.live().output_device.as_deref(),
+        Some("live-device")
+    );
+}
+
+#[test]
 fn equalizer_preset_export_publishes_complete_json_without_clobbering() {
     let (directory, mut core) = fixture();
     core.edit_current_eq(EqualizerEdit::PreampDb(-4.0)).unwrap();

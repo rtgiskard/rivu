@@ -1,5 +1,15 @@
 use super::*;
 
+fn read_preset(path: &Path) -> Result<rivu_dsp::equalizer::config::EqualizerConfig> {
+    use std::io::Read;
+    let (file, metadata) = rivu_utils::regular_file::open_regular_file_with_metadata(path)?;
+    ensure!(metadata.len() <= 65536, "Preset exceeds 64 KiB");
+    let mut bytes = Vec::new();
+    file.take(65537).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= 65536, "Preset exceeds 64 KiB");
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
 impl Core {
     pub(in crate::core) fn processing_graph_edit(
         &mut self,
@@ -14,7 +24,7 @@ impl Core {
     }
 
     pub(super) fn commit_processing_config(&mut self, config: Config) -> Result<()> {
-        self.commit_validated_processing_config(config.into_validated()?)
+        self.commit_validated_processing_config(self.preferences.validate_settings(config)?)
     }
 
     fn commit_validated_processing_config(
@@ -48,6 +58,27 @@ impl Core {
             "Equalizer configuration changed; refresh before editing"
         );
         use EqualizerEdit::*;
+        if let ExportPreset { path, name } = edit {
+            use std::io::Write;
+            let preset = self
+                .preferences
+                .settings()
+                .equalizer_presets
+                .iter()
+                .find(|p| p.name == name)
+                .context("Unknown equalizer preset")?;
+            let bytes = serde_json::to_vec_pretty(&preset.config)?;
+            let parent = path
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+            temporary.write_all(&bytes)?;
+            temporary
+                .persist_noclobber(path)
+                .map_err(|error| error.error)?;
+            return Ok(());
+        }
         let mut config = self.preferences.checkpoint();
         let sample_rate = self.state.current_track.as_ref().and_then(|track| {
             let (rate, _) = self
@@ -57,28 +88,13 @@ impl Core {
             (rate > 0).then_some(rate)
         });
         if let Some(edit) = edit.apply_config(&mut config.equalizer, sample_rate)? {
-            match edit {
-                SavePreset { name, overwrite } => {
-                    let existing = config.equalizer_presets.iter_mut().find(|p| p.name == name);
-                    ensure!(
-                        existing.is_some() == overwrite,
-                        if overwrite {
-                            "Unknown equalizer preset"
-                        } else {
-                            "Equalizer preset already exists"
-                        }
-                    );
-                    if let Some(preset) = existing {
-                        preset.config = config.equalizer.clone();
-                    } else {
-                        config
-                            .equalizer_presets
-                            .push(rivu_format::config::EqualizerPreset {
-                                name,
-                                config: config.equalizer.clone(),
-                            });
-                    }
-                }
+            let (name, overwrite, path) = match edit {
+                SavePreset { name, overwrite } => (name, overwrite, None),
+                ImportPreset {
+                    name,
+                    overwrite,
+                    path,
+                } => (name, overwrite, Some(path)),
                 LoadPreset { name } => {
                     config.equalizer = config
                         .equalizer_presets
@@ -86,70 +102,45 @@ impl Core {
                         .find(|p| p.name == name)
                         .context("Unknown equalizer preset")?
                         .config
-                        .clone()
+                        .clone();
+                    return self.commit_processing_config(config);
                 }
                 DeletePreset { name } => {
-                    ensure!(
-                        config.equalizer_presets.iter().any(|p| p.name == name),
-                        "Unknown equalizer preset"
-                    );
-                    config.equalizer_presets.retain(|p| p.name != name);
-                }
-                ImportPreset {
-                    path,
-                    name,
-                    overwrite,
-                } => {
-                    let existing = config.equalizer_presets.iter_mut().find(|p| p.name == name);
-                    ensure!(
-                        existing.is_some() == overwrite,
-                        if overwrite {
-                            "Unknown equalizer preset"
-                        } else {
-                            "Equalizer preset already exists"
-                        }
-                    );
-                    use std::io::Read;
-                    let (file, metadata) =
-                        rivu_utils::regular_file::open_regular_file_with_metadata(&path)?;
-                    ensure!(metadata.len() <= 65536, "Preset exceeds 64 KiB");
-                    let mut bytes = Vec::new();
-                    file.take(65537).read_to_end(&mut bytes)?;
-                    ensure!(bytes.len() <= 65536, "Preset exceeds 64 KiB");
-                    let value: rivu_dsp::equalizer::config::EqualizerConfig =
-                        serde_json::from_slice(&bytes)?;
-                    value.validate()?;
-                    if let Some(preset) = existing {
-                        preset.config = value;
-                    } else {
-                        config
-                            .equalizer_presets
-                            .push(rivu_format::config::EqualizerPreset {
-                                name,
-                                config: value,
-                            });
-                    }
-                }
-                ExportPreset { path, name } => {
-                    let preset = config
+                    let index = config
                         .equalizer_presets
                         .iter()
-                        .find(|p| p.name == name)
+                        .position(|p| p.name == name)
                         .context("Unknown equalizer preset")?;
-                    use std::io::Write;
-                    let bytes = serde_json::to_vec_pretty(&preset.config)?;
-                    let parent = path
-                        .parent()
-                        .filter(|parent| !parent.as_os_str().is_empty())
-                        .unwrap_or_else(|| Path::new("."));
-                    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
-                    temporary.write_all(&bytes)?;
-                    temporary
-                        .persist_noclobber(&path)
-                        .map_err(|error| error.error)?;
-                    return Ok(());
+                    config.equalizer_presets.remove(index);
+                    return self.commit_processing_config(config);
                 }
-                _ => unreachable!("parameter edits are handled by apply_config"),
+                _ => unreachable!("only preset mutations reach the owner"),
+            };
+            let existing = config.equalizer_presets.iter_mut().find(|p| p.name == name);
+            ensure!(
+                existing.is_some() == overwrite,
+                if overwrite {
+                    "Unknown equalizer preset"
+                } else {
+                    "Equalizer preset already exists"
+                }
+            );
+            let value = if let Some(path) = path {
+                let value = read_preset(&path)?;
+                value.validate()?;
+                value
+            } else {
+                config.equalizer.clone()
+            };
+            if let Some(preset) = existing {
+                preset.config = value;
+            } else {
+                config
+                    .equalizer_presets
+                    .push(rivu_format::config::EqualizerPreset {
+                        name,
+                        config: value,
+                    });
             }
         }
         self.commit_processing_config(config)
