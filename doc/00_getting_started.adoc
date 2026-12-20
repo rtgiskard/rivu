@@ -81,13 +81,15 @@ Unsupported formats or migration failure stop startup without resetting data.
 [[build-and-install]]
 == Build and install
 
-=== Prebuilt Linux x86_64 binaries
+=== Prebuilt Linux binaries
 
-Download `rivu-linux-x86_64.tar.zst` and its SHA-256 checksum from
-https://github.com/rtgiskard/rivu/releases[GitHub Releases].
-Built on Arch Linux, these binaries require an *x86-64-v3-capable CPU*
-and matching shared libraries. The archive's `build-info.txt` records the build
-environment and shared-library dependencies.
+Download the archive for your architecture and its `.sha256` file from
+https://github.com/rtgiskard/rivu/releases[GitHub Releases]:
+
+* `rivu-linux-x86_64.tar.zst`: built on Arch Linux; requires an *x86-64-v3-capable CPU*.
+* `rivu-linux-aarch64.tar.zst`: built on Fedora 45 for 64-bit ARM.
+
+Both builds require compatible shared libraries. Check `build-info.txt` in the archive.
 
 Verify and extract with GNU tar and zstd:
 

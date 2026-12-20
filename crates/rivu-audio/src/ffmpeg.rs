@@ -358,15 +358,13 @@ pub(super) fn availability() -> FfmpegStatus {
     }
 }
 fn error_text(rt: &Runtime, code: c_int, operation: &str) -> anyhow::Error {
-    let mut buf = [0i8; 256];
-    let text = unsafe { (rt.f.strerror)(code, buf.as_mut_ptr(), buf.len()) };
+    let mut buf = [0u8; 256];
+    let text = unsafe { (rt.f.strerror)(code, buf.as_mut_ptr().cast::<c_char>(), buf.len()) };
     let detail = if text == 0 {
-        CStr::from_bytes_until_nul(unsafe {
-            std::slice::from_raw_parts(buf.as_ptr() as *const u8, buf.len())
-        })
-        .map(|v| v.to_string_lossy())
-        .unwrap_or_default()
-        .into_owned()
+        CStr::from_bytes_until_nul(&buf)
+            .map(|v| v.to_string_lossy())
+            .unwrap_or_default()
+            .into_owned()
     } else {
         format!("error {code}")
     };
@@ -1396,8 +1394,31 @@ mod tests {
         file.write_all(&data_len.to_le_bytes()).unwrap();
         file.write_all(&data).unwrap();
         file.write_all(&tail).unwrap();
-        let duration = |file: &tempfile::NamedTempFile| open_decoder(file).info.duration.unwrap();
-        assert_eq!(duration(&file), 0.5);
+        let rt = runtime().unwrap();
+        let input = Input::from_file(
+            file.path().to_owned(),
+            RegularFile::open(file.path()).unwrap(),
+            rt,
+        )
+        .unwrap();
+        let codec_id = unsafe { (*input.params).codec_id };
+        assert_eq!(
+            cstr(unsafe { (rt.f.codec_name)(codec_id) }),
+            "dsd_lsbf_planar"
+        );
+        let decoder_available = !unsafe { (rt.f.find_decoder)(codec_id) }.is_null();
+        let decoded = Decoder::from_input(input, Tags::default(), None);
+        if !decoder_available {
+            // Some FFmpeg builds provide the DSF demuxer but not this decoder.
+            let error = decoded.err().expect("DSF opened without its decoder");
+            assert!(error.is::<SourceFailure>());
+            assert_eq!(
+                error.root_cause().to_string(),
+                "FFmpeg decoder unavailable for dsd_lsbf_planar"
+            );
+            return;
+        }
+        assert_eq!(decoded.unwrap().info.duration, Some(0.5));
         // A count the data chunk cannot hold falls back to FFmpeg's estimate.
         std::os::unix::fs::FileExt::write_all_at(
             file.as_file(),
@@ -1405,7 +1426,7 @@ mod tests {
             64,
         )
         .unwrap();
-        assert!(duration(&file) < 1.0);
+        assert!(open_decoder(&file).info.duration.unwrap() < 1.0);
     }
 
     #[test]

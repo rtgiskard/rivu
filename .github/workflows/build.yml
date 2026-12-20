@@ -1,4 +1,4 @@
-name: Build and release Linux x86_64
+name: Build and release Linux
 
 on:
   push:
@@ -16,9 +16,8 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    permissions:
-      contents: write
+  build-x86_64-v3:
+    name: Build x86-64-v3 (archlinux)
     runs-on: ubuntu-24.04
     container: archlinux:base
     timeout-minutes: 60
@@ -34,7 +33,7 @@ jobs:
         run: |
           pacman -Syu --noconfirm --needed \
             rustup make cmake gcc binutils mold clang pkgconf libpipewire opus \
-            fontconfig libxkbcommon ffmpeg dbus git tar zstd github-cli ttf-nerd-fonts-symbols-mono \
+            fontconfig libxkbcommon ffmpeg dbus git tar zstd ttf-nerd-fonts-symbols-mono \
             python python-numpy python-scipy python-soundfile python-jsonschema
 
       - name: Check out source and tags
@@ -77,12 +76,109 @@ jobs:
             "$executable" --help
           done
 
-      - name: Publish GitHub Release
+      - name: Upload x86_64 release files
         if: github.event_name == 'push' && github.ref_type == 'tag'
+        uses: actions/upload-artifact@v7
+        with:
+          name: rivu-linux-x86_64-release
+          path: |
+            .cache/dist/rivu-linux-x86_64.tar.zst
+            .cache/dist/rivu-linux-x86_64.tar.zst.sha256
+          if-no-files-found: error
+
+  build-aarch64:
+    name: Build aarch64 (Fedora 45)
+    runs-on: ubuntu-24.04-arm
+    container: fedora:45
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash --noprofile --norc -euo pipefail {0}
+    env:
+      CARGO_HOME: ${{ github.workspace }}/.cache/cargo
+      RUSTUP_HOME: ${{ github.workspace }}/.cache/rustup
+    steps:
+      - name: Install build dependencies
+        run: |
+          dnf -y install \
+            rustup make cmake gcc gcc-c++ binutils clang clang-libs pkgconf-pkg-config \
+            pipewire-devel opus-devel fontconfig-devel libxkbcommon-devel ffmpeg-free-devel \
+            git tar zstd
+
+      - name: Check out source and tags
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up native Rust toolchain
+        run: |
+          test "$(uname -m)" = aarch64
+          rustup-init -y --default-toolchain none --no-modify-path
+          export PATH="$CARGO_HOME/bin:$PATH"
+          rustup show
+          printf '%s\n' "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+
+      - name: Test FFmpeg decoding and export
+        env:
+          RIVU_TEST_REQUIRE_FFMPEG_EXPORT: '1'
+        run: |
+          cargo test --locked -p rivu-audio --features ffmpeg ffmpeg::
+
+      - name: Build and package release binaries
+        run: make package
+
+      - name: Smoke test the archive
+        run: |
+          (cd .cache/dist && sha256sum --check rivu-linux-aarch64.tar.zst.sha256)
+          mkdir -p .cache/smoke
+          tar -C .cache/smoke --zstd -xf .cache/dist/rivu-linux-aarch64.tar.zst
+          for binary in rivu rivu-migrate; do
+            executable=".cache/smoke/rivu-linux-aarch64/bin/$binary"
+            "$executable" --version
+            "$executable" --help
+          done
+
+      - name: Upload ARM64 CI artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: rivu-linux-aarch64-fedora-45
+          path: |
+            .cache/dist/rivu-linux-aarch64.tar.zst
+            .cache/dist/rivu-linux-aarch64.tar.zst.sha256
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [build-x86_64-v3, build-aarch64]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download x86_64 release files
+        uses: actions/download-artifact@v8
+        with:
+          name: rivu-linux-x86_64-release
+          path: .cache/dist
+
+      - name: Download ARM64 release files
+        uses: actions/download-artifact@v8
+        with:
+          name: rivu-linux-aarch64-fedora-45
+          path: .cache/dist
+
+      - name: Verify release checksums
+        working-directory: .cache/dist
+        run: |
+          sha256sum --check rivu-linux-x86_64.tar.zst.sha256 rivu-linux-aarch64.tar.zst.sha256
+
+      - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" \
             .cache/dist/rivu-linux-x86_64.tar.zst \
             .cache/dist/rivu-linux-x86_64.tar.zst.sha256 \
+            .cache/dist/rivu-linux-aarch64.tar.zst \
+            .cache/dist/rivu-linux-aarch64.tar.zst.sha256 \
             --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
