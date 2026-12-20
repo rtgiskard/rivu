@@ -340,7 +340,7 @@ impl Metadata {
             }
             match event {
                 InputEvent::Submit => this.submit_field(field, cx),
-                InputEvent::Changed { user: true, .. } => {
+                event if event.is_user_change() => {
                     this.metadata.source.edited();
                     cx.notify();
                 }

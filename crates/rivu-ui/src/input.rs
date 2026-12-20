@@ -68,12 +68,26 @@ actions!(
 /// Notifications emitted by [`Input`] after editing or programmatic updates.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InputEvent {
-    /// `user` distinguishes actual editing from [`Input::set_text`] updates.
-    /// `composing` marks tentative IME text; committing or cancelling emits
-    /// another change with `composing: false`, even when the value is unchanged.
-    Changed { user: bool, composing: bool },
+    /// A committed user edit, including same-text replacement.
+    Edited,
+    /// Tentative IME text is visible.
+    Preedit,
+    /// The text replaced by preedit was restored.
+    CompositionCancelled,
+    /// Programmatic replacement via [`Input::set_text`].
+    Updated,
     /// The user pressed Enter while this input was focused.
     Submit,
+}
+
+impl InputEvent {
+    /// Live text observers follow preedit and its cancellation as well as commits.
+    pub fn is_user_change(&self) -> bool {
+        matches!(
+            self,
+            Self::Edited | Self::Preedit | Self::CompositionCancelled
+        )
+    }
 }
 
 /// A focused, editable, single-line text field.
@@ -85,7 +99,7 @@ pub enum InputEvent {
 /// the current value, and one synthetic text run. Its character positions use
 /// Unicode scalar indices (matching the smallest selectable IME text unit),
 /// converted to UTF-8 only at the action boundary. Selection preserves marked
-/// text; committed replacement emits `Changed { user: true, composing: false }`.
+/// text; committed replacement emits [`InputEvent::Edited`].
 /// Disabled inputs expose their state but reject editing and focus actions.
 pub struct Input {
     focus_handle: FocusHandle,
@@ -252,12 +266,16 @@ impl Input {
         self.marked_range = None;
         self.last_layout = None;
         self.last_bounds = None;
-        cx.emit(InputEvent::Changed {
-            user: true,
-            composing: false,
-        });
+        cx.emit(InputEvent::CompositionCancelled);
         cx.notify();
         true
+    }
+
+    /// Text to persist or compare, excluding a pending IME replacement.
+    pub fn committed_text(&self) -> &str {
+        self.composition
+            .as_ref()
+            .map_or(&self.content, |saved| &saved.content)
     }
 
     /// Returns the current value.
@@ -265,13 +283,35 @@ impl Input {
         &self.content
     }
 
-    /// Replaces the value and places the caret at its end.
-    pub fn set_text(&mut self, value: impl Into<SharedString>, cx: &mut Context<Self>) {
-        let value = value.into();
-        let value = match single_line_text(&value) {
+    /// Synchronize an authoritative value without replacing live IME text.
+    /// Cancellation restores this value; committing still uses the visible candidate.
+    pub fn sync_text(&mut self, value: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let value = Self::normalized(value.into());
+        if let Some(saved) = &mut self.composition {
+            if saved.content != value {
+                let end = value.len();
+                saved.content = value;
+                saved.selected_range = end..end;
+                saved.selection_reversed = false;
+            }
+        } else {
+            self.replace_value(value, cx);
+        }
+    }
+
+    fn normalized(value: SharedString) -> SharedString {
+        match single_line_text(&value) {
             Cow::Borrowed(_) => value,
             Cow::Owned(text) => text.into(),
-        };
+        }
+    }
+
+    /// Replaces the value and places the caret at its end.
+    pub fn set_text(&mut self, value: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.replace_value(Self::normalized(value.into()), cx);
+    }
+
+    fn replace_value(&mut self, value: SharedString, cx: &mut Context<Self>) {
         if self.content == value && !self.is_composing() {
             return;
         }
@@ -284,10 +324,7 @@ impl Input {
         self.scroll_offset = px(0.);
         self.last_layout = None;
         self.last_bounds = None;
-        cx.emit(InputEvent::Changed {
-            user: false,
-            composing: false,
-        });
+        cx.emit(InputEvent::Updated);
         cx.notify();
     }
 
@@ -559,10 +596,7 @@ impl Input {
         self.composition = None;
         self.last_layout = None;
         self.last_bounds = None;
-        cx.emit(InputEvent::Changed {
-            user: true,
-            composing: false,
-        });
+        cx.emit(InputEvent::Edited);
         cx.notify();
     }
 
@@ -751,10 +785,7 @@ impl EntityInputHandler for Input {
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         if self.marked_range.take().is_some() {
             self.composition = None;
-            cx.emit(InputEvent::Changed {
-                user: true,
-                composing: false,
-            });
+            cx.emit(InputEvent::Edited);
             cx.notify();
         }
     }
@@ -803,10 +834,7 @@ impl EntityInputHandler for Input {
         self.selection_reversed = false;
         self.last_layout = None;
         self.last_bounds = None;
-        cx.emit(InputEvent::Changed {
-            user: true,
-            composing: true,
-        });
+        cx.emit(InputEvent::Preedit);
         cx.notify();
     }
 

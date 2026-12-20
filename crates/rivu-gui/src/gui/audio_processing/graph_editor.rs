@@ -347,6 +347,11 @@ impl AudioProcessing {
                 while self.graph_editor.redo.len() > HISTORY_LIMIT {
                     self.graph_editor.redo.pop_front();
                 }
+                for field in self.fields.values_mut() {
+                    if field.preedit_revision == Some(revision - 1) {
+                        field.preedit_revision = Some(revision);
+                    }
+                }
                 for stamp in self.graph_editor.draft_stamps.values_mut() {
                     if stamp.revision + 1 == revision {
                         stamp.revision = revision;
@@ -358,7 +363,7 @@ impl AudioProcessing {
                         &submitted,
                         self.fields
                             .get(&submitted.key)
-                            .map(|field| field.input.read(cx).text()),
+                            .map(|field| field.input.read(cx).committed_text()),
                     ) && let Some(field) = self.fields.get_mut(&submitted.key)
                     {
                         field.dirty = false;
@@ -471,7 +476,7 @@ impl AudioProcessing {
                     &submitted,
                     self.fields
                         .get(&submitted.key)
-                        .map(|field| field.input.read(cx).text()),
+                        .map(|field| field.input.read(cx).committed_text()),
                 ) {
                     self.graph_editor
                         .field_errors

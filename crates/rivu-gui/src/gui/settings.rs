@@ -171,10 +171,7 @@ macro_rules! input_fields {
                             config.volume = self.number::<f32>(field, cx)? / 100.;
                         }
                     };
-                    (font) => {{
-                        let font = self.inputs[&field].read(cx).text().trim();
-                        config.ui_font = if font.is_empty() { "monospace" } else { font }.to_owned();
-                    }};
+                    (font) => { self.read_font(config, cx) };
                     (layout) => {
                         if field == self.spectrum_layout_field() {
                             config.spectrum_bar_layout = self.parse_spectrum_layout(cx)?;
@@ -711,9 +708,10 @@ pub(super) enum SettingsEvent {
 impl EventEmitter<SettingsEvent> for Settings {}
 
 #[derive(Default)]
-struct NumericInput {
+struct FieldEdit {
     // Only genuine edits detach the displayed text from the precise draft.
     displayed: SharedString,
+    rebase_on_cancel: bool,
     edited: bool,
     revision: u64,
 }
@@ -757,7 +755,7 @@ pub(super) struct Settings {
     _subscriptions: Vec<Subscription>,
     model: SettingsModel,
     inputs: HashMap<Field, Entity<Input>>,
-    numeric_inputs: HashMap<Field, NumericInput>,
+    edits: HashMap<Field, FieldEdit>,
     layout_revision: u64,
     layout_switch_error: Option<String>,
     initialized: bool,
@@ -801,7 +799,7 @@ impl Settings {
             )
         });
         let artwork_cache_subscription = cx.subscribe(&artwork_cache_age, |this, _, event, cx| {
-            if matches!(event, InputEvent::Changed { .. }) {
+            if !matches!(event, InputEvent::Submit) {
                 this.artwork_cache_age_revision = this.artwork_cache_age_revision.wrapping_add(1);
                 this.artwork_cache_report = None;
                 this.artwork_cache_error = None;
@@ -835,7 +833,7 @@ impl Settings {
             _subscriptions: vec![artwork_cache_subscription],
             model: SettingsModel::new(&config),
             inputs: HashMap::new(),
-            numeric_inputs: HashMap::new(),
+            edits: HashMap::new(),
             layout_revision: 0,
             layout_switch_error: None,
             initialized: false,
@@ -1166,7 +1164,7 @@ impl Settings {
         // Even a switch away and back to identical text is newer than an Apply
         // snapshot. Fence both editors before initializing the new active value.
         for field in [Field::SpectrumAutoWidth, Field::SpectrumFixedCount] {
-            let state = self.numeric_inputs.entry(field).or_default();
+            let state = self.edits.entry(field).or_default();
             state.revision = state.revision.wrapping_add(1);
         }
         self.layout_revision = self.layout_revision.wrapping_add(1);
@@ -1252,17 +1250,23 @@ impl Settings {
         self.inputs[&field].read(cx).text().to_owned()
     }
 
-    fn numeric_revision(&self, field: Field) -> u64 {
-        self.numeric_inputs
-            .get(&field)
-            .map_or(0, |input| input.revision)
+    fn read_font(&self, config: &mut Config, cx: &App) {
+        // Preserve the original family name if single-line display normalized it.
+        if self.edits.get(&Field::Font).is_some_and(|edit| edit.edited) {
+            let font = self.inputs[&Field::Font].read(cx).committed_text().trim();
+            config.ui_font = if font.is_empty() { "monospace" } else { font }.to_owned();
+        }
+    }
+
+    fn input_revision(&self, field: Field) -> u64 {
+        self.edits.get(&field).map_or(0, |edit| edit.revision)
     }
 
     fn numeric_untouched(&self, field: Field, cx: &App) -> bool {
         // Rounding belongs only to presentation. Parsing an untouched editor
         // must not feed that lossy presentation back into the config.
-        self.numeric_inputs.get(&field).is_some_and(|state| {
-            !state.edited && self.inputs[&field].read(cx).text() == &*state.displayed
+        self.edits.get(&field).is_some_and(|state| {
+            !state.edited && self.inputs[&field].read(cx).committed_text() == &*state.displayed
         })
     }
 
@@ -1310,9 +1314,8 @@ impl Settings {
             })
             .into();
         self.set_value(field, text.clone(), cx);
-        let state = self.numeric_inputs.entry(field).or_default();
+        let state = self.edits.entry(field).or_default();
         state.displayed = text;
-        state.edited = false;
     }
 
     fn number<T: FromStr>(&self, field: Field, cx: &App) -> Result<T>
@@ -1321,7 +1324,7 @@ impl Settings {
     {
         self.inputs[&field]
             .read(cx)
-            .text()
+            .committed_text()
             .trim()
             .parse()
             .map_err(|error| {
@@ -1338,7 +1341,7 @@ impl Settings {
         T::Err: std::fmt::Display,
     {
         let input = self.inputs[&field].read(cx);
-        let value = input.text();
+        let value = input.committed_text();
         if value.trim().is_empty() {
             Ok(None)
         } else {
@@ -1353,6 +1356,10 @@ impl Settings {
     }
 
     fn set_value(&mut self, field: Field, value: impl Into<SharedString>, cx: &mut App) {
+        if let Some(edit) = self.edits.get_mut(&field) {
+            edit.edited = false;
+            edit.rebase_on_cancel = false;
+        }
         self.inputs[&field].update(cx, |input, cx| input.set_text(value.into(), cx));
     }
 
@@ -1371,17 +1378,36 @@ impl Settings {
 
     fn fill_unchanged(&mut self, unchanged: Option<&HashMap<Field, SubmittedInput>>, cx: &mut App) {
         for &field in Field::ALL {
-            if unchanged.is_none_or(|inputs| inputs.contains_key(&field)) {
-                self.fill_field(field, cx);
+            if let Some(inputs) = unchanged {
+                if !inputs.contains_key(&field) {
+                    continue;
+                }
+                if self.inputs[&field].read(cx).is_composing() {
+                    // Keep the live candidate; cancellation must restore the new baseline.
+                    self.edits.entry(field).or_default().rebase_on_cancel = true;
+                    continue;
+                }
             }
+            if unchanged.is_some()
+                && field == Field::Font
+                && self.dropdown_anchor == Measured::SettingsFont
+            {
+                self.dropdown.close();
+            }
+            self.fill_field(field, cx);
         }
         self.sync_field_enabled(cx);
     }
-
     fn parse(&self, cx: &App) -> Result<Config> {
         let mut config = self.model.draft.clone();
         for &field in Field::ALL {
-            self.read_field(field, &mut config, cx)?;
+            if !self
+                .edits
+                .get(&field)
+                .is_some_and(|edit| edit.rebase_on_cancel)
+            {
+                self.read_field(field, &mut config, cx)?;
+            }
         }
         config.validate().map_err(|error| {
             let message = error.to_string();
@@ -1466,17 +1492,19 @@ impl Settings {
         for (&field, input) in &self.inputs {
             self._subscriptions
                 .push(cx.subscribe(input, move |this, _, event, cx| {
-                    // Programmatic rebase/reset events must not become user edits.
-                    if matches!(event, InputEvent::Changed { user: true, .. }) {
+                    if matches!(event, InputEvent::CompositionCancelled)
+                        && this
+                            .edits
+                            .get(&field)
+                            .is_some_and(|edit| edit.rebase_on_cancel)
+                    {
+                        this.fill_field(field, cx);
+                    }
+                    if matches!(event, InputEvent::Edited) {
                         if matches!(field, Field::SpectrumAutoWidth | Field::SpectrumFixedCount) {
                             this.layout_switch_error = None;
                         }
-                        if field.precision().is_some() {
-                            let state = this.numeric_inputs.entry(field).or_default();
-                            state.edited = true;
-                            // Same-text replacement is intentional and survives Apply.
-                            state.revision = state.revision.wrapping_add(1);
-                        }
+                        this.mark_edit(field);
                         this.model.edited();
                         this.sync_field_enabled(cx);
                         cx.notify();
@@ -1494,7 +1522,7 @@ impl Settings {
                     }
                     return;
                 }
-                if matches!(event, InputEvent::Changed { user: true, .. }) && this.active {
+                if event.is_user_change() && this.active {
                     this.open_font_dropdown(true, cx);
                     cx.notify();
                 }
@@ -1780,8 +1808,8 @@ impl Settings {
                     (
                         field,
                         SubmittedInput {
-                            text: input.read(cx).text().to_owned(),
-                            revision: self.numeric_revision(field),
+                            text: input.read(cx).committed_text().to_owned(),
+                            revision: self.input_revision(field),
                         },
                     )
                 })
@@ -1813,8 +1841,8 @@ impl Settings {
                 let mut unchanged = submission.inputs;
                 let submitted_count = unchanged.len();
                 unchanged.retain(|field, submitted| {
-                    self.inputs[field].read(cx).text() == submitted.text
-                        && self.numeric_revision(*field) == submitted.revision
+                    self.inputs[field].read(cx).committed_text() == submitted.text
+                        && self.input_revision(*field) == submitted.revision
                 });
                 self.fill_unchanged(Some(&unchanged), cx);
                 if unchanged.len() != submitted_count {
@@ -1826,10 +1854,15 @@ impl Settings {
         cx.notify();
     }
 
+    fn mark_edit(&mut self, field: Field) {
+        let edit = self.edits.entry(field).or_default();
+        edit.edited = true;
+        edit.rebase_on_cancel = false;
+        edit.revision = edit.revision.wrapping_add(1);
+    }
+
     fn select_font(&mut self, value: String, cx: &mut Context<Self>) {
-        // Programmatic selection emits Changed with `user: false`; the font
-        // subscription only opens autocomplete for genuine user edits.
-        self.model.draft.ui_font = value.clone();
+        self.mark_edit(Field::Font);
         self.inputs[&Field::Font].update(cx, |input, cx| input.set_text(value, cx));
     }
 

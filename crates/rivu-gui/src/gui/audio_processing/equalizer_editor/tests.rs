@@ -1335,7 +1335,7 @@ fn accepted_node_revision_rebases_latest_draft_but_external_revision_never_repla
             Some(2)
         );
     });
-    enter_number(cx, handle, &input, "3.4");
+    preedit(cx, handle, &input, "3.4");
     assert!(
         futures::executor::block_on(
             runtime
@@ -1353,6 +1353,14 @@ fn accepted_node_revision_rebases_latest_draft_but_external_revision_never_repla
     owner.update(cx, |owner, cx| {
         owner.reconcile(owner.context.snapshot(), cx)
     });
+    cx.update_window(handle, |_, window, cx| {
+        use gpui::EntityInputHandler as _;
+        input.update(cx, |input, cx| {
+            assert!(input.is_composing());
+            input.unmark_text(window, cx);
+        });
+    })
+    .unwrap();
     press(cx, handle, "enter");
     draw(cx, handle);
     assert!(owner.read_with(cx, |owner, _| owner.commands.is_empty()));
@@ -2257,6 +2265,92 @@ fn preset_keyboard_management_restores_origin_and_disabled_trigger_is_inert(
     draw(cx, handle);
     press(cx, handle, "enter");
     assert!(owner.read_with(cx, |owner, _| owner.preset_popup.is_none()));
+}
+
+fn preedit(cx: &mut TestAppContext, handle: AnyWindowHandle, input: &Entity<Input>, text: &str) {
+    use gpui::EntityInputHandler as _;
+    cx.update_window(handle, |_, window, cx| {
+        input.update(cx, |input, cx| {
+            input.focus_and_select_all(window, cx);
+            input.replace_and_mark_text_in_range(None, text, None, window, cx);
+        });
+    })
+    .unwrap();
+}
+
+#[gpui::test]
+fn cancelled_preedit_keeps_exact_q_and_same_text_commit_is_explicit(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+    let scene = queued_fixture(cx);
+    let key = EqField::Band(0, BandField::Q);
+    let input = field_input(cx, &scene.editor, &key);
+    let exact = "0.707106";
+    enter_number(cx, scene.handle, &input, exact);
+    press(cx, scene.handle, "enter");
+    preedit(cx, scene.handle, &input, "2");
+    acknowledge_front(cx, &scene.runtime, &scene.owner, true);
+    input.update(cx, |input, cx| {
+        assert_eq!(input.text(), "2");
+        assert!(input.dismiss_composition(cx));
+    });
+    press(cx, scene.handle, "enter");
+    assert!(
+        scene
+            .owner
+            .read_with(cx, |owner, _| owner.commands.is_empty())
+    );
+    scene.editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.config.bands[0].q, exact.parse::<f64>().unwrap())
+    });
+    let text = input.read_with(cx, |input, _| input.text().to_owned());
+    preedit(cx, scene.handle, &input, &text);
+    cx.update_window(scene.handle, |_, window, cx| {
+        input.update(cx, |input, cx| input.unmark_text(window, cx));
+    })
+    .unwrap();
+    press(cx, scene.handle, "enter");
+    assert_eq!(
+        scene.owner.read_with(cx, |owner, _| owner.commands.len()),
+        1
+    );
+}
+
+#[gpui::test]
+fn node_preedit_blocks_atomic_apply_without_creating_or_erasing_drafts(cx: &mut TestAppContext) {
+    let scene = fixture_with_owner(cx);
+    let editor = &scene.editor;
+    let owner = &scene.owner;
+    let id = select_node_target(cx, &scene.runtime, owner, editor);
+    let handle = scene.handle;
+    draw(cx, handle);
+    let key = EqField::Band(0, BandField::Q);
+    let input = field_input(cx, editor, &key);
+    let gain = field_input(cx, editor, &EqField::PreampDb);
+    enter_number(cx, handle, &gain, "2");
+    let original = input.read_with(cx, |input, _| input.text().to_owned());
+    preedit(cx, handle, &input, "3");
+    editor.update(cx, |editor, cx| {
+        editor.update_preview_field(&key, 4., cx);
+        editor.restore_preview_field(&key, cx);
+        assert_eq!(input.read(cx).text(), "3");
+    });
+    owner.update(cx, |owner, cx| {
+        assert_eq!(owner.node_equalizer_dirty_count_for(id, cx), 1);
+        owner.apply_graph_node(id, cx);
+        assert!(owner.commands.is_empty());
+    });
+    input.update(cx, |input, cx| assert!(input.dismiss_composition(cx)));
+    input.read_with(cx, |input, _| assert_eq!(input.text(), original));
+    preedit(cx, handle, &gain, "4");
+    gain.update(cx, |input, cx| assert!(input.dismiss_composition(cx)));
+    owner.update(cx, |owner, cx| {
+        assert_eq!(gain.read(cx).text(), "2");
+        assert_eq!(owner.node_equalizer_dirty_count_for(id, cx), 1);
+        owner.apply_graph_node(id, cx);
+        assert_eq!(owner.commands.len(), 1);
+    });
+    acknowledge_front(cx, &scene.runtime, owner, true);
+    editor.read_with(cx, |editor, _| assert_eq!(editor.config.preamp_db, 2.));
 }
 
 #[gpui::test]

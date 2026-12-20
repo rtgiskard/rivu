@@ -56,7 +56,7 @@ impl SearchField {
         });
         input.update(cx, |input, cx| input.set_trailing_text("—".into(), cx));
         let subscription = cx.subscribe(&input, |this, _, event, cx| match event {
-            InputEvent::Changed { user: true, .. } => this.edited(cx),
+            event if event.is_user_change() => this.edited(cx),
             InputEvent::Submit if this.timer.is_none() => cx.emit(SearchSubmitted),
             _ => {}
         });

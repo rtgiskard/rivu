@@ -143,7 +143,7 @@ impl crate::gui::WindowView {
             }
             match event {
                 InputEvent::Submit => this.submit_material_edit(cx),
-                InputEvent::Changed { user: true, .. } => {
+                event if event.is_user_change() => {
                     if let Some(edit) = this.shell.material_edit.as_mut() {
                         edit.error = None;
                     }

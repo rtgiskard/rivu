@@ -146,8 +146,7 @@ impl Playlists {
             cx.subscribe(&name_input, |this, _, event, cx| {
                 if matches!(event, InputEvent::Submit) {
                     this.submit_playlist_name(cx);
-                }
-                if matches!(event, InputEvent::Changed { .. }) {
+                } else {
                     if let Some(editor) = this.playlist_editor.as_mut() {
                         editor.error = None;
                     }

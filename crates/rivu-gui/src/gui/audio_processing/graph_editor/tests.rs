@@ -552,7 +552,7 @@ fn ordinary_ack_keeps_retyped_draft_and_ignores_programmatic_sync(cx: &mut TestA
         assert!(!this.fields[&key].dirty);
         assert_eq!(this.fields[&key].generation, generation);
     });
-    // Tentative IME text is a newer draft even when it equals the issued value.
+    // An ACK settles the issued edit without replacing even an identical candidate.
     replace_parameter_text(cx, &processing, handle, key, "7");
     let submitted = processing.update(cx, |this, cx| {
         this.apply_field(key, cx);
@@ -570,11 +570,16 @@ fn ordinary_ack_keeps_retyped_draft_and_ignores_programmatic_sync(cx: &mut TestA
     cx.run_until_parked();
     processing.update(cx, |this, cx| {
         this.finish_parameter_fields(submitted, cx);
-        assert!(this.fields[&key].dirty);
+        assert!(!this.fields[&key].dirty);
         assert!(this.fields[&key].input.read(cx).is_composing());
         this.apply_field(key, cx);
         assert!(this.commands.is_empty(), "preedit is not submitted");
+        this.field(key, "Threads", "8".into(), cx);
+        assert_eq!(input.read(cx).text(), "7");
+        this.retire_field_inputs(cx);
+        assert_eq!(input.read(cx).text(), "8");
     });
+    processing.read_with(cx, |this, _| assert!(!this.fields[&key].dirty));
 }
 
 #[gpui::test]

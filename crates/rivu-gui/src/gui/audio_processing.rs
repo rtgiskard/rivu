@@ -748,12 +748,14 @@ struct Field {
     generation: u64,
     // The draft generation owned by a queued or active command; Enter must not repeat it.
     submitted: Option<u64>,
+    preedit_revision: Option<u64>,
     native_epoch: Option<u64>,
     _subscription: Subscription,
 }
 
 impl Field {
     fn retire(&mut self, cx: &mut Context<AudioProcessing>) {
+        self.preedit_revision = None;
         if self.native_epoch.take().is_some() {
             self.input
                 .update(cx, |input, cx| input.set_enabled(false, cx));
@@ -1360,7 +1362,9 @@ impl AudioProcessing {
                 && submitted_text_current(
                     field.generation,
                     submitted.generation,
-                    submitted.key.value_text(field.input.read(cx).text()),
+                    submitted
+                        .key
+                        .value_text(field.input.read(cx).committed_text()),
                     &submitted.text,
                 )
             {
@@ -1368,7 +1372,7 @@ impl AudioProcessing {
                 let committed = field.committed.clone();
                 field
                     .input
-                    .update(cx, |input, cx| input.set_text(committed, cx));
+                    .update(cx, |input, cx| input.sync_text(committed, cx));
             }
         }
     }
@@ -1463,7 +1467,7 @@ impl AudioProcessing {
                 if !field.dirty {
                     field
                         .input
-                        .update(cx, |input, cx| input.set_text(value, cx));
+                        .update(cx, |input, cx| input.sync_text(value, cx));
                 }
             }
             return;
@@ -1478,6 +1482,7 @@ impl AudioProcessing {
                 dirty: false,
                 generation: 0,
                 submitted: None,
+                preedit_revision: None,
                 native_epoch: Some(self.input_epoch),
                 _subscription: subscription,
             },
@@ -1497,7 +1502,7 @@ impl AudioProcessing {
             }) {
                 return;
             }
-            if matches!(event, InputEvent::Changed { .. })
+            if !matches!(event, InputEvent::Submit)
                 && matches!(name, FieldKey::PresetName | FieldKey::PresetPath)
                 && let Some(popup) = &mut this.preset_popup
             {
@@ -1506,18 +1511,28 @@ impl AudioProcessing {
                 this.notify_preset_panel(panel, cx);
             }
             match event {
-                InputEvent::Changed { user: true, .. } => {
-                    this.mark_field_edited(name);
-                    if name == FieldKey::PresetName {
-                        this.notify_preset_labels(cx);
+                InputEvent::Submit => return this.apply_field(name, cx),
+                InputEvent::Edited => this.mark_field_edited(name),
+                InputEvent::Preedit if name.graph_node().is_some() => {
+                    // A later commit still belongs to the graph where composition began.
+                    if let Some(field) = this.fields.get_mut(&name) {
+                        field
+                            .preedit_revision
+                            .get_or_insert(this.state.system.config.processing_graph.revision);
                     }
-                    cx.notify();
                 }
-                InputEvent::Changed { user: false, .. } if name == FieldKey::PresetName => {
-                    this.notify_preset_labels(cx);
+                InputEvent::CompositionCancelled => {
+                    if let Some(field) = this.fields.get_mut(&name) {
+                        field.preedit_revision = None;
+                    }
                 }
-                InputEvent::Submit => this.apply_field(name, cx),
                 _ => {}
+            }
+            if name == FieldKey::PresetName {
+                this.notify_preset_labels(cx);
+            }
+            if event.is_user_change() {
+                cx.notify();
             }
         })
     }
@@ -3049,7 +3064,7 @@ impl AudioProcessing {
 
     fn apply_page_parameters(&mut self, cx: &mut Context<Self>) {
         if self.fields.iter().any(|(key, field)| {
-            field.dirty && self.page_parameter_key(*key) && field.input.read(cx).is_composing()
+            self.page_parameter_key(*key) && field.input.read(cx).is_composing()
         }) {
             return;
         }

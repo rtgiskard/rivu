@@ -734,7 +734,7 @@ impl EqualizerEditor {
                 if !field.dirty {
                     field
                         .input
-                        .update(cx, |input, cx| input.set_text(value, cx));
+                        .update(cx, |input, cx| input.sync_text(value, cx));
                 }
             }
             return;
@@ -767,7 +767,8 @@ impl EqualizerEditor {
         cx: &mut Context<Self>,
     ) -> Subscription {
         cx.subscribe(input, move |this, input, event, cx| {
-            if !this.field_input_enabled(&name)
+            if (!this.field_input_enabled(&name)
+                && !matches!(event, InputEvent::CompositionCancelled))
                 || !this
                     .fields
                     .get(&name)
@@ -776,13 +777,19 @@ impl EqualizerEditor {
                 return;
             }
             match event {
-                InputEvent::Changed { user: true, .. } => {
+                event if event.is_user_change() => {
                     if let Some(field) = this.fields.get_mut(&name) {
-                        if !field.dirty {
-                            field.draft_revision = Some(this.revision);
+                        if matches!(event, InputEvent::CompositionCancelled) {
+                            if !field.dirty {
+                                field.draft_revision = None;
+                            }
+                        } else {
+                            field.draft_revision.get_or_insert(this.revision);
+                            if matches!(event, InputEvent::Edited) {
+                                field.dirty = true;
+                                field.generation = field.generation.wrapping_add(1);
+                            }
                         }
-                        field.dirty = true;
-                        field.generation = field.generation.wrapping_add(1);
                     }
                     this.cancel_pointer(cx);
                     cx.notify();
@@ -1458,7 +1465,11 @@ impl EqualizerEditor {
     }
 
     fn update_preview_field(&self, key: &EqField, value: f64, cx: &mut Context<Self>) {
-        if let Some(field) = self.fields.get(key).filter(|field| !field.dirty) {
+        if let Some(field) = self
+            .fields
+            .get(key)
+            .filter(|field| !field.dirty && !field.input.read(cx).is_composing())
+        {
             let text = self.preview_number_text(key, value);
             if field.input.read(cx).text() != text {
                 field.input.update(cx, |input, cx| input.set_text(text, cx));
@@ -1467,7 +1478,10 @@ impl EqualizerEditor {
     }
 
     fn restore_preview_field(&self, key: &EqField, cx: &mut Context<Self>) {
-        if let Some(field) = self.fields.get(key).filter(|field| !field.dirty)
+        if let Some(field) = self
+            .fields
+            .get(key)
+            .filter(|field| !field.dirty && !field.input.read(cx).is_composing())
             && field.input.read(cx).text() != field.committed
         {
             field
@@ -3578,6 +3592,19 @@ impl AudioProcessing {
             })
     }
 
+    pub(super) fn node_equalizer_composing(&self, id: u64, cx: &App) -> bool {
+        self.equalizer_editors
+            .editors
+            .get(&EqTarget::Node(id))
+            .is_some_and(|editor| {
+                editor
+                    .read(cx)
+                    .fields
+                    .values()
+                    .any(|field| field.input.read(cx).is_composing())
+            })
+    }
+
     pub(super) fn prepare_node_equalizer_drafts(
         &self,
         id: u64,
@@ -3712,13 +3739,17 @@ impl AudioProcessing {
             if let Some(field) = editor.fields.get_mut(&submitted.key)
                 && field.identity == submitted.identity
                 && field.generation == submitted.generation
-                && field.input.read(cx).text().trim() == submitted.text
+                && field.input.read(cx).committed_text().trim() == submitted.text
             {
                 field.dirty = false;
-                field.draft_revision = None;
+                if !field.input.read(cx).is_composing() {
+                    field.draft_revision = None;
+                }
                 if !still_authoritative {
                     let text = field.committed.clone();
-                    field.input.update(cx, |input, cx| input.set_text(text, cx));
+                    field
+                        .input
+                        .update(cx, |input, cx| input.sync_text(text, cx));
                 }
                 cx.notify();
             }
@@ -3868,7 +3899,7 @@ impl AudioProcessing {
             if eligible {
                 editor.update(cx, |editor, _| {
                     for field in editor.fields.values_mut() {
-                        if field.dirty && field.draft_revision == Some(before.revision) {
+                        if field.draft_revision == Some(before.revision) {
                             field.draft_revision = Some(after.revision);
                         }
                     }

@@ -191,6 +191,92 @@ fn font_programmatic_fill_normalizes_line_separators_without_opening_candidates(
 }
 
 #[gpui::test]
+fn untouched_font_preserves_concurrent_change_and_explicit_edits_win(cx: &mut TestAppContext) {
+    let (_directory, _runtime, settings) = fixture(cx);
+    let window = open_window(cx, &settings);
+    settings.update(cx, |this, cx| {
+        let mut baseline = this.model.draft.clone();
+        baseline.ui_font = " Family\u{2028}Name ".into();
+        this.reset(&Arc::new(baseline), cx);
+        this.model.draft.ui_theme = Theme::TokyoNight;
+    });
+    let (patch, submission) = submit(&settings, cx);
+    let mut latest = Config {
+        ui_font: "Concurrent".into(),
+        ..Config::default()
+    };
+    patch.apply_to(&mut latest);
+    assert_eq!(latest.ui_font, "Concurrent");
+    assert_eq!(latest.ui_theme, Theme::TokyoNight);
+    edit_input(&settings, window, Field::Font, " Family Name ", cx);
+    settings.update(cx, |this, cx| {
+        this.complete_settings_apply(submission, Arc::new(latest), Ok(()), cx);
+        assert_eq!(this.parse(cx).unwrap().ui_font, "Family Name");
+        this.select_font(String::new(), cx);
+        assert_eq!(this.parse(cx).unwrap().ui_font, "monospace");
+    });
+}
+
+#[gpui::test]
+fn cancelled_preedit_preserves_original_values_and_follows_apply(cx: &mut TestAppContext) {
+    let (_directory, _runtime, settings) = fixture(cx);
+    let window = open_window(cx, &settings);
+    let start = |cx: &mut TestAppContext, field| {
+        cx.update_window(window.into(), |_, window, cx| {
+            let input = settings.read(cx).inputs[&field].clone();
+            input.update(cx, |input, cx| {
+                let end = input.text().encode_utf16().count();
+                input.replace_and_mark_text_in_range(Some(0..end), "候", Some(1..1), window, cx);
+            });
+        })
+        .unwrap();
+    };
+    let cancel = |cx: &mut TestAppContext, field| {
+        let input = settings.read_with(cx, |this, _| this.inputs[&field].clone());
+        input.update(cx, |input, cx| assert!(input.dismiss_composition(cx)));
+    };
+    let mut baseline = settings.read_with(cx, |this, _| this.model.draft.clone());
+    baseline.ui_font = "Family\u{2028}Name".into();
+    baseline.ui_scale = 1.234567;
+    let baseline = Arc::new(baseline);
+    for before_receipt in [true, false] {
+        settings.update(cx, |this, cx| this.reset(&baseline, cx));
+        for field in [Field::Font, Field::Scale] {
+            start(cx, field);
+            cancel(cx, field);
+        }
+        settings.read_with(cx, |this, cx| {
+            assert_eq!(this.parse(cx).unwrap(), *baseline)
+        });
+        let (patch, submission) = submit(&settings, cx);
+        let mut latest = baseline.as_ref().clone();
+        latest.ui_font = "monospace".into();
+        patch.apply_to(&mut latest);
+        assert_eq!(latest.ui_font, "monospace");
+        start(cx, Field::Font);
+        if before_receipt {
+            cancel(cx, Field::Font);
+        }
+        settings.update(cx, |this, cx| {
+            this.complete_settings_apply(submission, Arc::new(latest), Ok(()), cx)
+        });
+        if !before_receipt {
+            settings.read_with(cx, |this, cx| assert_eq!(this.value(Field::Font, cx), "候"));
+            cancel(cx, Field::Font);
+        }
+        settings.read_with(cx, |this, cx| {
+            assert_eq!(this.value(Field::Font, cx), "monospace");
+            assert_eq!(this.parse(cx).unwrap().ui_font, "monospace");
+            if !before_receipt {
+                assert_eq!(
+                    this.dropdown.item(0).unwrap().label,
+                    SharedString::from("monospace")
+                );
+            }
+        });
+    }
+}
+#[gpui::test]
 fn disabling_artwork_period_retains_editor_draft_and_reenables_editing(cx: &mut TestAppContext) {
     let (_directory, _runtime, settings) = fixture(cx);
     let window = open_window(cx, &settings);

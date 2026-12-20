@@ -6,7 +6,7 @@ use rivu_ui::{
     ChoiceItem, ChoicePopup, ChoiceSelect, ChoiceState, FocusScope, FormField, IconButton,
     IconButtonDensity, IconButtonGroup, IconButtonStyle, ProgressBar, Slider, SliderInput,
     SliderKey, VirtualList, button, checkbox, column, disabled_control,
-    input::{Input, InputEvent},
+    input::Input,
     input_aligned_control, list_row,
     loading::{LoadingRowLabels, LoadingText, paged_loading_row},
     row, row_tooltip,
@@ -122,7 +122,7 @@ impl Showcase {
             )
         });
         let input_subscription = cx.subscribe(&input, |this, _, event, cx| {
-            if matches!(event, InputEvent::Changed { user: true, .. }) {
+            if event.is_user_change() {
                 this.edits += 1;
                 cx.notify();
             }
@@ -602,7 +602,6 @@ fn main() {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
-    use gpui::InputEvent as _;
 
     #[test]
     fn keyboard_confirmation_keeps_the_showcase_dropdown_closed() {

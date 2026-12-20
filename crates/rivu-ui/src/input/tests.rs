@@ -277,6 +277,35 @@ fn cancelling_repeated_and_empty_preedit_restores_replaced_text_and_selection() 
 }
 
 #[test]
+fn cancelling_preedit_emits_a_non_edit_event() {
+    let mut cx = gpui::TestAppContext::single();
+    cx.update(crate::theme::init_test);
+    let (input, _, handle) = selection_fixture(&mut cx);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let _subscription = cx.update(|cx| {
+        let events = events.clone();
+        cx.subscribe(&input, move |_, event, _| {
+            events.borrow_mut().push(event.clone())
+        })
+    });
+    cx.update_window(handle, |_, window, cx| {
+        input.update(cx, |input, cx| {
+            input.replace_and_mark_text_in_range(None, "候", Some(1..1), window, cx);
+            assert!(input.dismiss_composition(cx));
+            assert_eq!(input.text(), "a中😀z");
+        });
+    })
+    .unwrap();
+    assert_eq!(
+        *events.borrow(),
+        vec![
+            super::InputEvent::Preedit,
+            super::InputEvent::CompositionCancelled,
+        ]
+    );
+}
+
+#[test]
 fn disabling_replacement_preedit_restores_committed_text_before_reenabling() {
     let mut cx = gpui::TestAppContext::single();
     cx.update(crate::theme::init_test);
@@ -286,13 +315,7 @@ fn disabling_replacement_preedit_restores_committed_text_before_reenabling() {
     let _subscription = cx.update(|cx| {
         let committed = committed.clone();
         cx.subscribe(&input, move |input, event, cx| {
-            if matches!(
-                event,
-                super::InputEvent::Changed {
-                    user: true,
-                    composing: false
-                }
-            ) {
+            if matches!(event, super::InputEvent::Edited) {
                 committed
                     .borrow_mut()
                     .push(input.read(cx).text().to_owned());
@@ -332,7 +355,7 @@ fn disabling_replacement_preedit_restores_committed_text_before_reenabling() {
         assert!(!input.dismiss_composition(cx));
         input.set_text("4", cx);
     });
-    assert_eq!(*committed.borrow(), vec!["4".to_owned()]);
+    assert!(committed.borrow().is_empty());
 }
 
 #[test]
@@ -370,31 +393,13 @@ fn unchanged_commits_notify_and_preedit_enter_never_submits() {
     assert_eq!(
         *edits.borrow(),
         vec![
-            super::InputEvent::Changed {
-                user: true,
-                composing: true
-            },
-            super::InputEvent::Changed {
-                user: true,
-                composing: false
-            },
+            super::InputEvent::Preedit,
+            super::InputEvent::Edited,
             super::InputEvent::Submit,
-            super::InputEvent::Changed {
-                user: true,
-                composing: true
-            },
-            super::InputEvent::Changed {
-                user: true,
-                composing: false
-            },
-            super::InputEvent::Changed {
-                user: true,
-                composing: true
-            },
-            super::InputEvent::Changed {
-                user: false,
-                composing: false
-            },
+            super::InputEvent::Preedit,
+            super::InputEvent::Edited,
+            super::InputEvent::Preedit,
+            super::InputEvent::Updated,
         ]
     );
 }
@@ -972,13 +977,7 @@ fn accessible_selection_and_replacement_use_the_user_edit_path() {
         });
     })
     .unwrap();
-    assert_eq!(
-        *edits.borrow(),
-        vec![super::InputEvent::Changed {
-            user: true,
-            composing: false
-        }]
-    );
+    assert_eq!(*edits.borrow(), vec![super::InputEvent::Edited]);
 }
 
 #[test]

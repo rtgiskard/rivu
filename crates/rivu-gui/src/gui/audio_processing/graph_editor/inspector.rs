@@ -182,7 +182,10 @@ impl AudioProcessing {
                 .draft_stamps
                 .entry(key)
                 .or_insert(DraftStamp {
-                    revision: self.state.system.config.processing_graph.revision,
+                    revision: field
+                        .preedit_revision
+                        .take()
+                        .unwrap_or(self.state.system.config.processing_graph.revision),
                     generation: 0,
                 });
             stamp.generation = self.graph_editor.draft_generation;
@@ -222,11 +225,19 @@ impl AudioProcessing {
             return;
         }
         self.reconcile(self.context.snapshot(), cx);
-        if keys.iter().any(|key| {
-            self.fields
-                .get(key)
-                .is_some_and(|field| field.input.read(cx).is_composing())
-        }) {
+        let composing = if include_equalizer {
+            // Node Apply is atomic, including fields with no committed draft yet.
+            self.fields.iter().any(|(key, field)| {
+                key.graph_node() == Some(id) && field.input.read(cx).is_composing()
+            }) || self.node_equalizer_composing(id, cx)
+        } else {
+            keys.iter().any(|key| {
+                self.fields
+                    .get(key)
+                    .is_some_and(|field| field.input.read(cx).is_composing())
+            })
+        };
+        if composing {
             return;
         }
         keys.sort();
@@ -331,7 +342,7 @@ impl AudioProcessing {
         }
     }
 
-    fn apply_graph_node(&mut self, id: u64, cx: &mut Context<Self>) {
+    pub(in super::super) fn apply_graph_node(&mut self, id: u64, cx: &mut Context<Self>) {
         let keys = self
             .fields
             .iter()
