@@ -164,3 +164,18 @@ covers rotation and animated covers across playback and visibility changes.
 Missing artwork uses the generated default cover; Track details keeps its full,
 static preview.
 
+[[lyrics-panel]]
+== Lyrics panel
+
+Add *Lyrics* from the panel catalog; it is not included in a built-in layout.
+A visible Lyrics panel first looks for a UTF-8 `.lrc` file next to the playing
+track (for example, `track.flac` uses `track.lrc`). If the sidecar cannot supply
+lyrics, the panel reads embedded text tags, such as ID3 `USLT`, Vorbis comments,
+or MP4 lyrics. Either source can use LRC timestamps; plain text is displayed
+without following playback. Binary ID3 `SYLT` frames are not read. Album-wide
+sidecars and embedded lyrics are not applied to CUE subtracks.
+
+Timed lyrics keep the current line centered, showing more surrounding lines in
+taller panels. Scroll to browse without moving playback, use *Return to current
+line* to resume following, or activate a timed line to seek to it.
+

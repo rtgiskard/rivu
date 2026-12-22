@@ -5,7 +5,7 @@ use super::visualization::full_waveform::FullWaveformRequest;
 pub(super) use super::{
     album_browser, animation_frames, appearance, artwork, artwork_panel, audio_processing,
     coordination, duplicates, feature, history, interaction, layout, library, list_interaction,
-    metadata, playback, playlists, queue, settings, shell, visualization, workspace,
+    lyrics, metadata, playback, playlists, queue, settings, shell, visualization, workspace,
 };
 pub(super) use crate::{frontend::FrontendHandle, projection::GuiSnapshot};
 pub(super) use futures::{StreamExt, channel::mpsc};
@@ -96,6 +96,8 @@ pub(crate) struct WindowView {
     pub(super) artwork_runtime: Entity<artwork_panel::ArtworkRuntime>,
     pub(super) atmosphere: Entity<appearance::ambient::Atmosphere>,
     pub(super) artwork_panels: HashMap<u64, Entity<artwork_panel::ArtworkPanel>>,
+    pub(super) lyrics: Entity<lyrics::Lyrics>,
+    pub(super) lyrics_views: HashMap<u64, Entity<lyrics::LyricsView>>,
     pub(super) album_browsers: HashMap<u64, Entity<album_browser::AlbumBrowser>>,
     pub(super) panel_views: HashMap<u64, Entity<shell::panels::PanelView>>,
     pub(super) queue_replace: Option<coordination::queue_replace::QueueReplacement>,
@@ -721,7 +723,9 @@ impl WindowView {
             duplicates: cx.new(|cx| duplicates::Duplicates::new(feature_context.clone(), cx)),
             audio_processing: cx
                 .new(|cx| audio_processing::AudioProcessing::new(feature_context.clone(), cx)),
-            playback: cx.new(|cx| playback::Playback::new(feature_context, cx)),
+            playback: cx.new(|cx| playback::Playback::new(feature_context.clone(), cx)),
+            lyrics: cx.new(|_| lyrics::Lyrics::new(feature_context)),
+            lyrics_views: HashMap::new(),
             manual_intents: coordination::manual_actions::ManualIntents::default(),
             shell: shell::WindowShell::new(cx),
             error,
@@ -967,6 +971,9 @@ impl WindowView {
             for view in self.panel_views.values() {
                 view.update(cx, |_, cx| cx.notify());
             }
+            for view in self.lyrics_views.values() {
+                view.update(cx, |_, cx| cx.notify());
+            }
         }
         if self
             .artwork_images
@@ -1090,6 +1097,25 @@ impl WindowView {
     pub(super) fn sync_analysis(&mut self, cx: &mut Context<Self>) {
         self.sync_artwork(cx);
         self.sync_waveform(cx);
+        self.sync_lyrics(cx);
+    }
+
+    fn sync_lyrics(&mut self, cx: &mut Context<Self>) {
+        let panels = &self.workspace.panels;
+        let present = panels.contains_kind("lyrics");
+        let visible = present
+            && self.window_visible
+            && !self.state.system.shutting_down
+            && panels.active_panels().any(|panel| panel.kind == "lyrics");
+        if visible || self.lyrics.read(cx).has_source() {
+            self.lyrics
+                .update(cx, |lyrics, cx| lyrics.sync(visible, &self.state, cx));
+        }
+        self.lyrics_views.retain(|id, _| {
+            panels
+                .panel(*id)
+                .is_some_and(|panel| panel.kind == "lyrics")
+        });
     }
 
     pub(super) fn sync_full_waveform_request(&mut self, cx: &App) {

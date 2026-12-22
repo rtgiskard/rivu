@@ -2,6 +2,33 @@ use super::*;
 use serde_json::{Value, json};
 
 #[test]
+fn lyrics_are_opt_in_and_can_be_docked_twice() {
+    for template in [
+        LayoutTemplate::Default,
+        LayoutTemplate::Album,
+        LayoutTemplate::Visual,
+    ] {
+        let layout = template.layout();
+        assert!(layout.panels().iter().all(|panel| panel.kind != "lyrics"));
+    }
+    let mut layout = empty();
+    let first = layout.add("lyrics", None);
+    let (layout, second) = layout
+        .with_docked_panel("lyrics", Some(group(&layout, first)), Edge::Right, None)
+        .unwrap();
+    assert_ne!(first, second);
+    assert_eq!(
+        layout
+            .active_panels()
+            .iter()
+            .filter(|panel| panel.kind == "lyrics")
+            .count(),
+        2
+    );
+    layout.validate().unwrap();
+}
+
+#[test]
 fn processing_reuses_activation_but_rejects_new_docking_without_mutation() {
     let mut layout = empty();
     let processing = layout.add("audio_processing", None);

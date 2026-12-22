@@ -153,6 +153,7 @@ impl WindowView {
                 panel_kind,
                 PanelKind::Metadata
                     | PanelKind::Artwork
+                    | PanelKind::Lyrics
                     | PanelKind::AudioProcessing
                     | PanelKind::AudioVisualizer
             ) {

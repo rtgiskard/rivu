@@ -1,8 +1,8 @@
 //! Cached panel instances observe their feature owner, never the window coordinator.
 use crate::gui::interaction::{Measured, MeasurementHandle, WindowGeometry};
 use crate::gui::{
-    WindowView, artwork_panel, history, layout, library, metadata, playback, playlists, queue,
-    scrolling,
+    WindowView, artwork_panel, history, layout, library, lyrics, metadata, playback, playlists,
+    queue, scrolling,
 };
 use gpui::{prelude::*, *};
 use std::{cell::RefCell, rc::Rc};
@@ -49,6 +49,7 @@ panel_kinds! {
     History => ("history", "shell-panel-history"),
     Metadata => ("metadata", "track-details"),
     Artwork => ("artwork", "shell-panel-artwork"),
+    Lyrics => ("lyrics", "shell-panel-lyrics"),
     AudioVisualizer => ("audio_visualizer", "shell-panel-audio-visualizer"),
     AudioProcessing => ("audio_processing", "shell-panel-audio-processing"),
 }
@@ -205,6 +206,17 @@ impl WindowView {
                                 cx,
                             )
                         })
+                    })
+                    .clone()
+                    .cached(StyleRefinement::default().size_full())
+                    .into_any_element();
+            }
+            PanelKind::Lyrics => {
+                return self
+                    .lyrics_views
+                    .entry(panel.id)
+                    .or_insert_with(|| {
+                        cx.new(|cx| lyrics::LyricsView::new(self.lyrics.clone(), cx))
                     })
                     .clone()
                     .cached(StyleRefinement::default().size_full())

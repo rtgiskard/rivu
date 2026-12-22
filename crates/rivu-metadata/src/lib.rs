@@ -341,6 +341,31 @@ fn recover_id3_text(tag: &mut lofty::id3::v2::Id3v2Tag, encoding: TagEncoding) -
     Ok(())
 }
 
+/// Read the first nonblank embedded lyric text, preferring the container's
+/// primary tag. The byte limit applies to decoded UTF-8; audio properties and
+/// artwork are not read. Unsupported containers return no lyrics.
+pub fn read_lyrics(file: &RegularFile, limit: usize) -> Result<Option<String>> {
+    configure_lofty(false);
+    let file = file.as_file();
+    let Some(kind) = detect(file)? else {
+        return Ok(None);
+    };
+    let parsed = read_with_encoding(file, kind, TagEncoding::Declared, false, false)?;
+    let mut oversized = false;
+    for tag in ordered_tags(&parsed) {
+        for key in [ItemKey::Lyrics, ItemKey::UnsyncLyrics] {
+            for text in text_values(tag, key).filter(|text| !text.is_empty()) {
+                if text.len() <= limit {
+                    return Ok(Some(text.to_owned()));
+                }
+                oversized = true;
+            }
+        }
+    }
+    anyhow::ensure!(!oversized, "embedded lyrics exceed the {limit}-byte limit");
+    Ok(None)
+}
+
 /// Offer front covers before other embedded pictures to `select`, returning the
 /// first accepted result. Empty pictures and pictures exceeding `limit` after
 /// parsing are skipped. Unsupported containers return no artwork.

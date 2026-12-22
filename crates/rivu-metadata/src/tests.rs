@@ -73,6 +73,38 @@ fn flac(comments: &[&str], picture: Option<&[u8]>) -> Vec<u8> {
 }
 
 #[test]
+fn embedded_lyrics_read_vorbis_comments_without_treating_other_tags_as_lyrics() {
+    let file = regular_file_with_bytes(&flac(
+        &[
+            "TITLE=Not lyrics",
+            "LYRICS=  ",
+            "UNSYNCEDLYRICS=  First line\n第二行  ",
+        ],
+        None,
+    ));
+    assert_eq!(
+        read_lyrics(&file, 128).unwrap().as_deref(),
+        Some("First line\n第二行")
+    );
+    assert!(read_lyrics(&file, 1).is_err());
+    let file = regular_file_with_bytes(&flac(&["TITLE=Not lyrics"], None));
+    assert!(read_lyrics(&file, 128).unwrap().is_none());
+}
+
+#[test]
+fn embedded_lyrics_read_id3_uslt_without_its_language_or_description() {
+    let frame = frame(
+        b"USLT",
+        "\u{3}engsource description\0[00:03.20]第一句\n[00:07.00]Second".as_bytes(),
+    );
+    let file = regular_file_with_bytes(&tagged_wav(&frame, false));
+    assert_eq!(
+        read_lyrics(&file, 128).unwrap().as_deref(),
+        Some("[00:03.20]第一句\n[00:07.00]Second")
+    );
+}
+
+#[test]
 fn summary_preserves_precision_first_value_and_positive_numbers() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("misleading.mp3");

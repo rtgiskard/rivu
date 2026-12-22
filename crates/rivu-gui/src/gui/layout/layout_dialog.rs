@@ -33,6 +33,8 @@ impl WindowView {
         if cancellation.docking {
             cx.stop_active_drag(window);
         }
+        // Panel IDs are local to a named layout, including duplicates.
+        self.lyrics_views.clear();
         self.apply_layout_change(cancellation, cx);
         self.invalidate_manual_intent(cx);
         self.shell.dismiss(shell::Surface::Layouts);

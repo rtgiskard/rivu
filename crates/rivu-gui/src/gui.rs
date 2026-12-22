@@ -14,6 +14,7 @@ mod interaction;
 mod layout;
 mod library;
 mod list_interaction;
+mod lyrics;
 mod metadata;
 mod occurrence_selection;
 mod paged;
