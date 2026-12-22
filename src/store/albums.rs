@@ -7,6 +7,7 @@ use rivu_protocol::model::{
     AlbumKey, AlbumSort, AlbumSummary, ArtworkSource, LibraryRow, MAX_QUERY_ROWS, Page,
 };
 use rusqlite::params;
+use std::path::Path;
 
 // Exact parent and effective title match the leading member-index expressions;
 // descendants and same-titled albums in other directories are separate ranges.
@@ -70,7 +71,10 @@ impl Store {
                 SELECT directory,title,track_count,artist FROM albums AS p
                 WHERE {filter} ORDER BY {order} LIMIT ?2 OFFSET ?3
              )
-             SELECT p.directory,p.title,p.track_count,p.artist,r.id,r.path,r.fingerprint
+             SELECT p.directory,p.title,p.track_count,p.artist,r.id,r.path,r.fingerprint,
+                 EXISTS(SELECT 1 FROM albums AS peer
+                        WHERE COALESCE(peer.artist,'Unknown artist')=COALESCE(p.artist,'Unknown artist')
+                          AND peer.title=p.title AND peer.artist IS p.artist AND peer.directory<>p.directory)
              FROM page AS p LEFT JOIN tracks AS r ON r.id=(
                 SELECT id FROM tracks INDEXED BY tracks_album_members
                 WHERE {DIRECTORY}=+p.directory AND {TITLE}=p.title ORDER BY {ORDER} LIMIT 1
@@ -79,11 +83,10 @@ impl Store {
         let mut rows =
             statement.query(params![query, limit.min(MAX_QUERY_ROWS) as i64, sql_offset])?;
         let mut summaries = Vec::with_capacity(limit.min(MAX_QUERY_ROWS).min(total - offset));
+        let mut duplicates = Vec::new();
         while let Some(row) = rows.next()? {
-            let key = AlbumKey {
-                directory: row.get::<_, String>(0)?.into(),
-                title: row.get(1)?,
-            };
+            let directory: String = row.get(0)?;
+            let title: String = row.get(1)?;
             let representative = ArtworkSource {
                 id: row
                     .get::<_, Option<i64>>(4)?
@@ -91,17 +94,89 @@ impl Store {
                 path: row.get::<_, String>(5)?.into(),
                 fingerprint: fingerprint_from_row(row, 6)?,
             };
+            let artist: Option<String> = row.get(3)?;
+            if row.get(7)? {
+                duplicates.push((summaries.len(), 0));
+            }
             summaries.push(AlbumSummary {
                 representative,
-                key,
+                key: AlbumKey {
+                    directory: directory.into(),
+                    title,
+                },
                 track_count: row.get::<_, i64>(2)? as usize,
-                artist: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                artist: artist.unwrap_or_default(),
+                source_label: None,
             });
+        }
+        if !duplicates.is_empty() {
+            self.label_album_sources(&mut summaries, &mut duplicates)?;
         }
         Ok(Page {
             total,
             rows: summaries,
         })
+    }
+
+    fn label_album_sources(
+        &self,
+        page: &mut [AlbumSummary],
+        duplicates: &mut [(usize, usize)],
+    ) -> Result<()> {
+        let group = |i: usize| (&page[i].key.title, &page[i].artist);
+        let suffix = |i: usize| page[i].key.directory.components().rev();
+        duplicates.sort_unstable_by(|&(a, _), &(b, _)| {
+            group(a)
+                .cmp(&group(b))
+                .then_with(|| suffix(a).cmp(suffix(b)))
+        });
+        let mut peers = self.conn.prepare_cached(
+            "SELECT directory FROM albums WHERE title=?1 AND artist IS ?2
+             AND COALESCE(artist,'Unknown artist')=COALESCE(?2,'Unknown artist')",
+        )?;
+        for entries in duplicates.chunk_by_mut(|a, b| group(a.0) == group(b.0)) {
+            let (title, artist) = group(entries[0].0);
+            let mut rows = peers.query(params![title, (!artist.is_empty()).then_some(artist)])?;
+            while let Some(row) = rows.next()? {
+                let path = Path::new(row.get_ref(0)?.as_str()?);
+                // In reverse-component order only the two neighboring page entries
+                // can gain a longer shared suffix. Stream off-page peers too.
+                let (left, right) = match entries
+                    .binary_search_by(|&(i, _)| suffix(i).cmp(path.components().rev()))
+                {
+                    Ok(i) => (i, i + 1),
+                    Err(i) => (i, i),
+                };
+                for index in [
+                    left.checked_sub(1),
+                    (right < entries.len()).then_some(right),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    let (i, shared) = &mut entries[index];
+                    let count = suffix(*i)
+                        .zip(path.components().rev())
+                        .take_while(|(a, b)| a == b)
+                        .count();
+                    *shared = (*shared).max(count);
+                }
+            }
+        }
+        for &(i, shared) in duplicates.iter() {
+            let directory = page[i]
+                .key
+                .directory
+                .to_str()
+                .context("Album directory is not UTF-8")?;
+            let label = directory
+                .rmatch_indices('/')
+                .nth(shared)
+                .and_then(|(pos, _)| directory.get(pos + 1..).filter(|s| !s.is_empty()))
+                .unwrap_or(directory);
+            page[i].source_label = Some(label.to_owned());
+        }
+        Ok(())
     }
 
     pub fn album_tracks_page(

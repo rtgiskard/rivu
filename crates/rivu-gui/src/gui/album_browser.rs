@@ -40,7 +40,8 @@ use rivu_ui::{
 mod model;
 use model::{AlbumModel, DataChange, Published, Request};
 
-const ALBUM_FADE_FRACTION: f32 = 0.4;
+const ALBUM_TITLE_LINE: f32 = 1.25;
+const ALBUM_ARTIST_LINE: f32 = 1.125;
 
 #[derive(Clone, Copy, PartialEq)]
 struct AlbumGridLayout {
@@ -56,15 +57,17 @@ impl AlbumGridLayout {
         let columns = ((width / rem) / 12.).floor().max(1.) as usize;
         let card_width = (width - rem * 0.5 * columns.saturating_sub(1) as f32) / columns as f32;
         let artwork_size = (card_width - rem).max(px(0.));
-        let metadata_lift = rem * 0.75 + artwork_size * (ALBUM_FADE_FRACTION - 0.25);
+        let typography_scale = typography_scale.max(1.);
+        let metadata_lift = rem * ((ALBUM_TITLE_LINE + ALBUM_ARTIST_LINE) * typography_scale + 0.5);
+        let metadata_lift = metadata_lift.min(artwork_size);
         Self {
             columns,
             artwork_size,
             metadata_lift,
             typography_scale,
-            // Cover, three metadata lines, card padding and the grid-row gap;
-            // metadata follows the fade's upper edge as its coverage increases.
-            row_height: artwork_size + rem * (5.125 + 3.625 * (typography_scale - 1.).max(0.))
+            // Two metadata lines overlap the square cover, with half a rem below.
+            row_height: artwork_size
+                + rem * (2. + (ALBUM_TITLE_LINE + ALBUM_ARTIST_LINE) * typography_scale)
                 - metadata_lift,
         }
     }
@@ -883,50 +886,59 @@ impl AlbumBrowser {
             Arc::new(gpui::ElementId::Path(Arc::from(key.directory.as_path()))),
             drag_label.clone(),
         );
-        let cover_fade = |color: gpui::Rgba| {
-            linear_gradient(
-                0.,
-                linear_color_stop(color, 0.),
-                linear_color_stop(color.alpha(0.), 1.),
-            )
-        };
+        let surface = crate::gui::appearance::material::surface(cx);
+        let count = self
+            .i18n
+            .format("gl-track-count", &[("count", album.track_count.into())]);
         let actions = row()
             .id(("album-actions", index))
             .absolute()
-            .right_2()
-            .bottom_2()
+            .right_3()
+            .bottom_3()
+            .max_w(relative(1.))
             .gap_0()
             .when(self.dismissed_actions.as_ref() == Some(&key), |view| {
                 view.invisible()
             })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| cx.stop_propagation())
-            .child(rivu_ui::hover_reveal(
-                ("album-action-reveal", index),
-                "album-card",
-                IconButtonGroup::new(IconButtonStyle::Bare, IconButtonDensity::Compact)
-                    .surface(crate::gui::appearance::material::surface(cx))
-                    .button(
-                        IconButton::new(("play-album", index), "", self.tr("gl-play-album")),
-                        cx,
-                        move |this, window, cx| {
-                            this.dismissed_actions = Some(play_key.clone());
-                            cx.notify();
-                            window.blur(cx);
-                            cx.emit(AlbumPlayRequest(play_key.as_ref().clone()));
-                        },
-                    )
-                    .button(
-                        IconButton::new(("enqueue-album", index), "󰐕", self.tr("gl-enqueue-album")),
-                        cx,
-                        move |this, window, cx| {
-                            this.dismissed_actions = Some(enqueue_key.clone());
-                            cx.notify();
-                            window.blur(cx);
-                            this.append_album(enqueue_key.as_ref().clone(), revision, cx);
-                        },
-                    )
-                    .into_div(),
+            .child(rivu_ui::floating_action_surface(
+                surface,
+                theme.panel,
+                rivu_ui::hover_reveal(
+                    ("album-action-reveal", index),
+                    "album-card",
+                    IconButtonGroup::new(IconButtonStyle::Bare, IconButtonDensity::Compact)
+                        .surface(surface)
+                        .button_with(
+                            IconButton::new(("play-album", index), "", self.tr("gl-play-album")),
+                            cx,
+                            move |this, window, cx| {
+                                this.dismissed_actions = Some(play_key.clone());
+                                cx.notify();
+                                window.blur(cx);
+                                cx.emit(AlbumPlayRequest(play_key.as_ref().clone()));
+                            },
+                            |button| button.min_w(rems(1.25)).min_h(rems(1.5)).py_1(),
+                        )
+                        .button_with(
+                            IconButton::new(
+                                ("enqueue-album", index),
+                                "󰐕",
+                                self.tr("gl-enqueue-album"),
+                            ),
+                            cx,
+                            move |this, window, cx| {
+                                this.dismissed_actions = Some(enqueue_key.clone());
+                                cx.notify();
+                                window.blur(cx);
+                                this.append_album(enqueue_key.as_ref().clone(), revision, cx);
+                            },
+                            |button| button.min_w(rems(1.25)).min_h(rems(1.5)).py_1(),
+                        )
+                        .into_div(),
+                )
+                .rounded_md(),
             ));
         column()
             .id(card_id)
@@ -990,73 +1002,83 @@ impl AlbumBrowser {
                     .h(self.grid_layout.artwork_size)
                     .flex_shrink_0()
                     .overflow_hidden()
-                    .child(div().absolute().size_full().child(image))
-                    .child(
-                        div()
-                            .absolute()
-                            .bottom_0()
-                            .w_full()
-                            .h(self.grid_layout.artwork_size * ALBUM_FADE_FRACTION)
-                            .bg(cover_fade(rgb(theme.panel)))
-                            .group_hover("album-card", {
-                                let tint = crate::gui::appearance::material::surface(cx)
-                                    .fill(theme.highlight);
-                                move |style| style.bg(cover_fade(rgb(theme.panel).blend(tint)))
-                            }),
-                    ),
+                    .child(div().absolute().size_full().child(image)),
             )
             .child(
-                div()
-                    .id(("album-title", index))
+                column()
                     .relative()
                     .mt(-self.grid_layout.metadata_lift)
-                    .w_full()
-                    .h(rems(1.25 * self.grid_layout.typography_scale.max(1.)))
-                    .line_height(rems(1.25))
+                    .id(("album-metadata", index))
+                    .tooltip({
+                        let directory = directory.clone();
+                        let title = title.clone();
+                        move |_, cx| {
+                            cx.new(|_| ButtonTooltip {
+                                text: format!("{title}\n{directory}\n{count}").into(),
+                            })
+                            .into()
+                        }
+                    })
+                    .self_center()
+                    .max_w_full()
+                    .min_w_0()
                     .flex_shrink_0()
-                    .text_sm()
-                    .text_color(rgb(theme.text))
-                    .text_center()
-                    .truncate()
-                    .child(title.clone())
-                    .tooltip(move |_, cx| {
-                        cx.new(|_| ButtonTooltip {
-                            text: format!("{title}\n{directory}").into(),
-                        })
-                        .into()
-                    }),
-            )
-            .child(
-                caption(
-                    theme,
-                    if album.artist.trim().is_empty() {
-                        "-".into()
-                    } else {
-                        album.artist.clone()
-                    },
-                )
-                .w_full()
-                .text_center()
-                .truncate()
-                .h(rems(1.125 * self.grid_layout.typography_scale.max(1.)))
-                .line_height(rems(1.125))
-                .flex_shrink_0(),
-            )
-            .child(
-                caption(
-                    theme,
-                    self.i18n
-                        .format("gl-track-count", &[("count", album.track_count.into())]),
-                )
-                .w_full()
-                .text_center()
-                .h(rems(1.25 * self.grid_layout.typography_scale.max(1.)))
-                .line_height(rems(1.25))
-                .truncate()
-                .flex()
-                .items_center()
-                .justify_center()
-                .flex_shrink_0(),
+                    .px_3()
+                    .gap_0()
+                    .rounded_full()
+                    .shadow(vec![BoxShadow {
+                        color: rgb(theme.panel).alpha(0.9).into(),
+                        offset: point(px(0.), px(0.)),
+                        blur_radius: window.rem_size() * 1.25,
+                        spread_radius: px(0.),
+                        inset: false,
+                    }])
+                    .child(
+                        row()
+                            .min_w_0()
+                            .gap_1()
+                            .items_center()
+                            .justify_center()
+                            .h(rems(ALBUM_TITLE_LINE * self.grid_layout.typography_scale))
+                            .line_height(rems(ALBUM_TITLE_LINE))
+                            .flex_shrink_0()
+                            .text_sm()
+                            .text_color(rgb(theme.text))
+                            .child(div().min_w_0().truncate().child(title))
+                            .when_some(album.source_label.as_ref(), |line, source| {
+                                let source = source.clone();
+                                line.child(
+                                    rivu_ui::icon("󰉋", cx)
+                                        .id(("album-source", index))
+                                        .w(rems(1.))
+                                        .text_center()
+                                        .text_color(rgb(theme.accent))
+                                        .hover(|style| style.text_color(rgb(theme.accent_hover)))
+                                        .tooltip(move |_, cx| {
+                                            cx.new(|_| ButtonTooltip {
+                                                text: source.clone().into(),
+                                            })
+                                            .into()
+                                        }),
+                                )
+                            }),
+                    )
+                    .child(
+                        caption(
+                            theme,
+                            if album.artist.trim().is_empty() {
+                                "-".into()
+                            } else {
+                                album.artist.clone()
+                            },
+                        )
+                        .min_w_0()
+                        .text_center()
+                        .truncate()
+                        .h(rems(ALBUM_ARTIST_LINE * self.grid_layout.typography_scale))
+                        .line_height(rems(ALBUM_ARTIST_LINE))
+                        .flex_shrink_0(),
+                    ),
             )
             .when(current, |view| view.child(actions))
             .into_any_element()

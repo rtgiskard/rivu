@@ -688,6 +688,8 @@ pub struct AlbumSummary {
     pub artist: String,
     pub track_count: usize,
     pub representative: ArtworkSource,
+    /// Shortest directory suffix distinguishing this album from same-title, same-artist peers.
+    pub source_label: Option<String>,
 }
 
 /// One exact sibling position; no library payload or unbounded ID list is returned.

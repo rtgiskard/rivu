@@ -908,6 +908,9 @@ artist, title, directory), with binary ordering. Members and representatives use
 disc number, track number (nulls last), effective title, then ID. Summary artist
 is the sole nonempty effective artist, `Various artists` for multiple, or an empty
 string for none; artist sorting uses `Unknown artist` for that missing value.
+`source_label` is the distinguishing directory suffix when the catalog contains
+another album with the same title and summary artist, independent of filtering
+or pagination; otherwise it is `None`.
 Count/page filters are identical but do not constrain
 whole-album actions. Indexed membership and persistent summary costs are covered
 under <<transactional-inputs-and-bounded-storage-queries,storage ownership>>;

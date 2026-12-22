@@ -39,6 +39,7 @@ fn stats_refresh_retains_cover_demand_and_in_flight_completion(cx: &mut gpui::Te
             artist: "Artist".into(),
             track_count: 1,
             representative: cover_source(path),
+            source_label: None,
         };
         model.complete_page(
             &cards.query,

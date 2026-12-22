@@ -495,7 +495,8 @@ range described in the configuration guide. Modal dialog cards use an opaque fil
 
 Floating row actions use the same selection or hover fill, with no extra button
 hover fill or text reflow. Only material surfaces add local backdrop blur.
-Album-card actions remain bare icons without a backdrop.
+Album-card actions share a floating panel-colored background, with local blur
+on translucent surfaces. The individual icons remain bare.
 
 The GUI projects the saved preferences into its material state. Factory defaults
 are compiled from

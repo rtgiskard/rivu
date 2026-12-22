@@ -281,6 +281,9 @@ Albums group tracks by exact album title and immediate parent directory.
 Blank titles form no album; those tracks remain in
 Library and other collections. Titles retain spelling and whitespace. Same-name
 albums in different directories stay separate; disc subdirectories are not merged.
+Cards with the same title and summary artist show a folder symbol beside the title;
+hover it for the distinguishing directory suffix. Hover the card for its actions, or
+the title and artist area for the full title, path and track count.
 Different artists within one group form a compilation labeled `Various artists`.
 Members sort by disc number, track number (unknown last), title, then library ID.
 Metadata edits affect grouping.

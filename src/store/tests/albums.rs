@@ -121,6 +121,87 @@ fn albums_are_directory_scoped_compilations_with_ordered_whole_queue_actions() {
 }
 
 #[test]
+fn album_labels_use_nearest_suffixes_even_outside_the_page() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(&directory.path().join("labels.db")).unwrap();
+    let records = [
+        ("/a/red/disc", "One"),
+        ("/b/red/disc", "Two"),
+        ("/c/blue/disc", "One"),
+        ("/d/red/disc", "One"),
+        ("/e/solo", "One"),
+        ("/f/solo", "Two"),
+    ]
+    .map(|(dir, artist)| {
+        let path = format!("{dir}/track.flac");
+        let mut record = rec(&path, &path, "Track", 10.);
+        record.media.album = "Shared".into();
+        record.media.artist = artist.into();
+        record
+    });
+    store.apply_scan(&scan(records.into())).unwrap();
+    let labels = |sort, offset, limit| {
+        store
+            .albums_page(None, sort, offset, limit)
+            .unwrap()
+            .rows
+            .into_iter()
+            .map(|album| album.source_label.unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        labels(AlbumSort::Title, 0, 4),
+        ["a/red/disc", "disc", "blue/disc", "d/red/disc"]
+    );
+    assert_eq!(
+        labels(AlbumSort::Artist, 1, 3),
+        ["blue/disc", "d/red/disc", "solo"]
+    );
+}
+
+#[test]
+fn album_source_labels_distinguish_same_title_and_summary_artist_across_pages_and_filters() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(&directory.path().join("albums.db")).unwrap();
+    let records = [
+        ("/a/disc/a.flac", "Shared", "One"),
+        ("/a/disc/b.flac", "Shared", "Two"),
+        ("/b/disc/a.flac", "Shared", "Three"),
+        ("/b/disc/b.flac", "Shared", "Four"),
+        ("/c/disc/a.flac", "Shared", "Five"),
+        ("/unique/a.flac", "Unique", "One"),
+        ("/missing/a.flac", "Untitled Artist", ""),
+        ("/nested/missing/a.flac", "Untitled Artist", ""),
+    ]
+    .map(|(path, album, artist)| {
+        let mut record = rec(path, path, "Track", 10.0);
+        record.media.album = album.into();
+        record.media.artist = artist.into();
+        record
+    });
+    store.apply_scan(&scan(records.into())).unwrap();
+    let label = |query, offset| {
+        store
+            .albums_page(Some(query), AlbumSort::Title, offset, 1)
+            .unwrap()
+            .rows
+            .pop()
+            .unwrap()
+            .source_label
+    };
+    assert_eq!(label("Shared", 0).as_deref(), Some("a/disc"));
+    assert_eq!(label("Shared", 1).as_deref(), Some("b/disc"));
+    assert_eq!(label("Shared", 2), None);
+    assert_eq!(label("Three", 0).as_deref(), Some("b/disc"));
+    assert_eq!(label("Unique", 0), None);
+    assert_eq!(label("Untitled Artist", 0).as_deref(), Some("/missing"));
+    assert_eq!(
+        label("Untitled Artist", 1).as_deref(),
+        Some("nested/missing")
+    );
+}
+
+#[test]
 fn album_eligibility_matches_unicode_trim_without_normalizing_identity_or_dropping_tracks() {
     use rivu_protocol::model::AlbumKey;
     let store = Store::open(Path::new(":memory:")).unwrap();

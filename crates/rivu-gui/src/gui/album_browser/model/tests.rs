@@ -344,6 +344,7 @@ fn summary(id: i64) -> AlbumSummary {
         key: key("A"),
         artist: "artist".into(),
         track_count: 3,
+        source_label: None,
         representative: rivu_protocol::model::ArtworkSource {
             id,
             path: "/music/a.flac".into(),
