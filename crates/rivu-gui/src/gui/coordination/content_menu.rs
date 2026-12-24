@@ -632,7 +632,7 @@ impl WindowView {
             let (description, label, action) = match target {
                 RemoveTarget::Selection => (
                     "li-confirm-remove",
-                    state.remove_label,
+                    "li-confirm-remove-action",
                     ContentAction::Remove,
                 ),
                 RemoveTarget::LibraryRoot => (

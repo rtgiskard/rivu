@@ -428,6 +428,7 @@ processing-model-runtime = Configuration du modèle
 processing-runtime-options = Options d’exécution avancées
 processing-runtime-shared-help = Les réglages du périphérique et du nombre de threads sont communs aux onglets Parole et Séparation. Seuls les modèles Python utilisent le script de traitement. UL-UNAS et GTCRN fonctionnent uniquement sur CPU.
 processing-apply-changes = Appliquer les modifications
+processing-discard-changes = Abandonner les modifications
 processing-source-required = Chargez une piste de la bibliothèque ou de la file d’attente avant de lancer le traitement.
 processing-speech-layout = L’amélioration de la parole exige une source mono ou stéréo. Aucun mixage de réduction des canaux n’est effectué automatiquement.
 processing-separation-layout = La séparation exige une source stéréo. Aucun mixage de réduction des canaux n’est effectué automatiquement.

@@ -429,6 +429,7 @@ processing-model-runtime = Configuración del modelo
 processing-runtime-options = Opciones avanzadas de ejecución
 processing-runtime-shared-help = Voz y Separación comparten la configuración de dispositivo e hilos. Solo los modelos de Python usan el script de procesamiento. UL-UNAS y GTCRN son compatibles únicamente con CPU.
 processing-apply-changes = Aplicar cambios
+processing-discard-changes = Descartar cambios
 processing-source-required = Carga una pista desde Biblioteca o Cola antes de procesar.
 processing-speech-layout = La mejora de voz requiere una fuente mono o estéreo. No se reduce automáticamente el número de canales.
 processing-separation-layout = La separación requiere una fuente estéreo. No se reduce automáticamente el número de canales.

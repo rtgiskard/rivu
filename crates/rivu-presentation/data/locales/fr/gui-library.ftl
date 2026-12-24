@@ -75,7 +75,8 @@ gl-filter-missing = Activer ou désactiver le filtre des fichiers manquants
 gl-force-on = Analyse forcée : activée
 gl-force-off = Analyse forcée : désactivée
 gl-remove-library-selected = Retirer de la bibliothèque
-gl-remove-queue-selected = Retirer de la file d’attente les éléments sélectionnés
+gl-remove-queue-selected = Retirer les éléments sélectionnés
+
 gl-selection-loading = Chargement de la sélection…
 gl-retry-selection = Réessayer la sélection
 gl-play-queue-entry = Lire cet élément de la file d’attente
@@ -381,6 +382,7 @@ li-favorite = Ajouter aux favoris
 li-unfavorite = Retirer des favoris
 li-replace-queue = Lire / remplacer la file d’attente…
 li-confirm-remove = Retirer les éléments sélectionnés ?
+li-confirm-remove-action = Confirmer
 li-confirm-remove-library = Retirer { $count } { $count ->
         [one] piste sélectionnée
        *[other] pistes sélectionnées

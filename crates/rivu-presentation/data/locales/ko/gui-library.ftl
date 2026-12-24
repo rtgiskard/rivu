@@ -76,7 +76,8 @@ gl-filter-missing = 누락 파일 필터 켜기/끄기
 gl-force-on = 강제 재스캔 켜짐
 gl-force-off = 강제 재스캔 꺼짐
 gl-remove-library-selected = 라이브러리에서 제거
-gl-remove-queue-selected = 선택한 항목을 대기열에서 제거
+gl-remove-queue-selected = 선택한 항목 제거
+
 gl-selection-loading = 선택 항목 불러오는 중…
 gl-retry-selection = 선택 다시 시도
 gl-play-queue-entry = 이 대기열 항목 재생
@@ -366,6 +367,7 @@ li-favorite = 즐겨찾기에 추가
 li-unfavorite = 즐겨찾기에서 제거
 li-replace-queue = 대기열을 교체하고 재생…
 li-confirm-remove = 선택한 항목을 제거할까요?
+li-confirm-remove-action = 확인
 li-confirm-remove-library = { $count ->
        *[other] 선택한 트랙 { $count }개를 라이브러리에서 제거할까요? 대기열과 재생목록의 해당 항목도 함께 제거됩니다. 파일은 유지됩니다.
     }

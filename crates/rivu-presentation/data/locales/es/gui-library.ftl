@@ -74,7 +74,8 @@ gl-filter-missing = Activar o desactivar el filtro de archivos faltantes
 gl-force-on = Forzar escaneos: activado
 gl-force-off = Forzar escaneos: desactivado
 gl-remove-library-selected = Quitar de la biblioteca
-gl-remove-queue-selected = Quitar de la cola las entradas seleccionadas
+gl-remove-queue-selected = Quitar los elementos seleccionados
+
 gl-selection-loading = Cargando selección…
 gl-retry-selection = Volver a intentar la selección
 gl-play-queue-entry = Reproducir esta entrada de la cola
@@ -368,6 +369,7 @@ li-favorite = Agregar a favoritos
 li-unfavorite = Quitar de favoritos
 li-replace-queue = Reproducir / reemplazar la cola…
 li-confirm-remove = ¿Quitar estos elementos seleccionados?
+li-confirm-remove-action = Confirmar
 li-confirm-remove-library = ¿Quitar de la biblioteca { $count } { $count ->
         [one] pista seleccionada
        *[other] pistas seleccionadas

@@ -110,7 +110,8 @@ gl-force-off = Force rescans: off
 gl-remove-library-selected = Remove from library
 
 
-gl-remove-queue-selected = Remove selected queue entries
+gl-remove-queue-selected = Remove selected items
+
 
 gl-selection-loading = Loading selection…
 
@@ -592,6 +593,7 @@ li-favorite = Favorite
 li-unfavorite = Unfavorite
 li-replace-queue = Play / replace queue…
 li-confirm-remove = Remove these selected items?
+li-confirm-remove-action = Confirm
 li-confirm-remove-library = Remove { $count } selected { $count ->
         [one] track
        *[other] tracks

@@ -3063,9 +3063,7 @@ impl AudioProcessing {
     }
 
     fn apply_page_parameters(&mut self, cx: &mut Context<Self>) {
-        if self.fields.iter().any(|(key, field)| {
-            self.page_parameter_key(*key) && field.input.read(cx).is_composing()
-        }) {
+        if self.page_parameter_composing(cx) {
             return;
         }
         // Fields already owned by a queued command keep that command's generation.
@@ -3111,6 +3109,38 @@ impl AudioProcessing {
         }
     }
 
+    fn page_parameter_composing(&self, cx: &App) -> bool {
+        self.fields.iter().any(|(key, field)| {
+            self.page_parameter_key(*key) && field.input.read(cx).is_composing()
+        })
+    }
+
+    fn discard_page_parameters(&mut self, cx: &mut Context<Self>) {
+        if self.pending > 0 || self.page_parameter_composing(cx) {
+            return;
+        }
+        let keys = self
+            .fields
+            .keys()
+            .copied()
+            .filter(|key| self.page_parameter_key(*key))
+            .collect::<Vec<_>>();
+        for key in keys {
+            let Some(field) = self.fields.get_mut(&key) else {
+                continue;
+            };
+            field.dirty = false;
+            field.submitted = None;
+            field.preedit_revision = None;
+            let committed = field.committed.clone();
+            field
+                .input
+                .update(cx, |input, cx| input.sync_text(committed, cx));
+        }
+        self.error = None;
+        cx.notify();
+    }
+
     fn task_controls(
         &self,
         panel: u64,
@@ -3145,6 +3175,7 @@ impl AudioProcessing {
             ProcessingOperation::Graph => true,
         };
         let drafts = self.page_has_parameter_drafts();
+        let composing = self.page_parameter_composing(cx);
         let mut actions = row().flex_wrap().gap_1().min_w_0();
         if drafts {
             actions = actions.child(disabled_control(
@@ -3155,7 +3186,17 @@ impl AudioProcessing {
                     cx,
                     |this, _, cx| this.apply_page_parameters(cx),
                 ),
-                self.pending > 0,
+                self.pending > 0 || composing,
+            ));
+            actions = actions.child(disabled_control(
+                theme,
+                crate::gui::appearance::material::button(
+                    ("discard-processing-parameters", panel),
+                    self.tr("processing-discard-changes"),
+                    cx,
+                    |this, _, cx| this.discard_page_parameters(cx),
+                ),
+                self.pending > 0 || composing,
             ));
         }
         actions = actions.child(disabled_control(

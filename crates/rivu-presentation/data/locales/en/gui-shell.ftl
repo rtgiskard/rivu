@@ -429,6 +429,7 @@ processing-model-runtime = Model configuration
 processing-runtime-options = Advanced runtime options
 processing-runtime-shared-help = Device and thread settings are shared by Speech and Separation. The worker script is used only by Python models; UL-UNAS / GTCRN support CPU only.
 processing-apply-changes = Apply changes
+processing-discard-changes = Discard changes
 processing-source-required = Load a track from Library or Queue before processing.
 processing-speech-layout = Speech enhancement requires a mono or stereo source; no automatic downmix.
 processing-separation-layout = Separation requires a stereo source; no automatic downmix.

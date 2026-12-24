@@ -429,6 +429,7 @@ processing-model-runtime = モデル設定
 processing-runtime-options = ランタイムの詳細設定
 processing-runtime-shared-help = デバイスとスレッド数は音声強調と音源分離で共通です。ワーカースクリプトは Python モデル専用です。UL-UNAS / GTCRN は CPU のみ対応します。
 processing-apply-changes = 変更を適用
+processing-discard-changes = 変更を破棄
 processing-source-required = 処理するには、ライブラリまたはキューから曲を読み込んでください。
 processing-speech-layout = 音声強調にはモノラルまたはステレオの音源が必要です。自動ダウンミックスは行いません。
 processing-separation-layout = 音源分離にはステレオ音源が必要です。自動ダウンミックスは行いません。

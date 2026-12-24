@@ -79,7 +79,8 @@ gl-force-on = 強制再スキャン：オン
 gl-force-off = 強制再スキャン：オフ
 
 gl-remove-library-selected = ライブラリから削除
-gl-remove-queue-selected = 選択した項目をキューから削除
+gl-remove-queue-selected = 選択した項目を削除
+
 gl-selection-loading = 選択範囲を読み込み中…
 gl-retry-selection = 選択をやり直す
 gl-play-queue-entry = このキュー項目を再生
@@ -397,6 +398,7 @@ li-favorite = お気に入りに追加
 li-unfavorite = お気に入りから削除
 li-replace-queue = キューを入れ替えて再生…
 li-confirm-remove = 選択した項目を削除しますか？
+li-confirm-remove-action = 確認
 li-confirm-remove-library = 選択した { $count } { $count ->
         [one] 曲
        *[other] 曲

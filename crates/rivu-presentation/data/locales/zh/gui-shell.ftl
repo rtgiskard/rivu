@@ -422,6 +422,7 @@ processing-model-runtime = 模型配置
 processing-runtime-options = 高级运行选项
 processing-runtime-shared-help = 设备和线程设置由语音增强与人声分离共用。工作脚本仅用于 Python 模型；UL-UNAS／GTCRN 仅支持 CPU。
 processing-apply-changes = 应用修改
+processing-discard-changes = 放弃修改
 processing-source-required = 请先从音乐库或队列载入一首曲目。
 processing-speech-layout = 语音增强需要单／双声道音源，不会自动混缩。
 processing-separation-layout = 人声分离需要双声道音源，不会自动混缩。

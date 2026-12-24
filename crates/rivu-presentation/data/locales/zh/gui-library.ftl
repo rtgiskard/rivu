@@ -110,7 +110,7 @@ gl-force-off = 强制扫描：关
 gl-remove-library-selected = 从音乐库移除
 
 
-gl-remove-queue-selected = 移除所选队列项
+gl-remove-queue-selected = 移除所选项
 
 gl-selection-loading = 正在加载选择…
 
@@ -210,7 +210,7 @@ gl-tags-working = 正在处理标签…
 gl-tags-staged = 文件标签已暂存；加载操作不改动数据库。Enter 保存单个字段，或通过“同步到数据库”保存全部标签。
 gl-tags-synced = 标签已同步到数据库，文件标签未改动。
 gl-tags-saved = 标签已保存到文件并同步到数据库。
-gl-tags-sync-only = 文件已保存，请重试同步数据库。
+gl-tags-sync-only = 文件已保存，请重试“同步到数据库”。
 gl-tags-file-saved-db-failed = 文件已保存，但数据库同步失败：{ $error }。已验证的文件标签已保留，请仅重试“同步到数据库”。
 gl-tags-failed = 标签操作失败：{ $error }
 gl-tags-response-invalid = 标签操作未返回标签值。
@@ -544,6 +544,7 @@ li-favorite = 收藏
 li-unfavorite = 取消收藏
 li-replace-queue = 播放／替换队列…
 li-confirm-remove = 移除这些选中项？
+li-confirm-remove-action = 确认
 li-confirm-remove-library = 从曲库移除选中的 { $count } 首曲目？队列和歌单中的对应条目也会移除，磁盘文件保留。
 li-remove-root = 移除音乐库目录…
 li-confirm-remove-root = 将此目录从音乐库目录配置中移除？已入库曲目和磁盘文件均会保留。

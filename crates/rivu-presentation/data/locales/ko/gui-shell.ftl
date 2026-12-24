@@ -427,6 +427,7 @@ processing-model-runtime = 모델 설정
 processing-runtime-options = 고급 런타임 옵션
 processing-runtime-shared-help = 음성 향상과 분리는 장치 및 스레드 설정을 공유합니다. 워커 스크립트는 Python 모델에서만 사용하며 UL-UNAS / GTCRN은 CPU만 지원합니다.
 processing-apply-changes = 변경 사항 적용
+processing-discard-changes = 변경 사항 취소
 processing-source-required = 처리하기 전에 라이브러리 또는 대기열에서 트랙을 불러오세요.
 processing-speech-layout = 음성 향상은 모노 또는 스테레오 소스에서 사용할 수 있습니다. 자동 다운믹스는 지원하지 않습니다.
 processing-separation-layout = 분리에는 스테레오 소스가 필요합니다. 자동 다운믹스는 지원하지 않습니다.
