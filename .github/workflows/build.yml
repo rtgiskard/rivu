@@ -124,10 +124,10 @@ jobs:
             "$executable" --help
           done
 
-      - name: Upload ARM64 CI artifact
+      - name: Upload aarch64 CI artifact
         uses: actions/upload-artifact@v7
         with:
-          name: rivu-linux-aarch64-fedora-45
+          name: rivu-linux-aarch64-release
           path: .cache/dist/rivu-linux-aarch64.tar.zst
           if-no-files-found: error
 
@@ -144,10 +144,10 @@ jobs:
           name: rivu-linux-x86_64-release
           path: .cache/dist
 
-      - name: Download ARM64 release files
+      - name: Download aarch64 release files
         uses: actions/download-artifact@v8
         with:
-          name: rivu-linux-aarch64-fedora-45
+          name: rivu-linux-aarch64-release
           path: .cache/dist
 
       - name: Generate BLAKE2SUMS
